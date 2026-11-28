@@ -14,6 +14,8 @@ the OpenShell tag), and rebuild, to take a newer one. `claude` installs the late
 
 Run from a repo whose .env has E2B_API_KEY:
     uv run <skill>/scripts/e2b_template.py [--name sssf]
+
+It refuses under a Python below its `requires-python`, naming the pin file that caused it.
 """
 
 from __future__ import annotations
@@ -22,7 +24,12 @@ import argparse
 import sys
 from pathlib import Path
 
-from dotenv import load_dotenv
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import script_python  # noqa: E402
+
+script_python.check(Path(__file__))
+
+from dotenv import load_dotenv  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "templates" / "adws"))
 

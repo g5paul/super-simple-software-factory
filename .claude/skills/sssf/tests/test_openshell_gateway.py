@@ -303,6 +303,7 @@ def test_the_header_matches_the_imports():
             found |= {a.name.split(".")[0] for a in node.names}
         elif isinstance(node, ast.ImportFrom) and node.level == 0:
             found.add(node.module.split(".")[0])
+    found.discard("script_python")      # the sibling helper, stdlib-only itself
     assert found and found <= set(sys.stdlib_module_names)
 
 

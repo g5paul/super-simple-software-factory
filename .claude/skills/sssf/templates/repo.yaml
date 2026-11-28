@@ -22,6 +22,9 @@ max_worktree_runs: 2
 # docs/designs/remote-sandboxes.md in the SSSF repo says what each one needs.
 sandbox: none
 
+# The Python a VM run's checks get, apart from the Python uv picks for SSSF's own scripts. Unset: what uv picks here.
+# sandbox_python: "3.10"
+
 # false refuses any run whose agents would work on this machine: `--sandbox
 # none`, an ADW that takes no --sandbox, a resume of a host run, and trials.
 # It needs a VM `sandbox` above. It suits a repo whose justfile loads `.env`,

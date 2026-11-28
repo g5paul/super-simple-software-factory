@@ -17,11 +17,17 @@ from pathlib import Path
 from typing import Literal, Optional
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr, field_validator, model_validator
 
 from .rules import AgentRule, text
 
 PATH = "adws/adw_sssf_config/repo.yaml"
+
+# Must equal sandbox_remote.MAJOR_MINOR (a test pins it); that module can't be imported here.
+PYTHON_MAJOR_MINOR = re.compile(r"\d+\.\d+", re.ASCII)
+# The VM's SSSF programs (sssf_refuse.py, permissions' two snippets) are checked against 3.8,
+# the oldest CPython uv installs, so a lower sandbox_python can't move them below what they need.
+SANDBOX_PYTHON_FLOOR = "3.8"
 
 
 class SandboxAllow(BaseModel):
@@ -123,6 +129,9 @@ class RepoSettings(BaseModel):
     sandbox: Literal["none", "vercel", "e2b", "openshell"] = "none"
     # The hosts `--sandbox openshell` opens beyond its defaults, each one network rule.
     sandbox_allow: list[SandboxAllow] = Field(default_factory=list)
+    # The Python a VM run's checks get (the OpenShell image's, and UV_PYTHON), apart from
+    # what uv picks for SSSF's own scripts. A quoted major.minor. None = what uv picks in the main checkout.
+    sandbox_python: Optional[StrictStr] = None
     # Whether an agent may run on this machine. False refuses every launch that would
     # put one here (session.host_agents). It needs a VM sandbox.
     host_agents: StrictBool = True
@@ -160,6 +169,19 @@ class RepoSettings(BaseModel):
         # The one alias: the exact string "text" is the old name for "none". Nothing else is mapped.
         if isinstance(value, str) and value == "text":
             return "none"
+        return value
+
+    @field_validator("sandbox_python")
+    @classmethod
+    def _sandbox_python(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return value
+        if not PYTHON_MAJOR_MINOR.fullmatch(value):
+            raise ValueError('sandbox_python must be a quoted Python major.minor such as "3.10"')
+        floor = tuple(int(n) for n in SANDBOX_PYTHON_FLOOR.split("."))
+        if tuple(int(n) for n in value.split(".")) < floor:
+            raise ValueError(f"sandbox_python {value} is below {SANDBOX_PYTHON_FLOOR}, "
+                             "the lowest the VM's SSSF programs are checked against")
         return value
 
     @field_validator("network_allow")

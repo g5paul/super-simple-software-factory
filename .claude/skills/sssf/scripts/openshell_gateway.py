@@ -18,7 +18,8 @@ gateway's own `config preflight` must accept the new file before it replaces the
 start and `openshell sandbox list` shows no sandbox, since a restart stops them all.
 It keeps no state.
 
-Both refuse while SSSF_ADW_ID is set, as `just openshell-setup` does.
+Both refuse while SSSF_ADW_ID is set, as `just openshell-setup` does. Both refuse
+under a Python below this script's `requires-python`, naming the pin file that caused it.
 """
 
 from __future__ import annotations
@@ -31,8 +32,14 @@ import subprocess
 import sys
 import tempfile
 import time
-import tomllib
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import script_python  # noqa: E402
+
+script_python.check(Path(__file__))
+
+import tomllib  # noqa: E402
 
 TABLE = "openshell.drivers.vm"
 DEFAULTS = {"vcpus": 4, "mem_mib": 4096, "overlay_disk_mib": 16384}

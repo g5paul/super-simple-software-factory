@@ -6,8 +6,10 @@
 makes each sandbox from: `localhost/sssf-openshell:<hash>`.
 
 The image is per machine and per repo layout. It bakes in the folder the repo
-and its worktrees share, owned by the sandbox user, and the Python uv picks in
-the repo, so the tag's hash covers both. `just openshell-setup` runs this.
+and its worktrees share, owned by the sandbox user, and the Python (`sandbox_python`
+when repo.yaml sets it, else the Python uv picks in the repo), so the tag's hash
+covers both. `just openshell-setup` runs this. It refuses under a Python below its
+`requires-python`, naming the pin file that caused it.
 
     uv run <skill>/scripts/openshell_image.py [--repo .] [--print]
 
@@ -23,6 +25,11 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import script_python  # noqa: E402
+
+script_python.check(Path(__file__))
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "templates" / "adws"))
 

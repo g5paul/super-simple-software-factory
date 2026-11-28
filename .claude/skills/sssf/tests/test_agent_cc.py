@@ -485,6 +485,30 @@ def test_an_operators_own_prefix_runs_after_sssfs(tmp_path, fake, monkeypatch):
     assert (prefix, following) == (str(agent_cc.REFUSE_SHELL), "/opt/audit.sh")
 
 
+def test_in_a_vm_the_prefix_is_the_trees_protected_copy():
+    tree = SimpleNamespace(install=lambda p: "/usr/local/share/sssf/sssf_refuse.py")
+    env = agent_cc._with_refusals({}, RULES, tree)
+    assert env["CLAUDE_CODE_SHELL_PREFIX"] == "/usr/local/share/sssf/sssf_refuse.py"
+    assert str(agent_cc.REFUSE_SHELL) not in env.values()
+
+
+def test_no_refuse_rules_installs_nothing_in_a_vm():
+    tree = SimpleNamespace(install=lambda p: pytest.fail("installed with no refuse rules"))
+    env = {"A": "1"}
+    assert agent_cc._with_refusals(env, [], tree) is env and env == {"A": "1"}
+
+
+def test_a_refused_install_stops_the_call_before_the_agent_starts(tmp_path, monkeypatch):
+    from adw_modules import agentsh_guard, sandbox
+
+    def refuse(p):
+        raise sandbox.SandboxFailed("SSSF's refusal file is missing or differs")
+    monkeypatch.setattr(sandbox, "current", lambda: SimpleNamespace(install=refuse))
+    monkeypatch.setattr(agentsh_guard, "start", lambda *a, **k: pytest.fail("the agent started"))
+    with pytest.raises(sandbox.SandboxFailed, match="missing or differs"):
+        agent_cc.run(request(tmp_path, refuse_rules=RULES))
+
+
 def test_a_copy_without_the_exec_bit_gets_it_back(tmp_path, monkeypatch):
     from adw_modules import sandbox
     script = tmp_path / "sssf_refuse.py"

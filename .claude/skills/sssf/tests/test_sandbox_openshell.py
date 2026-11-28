@@ -373,7 +373,8 @@ def test_the_image_holds_rsync_and_nothing_else_changed():
     assert len(apts) == 1
     assert apts[0].endswith(
         " git curl ca-certificates python3 xz-utils ripgrep fd-find rsync && rm -rf /var/lib/apt/lists/*")
-    before = text.replace(" fd-find rsync &&", " fd-find &&")
+    before = "\n".join(l for l in text.split("\n") if "/usr/local/share/sssf/" not in l)   # as before the refusal files
+    before = before.replace(" fd-find rsync &&", " fd-find &&")
     assert before != text
     assert ("localhost/sssf-openshell:" + hashlib.sha256(before.encode()).hexdigest()[:12]
             == "localhost/sssf-openshell:3028d837a77a")
@@ -611,8 +612,8 @@ def test_containerfile_installs_and_checks_the_python():
 def test_containerfile_without_a_python_installs_none():
     text = osh.containerfile(F, "")
     assert "uv python" not in text
-    # the tag once the image holds rsync
-    assert osh.image_tag(F, "") == "localhost/sssf-openshell:87ec13f36d5e"
+    # the tag once the image holds rsync and SSSF's refusal files
+    assert osh.image_tag(F, "") == "localhost/sssf-openshell:e9df9234301e"
 
 
 def test_two_pythons_give_two_image_tags():
@@ -1075,3 +1076,96 @@ def test_checking_the_commands_runs_no_repo_code(cli, tmp_path, monkeypatch, big
     box.open()
     assert not marker.exists()
     assert ("adw_modules.quality" in sys.modules) == before
+
+
+# --- SSSF's refusal files live in the image, under /usr ----------------------------
+
+def _guard_text(name):
+    return (Path(osh.GUARD_SOURCE) / name).read_bytes()
+
+
+def test_the_image_holds_both_refusal_files_under_usr():
+    lines = osh.containerfile(F, "").splitlines()
+    node = next(i for i, l in enumerate(lines) if l.startswith("RUN node --version"))
+    for name in osh.GUARD_FILES:
+        [(i, line)] = [(i, l) for i, l in enumerate(lines) if f"/usr/local/share/sssf/{name}" in l]
+        assert line.startswith("RUN ")
+        assert line.endswith(f"chmod 755 /usr/local/share/sssf /usr/local/share/sssf/{name}")
+        assert base64.b64decode(line.split(" echo ")[1].split(" | ")[0]) == _guard_text(name)
+        assert i < node
+
+
+def test_the_image_tag_follows_the_refusal_files_bytes(tmp_path, monkeypatch):
+    for name in osh.GUARD_FILES:
+        (tmp_path / name).write_bytes(_guard_text(name))
+    monkeypatch.setattr(osh, "GUARD_SOURCE", tmp_path)
+    tags = [osh.image_tag(F, "")]
+    for name in osh.GUARD_FILES:
+        (tmp_path / name).write_bytes(_guard_text(name) + b"#\n")
+        tags.append(osh.image_tag(F, ""))
+    assert len(set(tags)) == 3
+
+
+def _guard_box(cli, tmp_path, monkeypatch, big_repo, guard_files=True):
+    from adw_modules import agent_cc, agent_pi
+    box, repo, run, vmroot = _vm_box(cli, tmp_path, monkeypatch, big_repo)
+    guard = vmroot / "guard"
+    guard.mkdir()
+    monkeypatch.setenv("FAKE_OPENSHELL_MAP",
+                       os.environ["FAKE_OPENSHELL_MAP"] + f"\n{sandbox_remote.GUARD_DIR}={guard}")
+    if guard_files:
+        for name in osh.GUARD_FILES:
+            (guard / name).write_bytes(_guard_text(name))
+    modules = repo / "adws" / "adw_modules"
+    modules.mkdir(parents=True, exist_ok=True)
+    for name in osh.GUARD_FILES:
+        (modules / name).write_bytes(_guard_text(name))
+    monkeypatch.setattr(agent_cc, "REFUSE_SHELL", modules / "sssf_refuse.py")
+    monkeypatch.setattr(agent_pi, "REFUSE_EXTENSION", modules / "sssf_rules.ts")
+    box.sandbox = osh._VM("sb")
+    box.vm = "sb"
+    return box, repo, guard
+
+
+def _exec_words(cli):
+    return [c["argv"][c["argv"].index("--") + 1:] for c in cli() if c["argv"][:2] == ["sandbox", "exec"]]
+
+
+def test_the_paths_the_agents_get_are_outside_everything_the_policy_makes_writable(
+        cli, tmp_path, monkeypatch, big_repo):
+    from adw_modules import agent_cc, agent_pi
+    box, repo, guard = _guard_box(cli, tmp_path, monkeypatch, big_repo)
+    rules = [{"rule": "Never run curl.", "forbid": [r"\bcurl\b"]}]
+    prefix = agent_cc._with_refusals({}, rules, box)["CLAUDE_CODE_SHELL_PREFIX"]
+    extension = agent_pi._refuse_extension(box)
+    fs = osh.policy(osh.folder_for(repo), [])["filesystem_policy"]
+
+    def below(path, folders):
+        return any(path == f or path.startswith(f.rstrip("/") + "/") for f in folders)
+    for path in (prefix, extension):
+        assert path.startswith("/usr/local/share/sssf/")
+        assert below(path, fs["read_only"]) and not below(path, fs["read_write"])
+    assert len(_exec_words(cli)) == 2 and all("sha256sum" in w for w in _exec_words(cli))
+
+
+@pytest.mark.parametrize("state", ["empty", "other bytes"])
+def test_an_image_without_the_file_stops_before_any_agent(cli, tmp_path, monkeypatch, big_repo, state):
+    from adw_modules import agent_cc
+    box, repo, guard = _guard_box(cli, tmp_path, monkeypatch, big_repo, guard_files=state == "other bytes")
+    if state == "other bytes":
+        (guard / "sssf_refuse.py").write_bytes(b"#!/bin/sh\n")
+    with pytest.raises(sandbox.SandboxFailed, match="openshell-setup"):
+        box.install(agent_cc.REFUSE_SHELL)
+    assert all("sha256sum" in w for w in _exec_words(cli))
+    assert sorted(p.name for p in guard.iterdir()) == (list(sorted(osh.GUARD_FILES)) if state == "other bytes" else [])
+    if state == "other bytes":
+        assert (guard / "sssf_refuse.py").read_bytes() == b"#!/bin/sh\n"
+
+
+def test_create_refuses_a_folder_that_holds_the_refusal_files(cli, tmp_path, monkeypatch):
+    repo, run, _ = layout(tmp_path, monkeypatch)
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(osh, "folder_for", lambda cwd: Path("/usr/local"))
+    with pytest.raises(osh.OpenShellError, match="refusal files"):
+        osh.OpenShell(run, "sssf/abc", "p")._create()
+    assert not any(c["argv"][:2] == ["sandbox", "create"] for c in cli())

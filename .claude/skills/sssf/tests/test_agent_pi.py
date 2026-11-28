@@ -724,7 +724,12 @@ OBS_BASE = {"OBS_AUTH_TOKEN": "obs", "OBS_NAME": "builder", "OBS_POOL": "sssf-ab
 def _vm_tree(monkeypatch):
     monkeypatch.setattr(agent_pi, "vm_token", lambda: "eyJ-access")
     asked = []
-    return SimpleNamespace(install=lambda p: None, relay_obs=asked.append), asked
+    installed = []
+
+    def install(p):
+        installed.append(str(p))
+        return "/usr/local/share/sssf/" + Path(p).name
+    return SimpleNamespace(install=install, installed=installed, relay_obs=asked.append), asked
 
 
 def test_a_vm_call_with_an_extension_and_the_obs_token_asks_for_a_relay(monkeypatch):
@@ -1292,5 +1297,42 @@ def test_the_agent_gets_the_refuse_extension_and_an_absolute_session_dir(tmp_pat
 def test_a_remote_agent_gets_them_too(tmp_path, monkeypatch):
     vm, _ = _vm_tree(monkeypatch)
     env = _env_the_agent_gets(tmp_path, monkeypatch, vm)
-    assert env["SSSF_REFUSE_EXTENSION"] == str(agent_pi.REFUSE_EXTENSION)
+    assert env["SSSF_REFUSE_EXTENSION"] == "/usr/local/share/sssf/sssf_rules.ts"
     assert os.path.isabs(env["SSSF_SESSION_DIR"])
+
+
+def test_in_a_vm_the_last_extension_and_the_env_name_the_protected_copy(tmp_path, monkeypatch):
+    vm, _ = _vm_tree(monkeypatch)
+    request = _fake_pi(tmp_path, monkeypatch, _turn("stop", text="ok")).model_copy(update={"extensions": ["a.ts"]})
+    seen = {}
+
+    def start(tree, harness, cmd, cwd, env, **kw):
+        seen.update(cmd=list(cmd), env=dict(env))
+        raise RuntimeError("stop here")
+    monkeypatch.setattr(sandbox, "current", lambda: vm)
+    monkeypatch.setattr(agent_pi.agentsh_guard, "start", start)
+    for step in ("_in_vm", "_own_agent_dir", "_in_container"):
+        monkeypatch.setattr(agent_pi, step, lambda env, *a, **k: env)
+    with pytest.raises(RuntimeError, match="stop here"):
+        agent_pi.run(request)
+    cmd, env = seen["cmd"], seen["env"]
+    assert [cmd[i + 1] for i, c in enumerate(cmd) if c == "-e"][-1] == "/usr/local/share/sssf/sssf_rules.ts"
+    assert env["SSSF_REFUSE_EXTENSION"] == "/usr/local/share/sssf/sssf_rules.ts"
+    assert vm.installed == [str(agent_pi.REFUSE_EXTENSION)]
+    assert str(agent_pi.REFUSE_EXTENSION) not in cmd and str(agent_pi.REFUSE_EXTENSION) not in env.values()
+
+
+def test_a_local_agent_makes_no_install_call(monkeypatch):
+    monkeypatch.setattr(sandbox.LOCAL, "install", lambda p: pytest.fail("a local agent installs nothing"))
+    assert agent_pi._refuse_extension(sandbox.LOCAL) == str(agent_pi.REFUSE_EXTENSION)
+
+
+def test_a_refused_install_stops_the_call_before_pi_starts(tmp_path, monkeypatch):
+    def refuse(p):
+        raise sandbox.SandboxFailed("SSSF's refusal file is missing or differs")
+    vm = SimpleNamespace(install=refuse)
+    request = _fake_pi(tmp_path, monkeypatch, _turn("stop", text="ok"))
+    monkeypatch.setattr(sandbox, "current", lambda: vm)
+    monkeypatch.setattr(agent_pi.agentsh_guard, "start", lambda *a, **k: pytest.fail("pi started"))
+    with pytest.raises(sandbox.SandboxFailed, match="missing or differs"):
+        agent_pi.run(request)

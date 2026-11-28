@@ -616,10 +616,16 @@ def _obs_target(env: dict[str, str], token: str, extensions) -> Optional[obs_rel
         tags=[t.strip() for t in env.get("OBS_TAG", "").split(",") if t.strip()])
 
 
+def _refuse_extension(tree) -> str:
+    """The path of SSSF's refuse extension the agent loads: this machine's own
+    file locally, and in a VM the tree's protected copy (install checks it)."""
+    return str(REFUSE_EXTENSION) if tree is sandbox.LOCAL else tree.install(REFUSE_EXTENSION)
+
+
 def _in_vm(env: dict[str, str], tree, refuse_rules: list[dict],
            extensions=()) -> dict[str, str]:
     """On a remote tree: the ChatGPT token, renamed to OPENAI_API_KEY in the VM
-    (sandbox_remote), SSSF's refuse extension copied in, and obs off with the
+    (sandbox_remote), and obs off with the
     value the extension reads, OBS_DISABLE=true. The obs server's token stays
     on the host. When obs could post (_obs_target), the tree gets a relay for
     this call. Remote.start then points OBS_SERVER_URL at it and drops
@@ -632,7 +638,6 @@ def _in_vm(env: dict[str, str], tree, refuse_rules: list[dict],
     target = _obs_target(env, token, extensions)
     env["OBS_DISABLE"] = "true"             # the only value the obs extension reads as off
     env["SSSF_PI_TOKEN"] = vm_token()
-    tree.install(REFUSE_EXTENSION)          # every pi agent loads it
     if target is not None:
         tree.relay_obs(target)              # for the next start only
     return env
@@ -813,7 +818,7 @@ def run(request: AgentRequest, on_event: Optional[Callable[[dict], None]] = None
     and SSSF rewrites its `auth.json` and the `models.json` copy before every call
     (_own_agent_dir). The agent's pi keeps the repo as its cwd and gets no --no-approve.
 
-    The agent's environment also carries SSSF_REFUSE_EXTENSION (the refuse extension's path) and
+    The agent's environment also carries SSSF_REFUSE_EXTENSION (the refuse extension's path: in a VM the tree's protected copy, under /usr/local/share/sssf) and
     SSSF_SESSION_DIR (the absolute session dir). A starter subagent loads the one and keeps its
     session in the other. It carries JITI_FS_CACHE=false too, so pi compiles each extension from
     its source and reads no cache file. It carries NODE_DISABLE_COMPILE_CACHE=1 as well, so pi
@@ -834,8 +839,11 @@ def run(request: AgentRequest, on_event: Optional[Callable[[dict], None]] = None
     for extension in request.extensions:
         cmd += ["-e", extension]
     # Last, so it checks a command after every other extension has had its
-    # turn (design decision 24). A test pins this.
-    cmd += ["-e", str(REFUSE_EXTENSION)]
+    # turn (design decision 24). A test pins this. In a VM it is the tree's
+    # protected copy, and a refused install stops the call here.
+    tree = sandbox.current()
+    refuse = _refuse_extension(tree)
+    cmd += ["-e", refuse]
     cmd.append(request.prompt)
 
     raw_path = Path(request.raw_output_path)
@@ -853,13 +861,12 @@ def run(request: AgentRequest, on_event: Optional[Callable[[dict], None]] = None
     # How the last assistant turn ended. Pi retries some errors itself, so only
     # the last turn says whether the call failed.
     last_stop, last_error = None, ""
-    tree = sandbox.current()
     env = _with_refusals(
         child_env(request.agent_name, request.adw_id, request.agent_env),
         request.refuse_rules, request.secret_files)
     # For the starter harness's subagents (subagents.ts): the extension each child loads and the
     # folder its session goes in. Set on every pi agent, rules or none.
-    env["SSSF_REFUSE_EXTENSION"] = str(REFUSE_EXTENSION)
+    env["SSSF_REFUSE_EXTENSION"] = refuse
     env["SSSF_SESSION_DIR"] = os.path.abspath(request.session_dir)
     env = _in_vm(env, tree, request.refuse_rules, request.extensions)
     env = _own_agent_dir(env, tree, request, provider)

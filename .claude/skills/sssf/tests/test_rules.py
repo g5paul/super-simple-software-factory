@@ -335,7 +335,7 @@ def test_the_refuse_extension_loads_after_every_user_extension(tmp_path, monkeyp
         raise Stop
 
     asked = []
-    vm = SimpleNamespace(install=lambda path: None, start=start, name="vercel",
+    vm = SimpleNamespace(install=lambda path: str(path), start=start, name="vercel",
                          relay_obs=asked.append)
     monkeypatch.setattr(sandbox, "current", lambda: vm)
     monkeypatch.setattr(agent_pi, "vm_token", lambda: "eyJ-access")
@@ -686,7 +686,7 @@ def test_a_pi_agent_in_a_vm_gets_a_token_and_the_refuse_extension(tmp_path, monk
     installed = []
     vm = SimpleNamespace(install=installed.append)
     env = agent_pi._in_vm({}, vm, rules.refusing([REFUSE]))
-    assert env == {"SSSF_PI_TOKEN": "eyJ-access", "OBS_DISABLE": "true"} and installed == [agent_pi.REFUSE_EXTENSION]
+    assert env == {"SSSF_PI_TOKEN": "eyJ-access", "OBS_DISABLE": "true"} and installed == []   # the call installs it
     assert agent_pi._in_vm({}, sandbox.LOCAL, rules.refusing([REFUSE])) == {}
     obs = {"OBS_AUTH_TOKEN": "secret", "OBS_NAME": "builder", "OBS_POOL": "p"}
     in_vm = agent_pi._in_vm(dict(obs), vm, [])
@@ -751,8 +751,9 @@ def test_a_repo_rule_equal_to_the_built_in_one_still_counts():
 
 def test_a_pi_agent_in_a_vm_gets_the_refuse_extension_without_refuse_rules(stand_in_pi):
     installed = []
-    vm = SimpleNamespace(install=installed.append, name="vercel", relay_obs=lambda t: None)
-    agent_pi._in_vm({}, vm, [])
+    vm = SimpleNamespace(install=lambda p: installed.append(p) or "/usr/local/share/sssf/sssf_rules.ts",
+                         name="vercel", relay_obs=lambda t: None)
+    assert agent_pi._refuse_extension(vm) == "/usr/local/share/sssf/sssf_rules.ts"
     assert installed == [agent_pi.REFUSE_EXTENSION]
 
 

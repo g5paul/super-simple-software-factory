@@ -47,6 +47,8 @@ def test_prints_the_image_for_a_normal_layout(tmp_path):
     assert done.returncode == 0, done.stderr
     assert re.match(r"localhost/sssf-openshell:[0-9a-f]{12}\n", done.stdout)
     assert f"chown -R ubuntu:ubuntu {repo.resolve()}" in done.stdout
+    assert "/usr/local/share/sssf/sssf_refuse.py" in done.stdout
+    assert "/usr/local/share/sssf/sssf_rules.ts" in done.stdout
 
 
 def test_the_script_and_provider_agree_on_the_tag(tmp_path):

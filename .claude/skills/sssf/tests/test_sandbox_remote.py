@@ -30,6 +30,8 @@ import pytest
 SKILL = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SKILL / "templates" / "adws"))
 
+from adw_modules import sandbox_remote  # noqa: E402
+
 
 def _local_env(home: str, env) -> dict:
     return {"PATH": os.environ["PATH"], "HOME": home, **(env or {})}
@@ -49,7 +51,8 @@ def _vm_path(value, host: str, vm: str):
     once overwrite each other's bundle."""
     if not isinstance(value, str):
         return value
-    return value.replace(host, vm).replace("/tmp/sssf-in.bundle", f"{vm}/sssf-in.bundle")
+    return (value.replace(host, vm).replace("/tmp/sssf-in.bundle", f"{vm}/sssf-in.bundle")
+            .replace(sandbox_remote.GUARD_DIR, f"{vm}/guard").replace("/tmp/sssf-guard-", f"{vm}/sssf-guard-"))
 
 
 def _kill_left_under(folder: Path) -> None:
@@ -66,7 +69,7 @@ def _kill_left_under(folder: Path) -> None:
 
 
 def _no_chown(text: str) -> str:
-    return re.sub(r"&& chown (-R )?\w+", "&& true", text)
+    return re.sub(r"&& chown (-R )?[\w:]+", "&& true", text)
 
 
 # --- Vercel's SDK -------------------------------------------------------------
@@ -620,52 +623,79 @@ def test_e2b_sweep_kills_only_vms_of_runs_that_are_not_live(monkeypatch, tmp_pat
     assert Sandbox.killed == ["old"]
 
 
-def test_install_copies_a_host_file_into_the_vm_executable_once(box, tmp_path):
-    script = tmp_path / "host" / "skill" / "sssf_refuse.py"
-    script.parent.mkdir(parents=True)
-    script.write_text("#!/bin/sh\necho refused\n")
-    box.install(script)
-    before = len(box.raw.calls)
-    box.install(script)
-    assert len(box.raw.calls) == before
-    copied = Path(box.fake._map(str(script)))
-    assert copied.read_text() == script.read_text() and os.access(copied, os.X_OK)
-    assert box.installed == {str(script)}
-
-
-def test_install_makes_the_folder_as_root_and_writes_the_file_as_the_vm_user(box, tmp_path):
+def _refusal_file(tmp_path) -> Path:
     script = tmp_path / "host" / "skill" / "adw_modules" / "sssf_refuse.py"
     script.parent.mkdir(parents=True)
     script.write_text("#!/bin/sh\necho refused\n")
+    return script
+
+
+def test_install_returns_the_protected_path_and_copies_the_file_executable_once(box, tmp_path):
+    script = _refusal_file(tmp_path)
+    assert box.install(script) == sandbox_remote.guard_path(script) == "/usr/local/share/sssf/sssf_refuse.py"
+    before = len(box.raw.calls)
+    assert box.install(script) == sandbox_remote.guard_path(script)
+    new = box.raw.calls[before:]
+    assert len(new) == 1 and "sha256sum" in _words(new[0]) and "cp" not in _words(new[0]).split()
+    copied = Path(box.fake._map(sandbox_remote.guard_path(script)))
+    assert copied.read_text() == script.read_text() and os.access(copied, os.X_OK)
+    assert box.installed == {sandbox_remote.guard_path(script)}
+
+
+def test_install_runs_as_root_and_leaves_the_file_and_folder_root_owned_755(box, tmp_path):
+    import stat
+    script = _refusal_file(tmp_path)
     before = len(box.raw.calls)
     box.install(script)
     new = box.raw.calls[before:]
-    assert len(new) == 2
-    assert _as_root(new[0])
+    assert len(new) == 3
+    assert not _as_root(new[0])
     first = _words(new[0])
-    assert "mkdir -p" in first and f"chown {box.owner}" in first and "chown -R" not in first
-    assert box.fake._map(str(script.parent)) in first.split() and "cat >" not in first
-    assert not _as_root(new[1])
+    assert "cat >" in first and "chown" not in first and "chmod" not in first
     second = _words(new[1])
-    assert "cat >" in second and "chmod 755" in second and "mkdir" not in second
-    assert box.fake._map(str(script)) in second
-    copied = Path(box.fake._map(str(script)))
-    assert copied.read_text() == script.read_text() and os.access(copied, os.X_OK)
+    assert _as_root(new[1])
+    assert "chown root:root" in second and "chmod 755" in second
+    assert box.fake._map(sandbox_remote.GUARD_DIR) in second.split()
+    assert box.fake._map(sandbox_remote.guard_path(script)) in second.split()
+    assert "sha256sum" in _words(new[2]) and not _as_root(new[2])
+    copied = Path(box.fake._map(sandbox_remote.guard_path(script)))
+    assert stat.S_IMODE(copied.stat().st_mode) == 0o755 and stat.S_IMODE(copied.parent.stat().st_mode) == 0o755
+    assert not any(str(script) in _words(c) for c in new)
+
+
+def test_a_changed_copy_stops_the_next_install_and_is_not_copied_again(box, tmp_path):
+    from adw_modules.sandbox import SandboxFailed
+    script = _refusal_file(tmp_path)
+    box.install(script)
+    copied = Path(box.fake._map(sandbox_remote.guard_path(script)))
+    copied.write_text("#!/bin/sh\necho nothing refused\n")
+    before = len(box.raw.calls)
+    with pytest.raises(SandboxFailed) as stopped:
+        box.install(script)
+    text = str(stopped.value)
+    assert sandbox_remote.guard_path(script) in text and "missing or differs" in text and "Start the run again" in text
+    new = box.raw.calls[before:]
+    assert not any(_as_root(c) or "cp" in _words(c).split() for c in new)
+
+
+def test_a_missing_copy_stops_the_install(box, tmp_path):
+    from adw_modules.sandbox import SandboxFailed
+    script = _refusal_file(tmp_path)
+    box.install(script)
+    Path(box.fake._map(sandbox_remote.guard_path(script))).unlink()
+    with pytest.raises(SandboxFailed, match="missing or differs"):
+        box.install(script)
 
 
 def test_a_folder_root_cannot_make_stops_the_install_and_records_nothing(box, tmp_path):
     from adw_modules.sandbox import SandboxFailed
-    script = tmp_path / "host" / "blocked" / "sub" / "f.sh"
-    script.parent.mkdir(parents=True)
-    script.write_text("#!/bin/sh\n")
-    blocker = Path(box.fake._map(str(tmp_path / "host" / "blocked")))
+    script = _refusal_file(tmp_path)
+    blocker = Path(box.fake._map(sandbox_remote.GUARD_DIR))
     blocker.parent.mkdir(parents=True, exist_ok=True)
     blocker.write_text("x")
-    before = len(box.raw.calls)
     with pytest.raises(SandboxFailed):
         box.install(script)
     assert box.installed == set()
-    assert not any("cat >" in _words(c) for c in box.raw.calls[before:])
 
 
 def test_an_agent_gets_sssfs_shell_prefix_only_with_refuse_rules(box, monkeypatch):

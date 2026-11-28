@@ -121,4 +121,6 @@ Reusable gates live in `gates.py`; genuine one-offs can be defined inline at the
 
 ## Before you finish
 
+A repo with `sandbox: openshell` runs `just openshell-setup` after an update that changes a module's refusal files (`sssf_refuse.py`, `sssf_rules.ts`), because the sandbox image holds them and its tag follows their bytes.
+
 Run the smoke ADW — `uv run adws/adw_prompt.py "ping"` — since every module change rides the same path a real run does.

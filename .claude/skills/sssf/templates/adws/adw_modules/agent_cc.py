@@ -173,16 +173,19 @@ REFUSE_SHELL = Path(__file__).with_name("sssf_refuse.py")
 def _with_refusals(env: dict[str, str], refuse_rules: list[dict], tree) -> dict[str, str]:
     """Run every Bash call through sssf_refuse.py when the repo has refuse rules.
     Claude Code takes the prefix as one path, not a command line, and a prefix
-    it can't run fails every call, so the tree installs it first. An
-    operator's own prefix still runs after SSSF's on this machine."""
+    it can't run fails every call, so the tree installs it first and the
+    prefix is the path install returns. In a VM that is the tree's protected
+    copy, which the agent can't write on OpenShell, and can't write without
+    `sudo` on Vercel and E2B. An operator's own prefix still runs after SSSF's
+    on this machine."""
     if not refuse_rules:
         return env
-    tree.install(REFUSE_SHELL)
+    shell = str(tree.install(REFUSE_SHELL))
     env["SSSF_REFUSE_RULES"] = json.dumps(refuse_rules)
     previous = env.get("CLAUDE_CODE_SHELL_PREFIX")
     if previous and tree is sandbox.LOCAL:
         env["SSSF_NEXT_SHELL_PREFIX"] = previous
-    env["CLAUDE_CODE_SHELL_PREFIX"] = str(REFUSE_SHELL)
+    env["CLAUDE_CODE_SHELL_PREFIX"] = shell
     return env
 
 

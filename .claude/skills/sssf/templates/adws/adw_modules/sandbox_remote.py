@@ -48,6 +48,7 @@ from __future__ import annotations
 import ast
 import base64
 import dataclasses
+import hashlib
 import importlib
 import io
 import json
@@ -69,6 +70,8 @@ from . import obs_relay, session_files
 from .sandbox import SandboxFailed
 
 TOKEN_FILE = Path.home() / ".config" / "sssf-sandbox" / "token.env"
+# Where a VM holds SSSF's refusal files: under /usr, which the OpenShell policy reads and never writes.
+GUARD_DIR = "/usr/local/share/sssf"
 MAJOR_MINOR = re.compile(r"\d+\.\d+", re.ASCII)
 UV_DROPPED = ("UV_PROJECT_ENVIRONMENT",)   # set per run by worktree._own_environment: the run's, not the engineer's
 ANSWER_MAX = 200   # how much of a bad Python answer a message keeps
@@ -751,10 +754,17 @@ class _Stderr:
             return ""
 
 
+def guard_path(path) -> str:
+    """Where the VM holds the refusal file `path` names."""
+    return f"{GUARD_DIR}/{Path(path).name}"
+
+
 class Remote:
     """What every provider shares. A provider sets the class attributes and
     writes `_create` and `_delete`."""
 
+    guards_in_image = False     # whether the VM's image already holds the refusal files (OpenShell)
+    guard_fix = "Start the run again. If it stops here again, something in the VM is rewriting the file."
     name = ""
     keys: tuple[str, ...] = ()
     session_minutes = 45
@@ -1180,20 +1190,39 @@ class Remote:
     def write_text(self, path, text: str) -> None:
         self._must("sh", ["-c", 'cat > "$0"', self._path(path)], input=text.encode())
 
-    def install(self, path) -> None:
-        """Copy one of SSSF's own host files into the VM at the same path,
-        executable, once per VM. The VM's clone holds the repo's committed
-        files, which can lag the skill the host is running. Its folder is
-        outside the clone, where the VM's user can't make folders, so root
-        makes it and hands it over, as _clone does; the user writes the file."""
-        where = self._path(path)
-        if where in self.installed:
-            return
-        self._must("sh", ["-c", f'mkdir -p "$1" && chown {self.owner} "$1"', "sh", str(Path(where).parent)],
-                   sudo=True)
-        self._must("sh", ["-c", 'cat > "$0" && chmod 755 "$0"', where],
-                   input=Path(path).read_bytes())
-        self.installed.add(where)
+    def install(self, path) -> str:
+        """Put one of SSSF's refusal files (`path`, on the host) in the VM at
+        `guard_path(path)` and return that path, which the agent must use. The
+        VM's clone holds the repo's committed copy, which the agent can write
+        and which can lag this SSSF, so nothing points at it.
+
+        Vercel and E2B: once per VM, the user stages the bytes in /tmp and root
+        copies them in, owned by root, mode 755, in a folder root owns. The
+        staging file is the user's, so the hash check is what trusts the result.
+        OpenShell: the image holds the file (`guards_in_image`); nothing is
+        copied, and the policy keeps `/usr` read-only.
+
+        On every call, also a later one, the VM's copy is checked against the
+        host's file by SHA-256; a missing or different one stops the run, and
+        nothing repairs it. The check runs as the VM's user. Where that user can
+        become root (Vercel, E2B) it can replace `sha256sum` or the file after
+        the check, so the check catches a missing or stale copy and not an agent
+        with `sudo`. On OpenShell the agent can write neither, so it holds."""
+        where = guard_path(path)
+        data = Path(path).read_bytes()
+        if not self.guards_in_image and where not in self.installed:
+            stage = f"/tmp/sssf-guard-{uuid.uuid4().hex}"
+            self._must("sh", ["-c", 'cat > "$0"', stage], input=data)
+            self._must("sh", ["-c", 'mkdir -p "$1" && cp "$2" "$3" && rm -f "$2" && '
+                                    'chown root:root "$1" "$3" && chmod 755 "$1" "$3"',
+                              "sh", GUARD_DIR, stage, where], sudo=True)
+            self.installed.add(where)
+        done = self._call(self.sandbox.run_process, "sha256sum", [where], capture_output=True)
+        digest = (done.stdout or "").split()[0] if done.returncode == 0 and (done.stdout or "").split() else ""
+        if digest != hashlib.sha256(data).hexdigest():
+            raise SandboxFailed(f"SSSF's refusal file {where} in VM {self.vm} is missing or differs from "
+                                f"this SSSF's {Path(path).name}, so no agent starts there. {self.guard_fix}")
+        return where
 
     def remove(self, path) -> None:
         self._call(self.sandbox.run_process, "rm", ["-f", self._path(path)], capture_output=True)
@@ -1515,8 +1544,9 @@ class Remote:
     def _env(self, env) -> dict[str, str]:
         source = os.environ if env is None else env
         passed = {k: v for k, v in source.items() if k.startswith(PASSED) and k not in HELD}
-        # SSSF's refusing shell (sssf_refuse.py), which agent_cc installs in the
-        # VM. An operator's own prefix names a host path, so it stays behind.
+        # SSSF's refusing shell (sssf_refuse.py): the prefix names the VM's
+        # protected copy (guard_path), which agent_cc got from install. An
+        # operator's own prefix names a host path, so it stays behind.
         if "SSSF_REFUSE_RULES" in passed and source.get("CLAUDE_CODE_SHELL_PREFIX"):
             passed["CLAUDE_CODE_SHELL_PREFIX"] = source["CLAUDE_CODE_SHELL_PREFIX"]
         # A pi agent's ChatGPT token (agent_pi.vm_token), under the name pi reads.

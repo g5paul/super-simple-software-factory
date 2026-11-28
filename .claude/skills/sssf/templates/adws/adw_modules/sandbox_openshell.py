@@ -7,7 +7,7 @@ The image comes from scripts/openshell_image.py (`just openshell-setup`); it
 bakes in one folder, shared by the repo and its worktrees, owned by the sandbox
 user. The image holds node, uv, Claude Code, pi and bun (pinned, from npm). It also holds the repo's Python (`image_python`: repo.yaml's `sandbox_python`, else what uv picks): uv installs it at
 build time, because the sandbox can't download one. The tag covers both, so a
-changed Python needs `just openshell-setup`. Denials from the sandbox's network policy go in the trace as
+changed Python needs `just openshell-setup`. The image also holds SSSF's two refusal files under `/usr/local/share/sssf`, which the policy reads and never writes, so no agent can rewrite them; the tag covers their bytes, and a changed file needs `just openshell-setup`. Denials from the sandbox's network policy go in the trace as
 `sandbox_denied` events.
 
 Every exec gets `TMPDIR=/var/tmp`, which is on the VM's disk, and the policy allows it
@@ -68,6 +68,8 @@ BUN = "1.4.4"   # from npm, so the package spec pins it and npm checks the tarba
 PYTHON_DIR = "/usr/local/share/uv/python"   # under /usr, which the policy reads
 PYTHON_BIN = "/usr/local/bin"               # on PATH, so uv finds python3.<minor>
 NODE_EXE = "/usr/local/bin/node"
+GUARD_FILES = ("sssf_refuse.py", "sssf_rules.ts")   # the refusal files the image holds
+GUARD_SOURCE = Path(__file__).parent                 # where they are on the host (a test points it elsewhere)
 CLAUDE_EXE = "/usr/local/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe"
 ANY_BINARY = "/**"      # untested reading: the proof run checks it
 # The devices are read-only because nothing needs to write them. /dev/tty, /dev/ptmx,
@@ -163,6 +165,10 @@ def containerfile(folder: Path, python: str | None = None) -> str:
     install = ([f"RUN UV_PYTHON_INSTALL_DIR={PYTHON_DIR} UV_PYTHON_BIN_DIR={PYTHON_BIN}"
                 f" uv python install {python}"] if python else [])
     find = f" && uv python find {python}" if python else ""
+    gd = sandbox_remote.GUARD_DIR
+    guards = [f"RUN mkdir -p {gd} && echo "
+              f"{base64.b64encode((GUARD_SOURCE / name).read_bytes()).decode()} | base64 -d > {gd}/{name}"
+              f" && chmod 755 {gd} {gd}/{name}" for name in GUARD_FILES]
     return "\n".join([
         f"FROM {BASE_IMAGE}",
         "RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends"
@@ -176,6 +182,7 @@ def containerfile(folder: Path, python: str | None = None) -> str:
         f"RUN npm install -g @earendil-works/pi-coding-agent@{sandbox_remote.PI_VERSION}",
         f"RUN npm install -g bun@{BUN}",
         f"RUN mkdir -p {q} && chown -R {SANDBOX_USER}:{SANDBOX_USER} {q}",
+        *guards,
         "RUN node --version && uv --version && claude --version && pi --version && bun --version"
         ' && v=$(rg --version) && echo "$v" | head -1 && fdfind --version && git --version' + find,
         "",
@@ -444,6 +451,9 @@ class OpenShell(Remote):
     # "name exceeds maximum length (20 > 19)"
     sandbox_name_max = 19
     owner = SANDBOX_USER
+    guards_in_image = True
+    guard_fix = (f"The sandbox image is older than this SSSF, or isn't the one SSSF built. "
+                 f"Run {_SETUP_HINT}, then start the run again.")
     errors = (OpenShellError,)
     pi_env = {"PI_OFFLINE": "1"}
     cc_env = {"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
@@ -463,6 +473,12 @@ class OpenShell(Remote):
             python = image_python(self.tree)
         except (ValueError, subprocess.SubprocessError, OSError) as error:
             raise OpenShellError(str(error))
+        guard = Path(sandbox_remote.GUARD_DIR)
+        if folder == guard or folder in guard.parents:
+            # The policy lists the folder read-write and Landlock rules add up, so a folder at or
+            # above the refusal files' folder would make them writable despite a read-only /usr.
+            raise OpenShellError(f"the sandbox image's folder {folder} holds SSSF's refusal files' folder "
+                                 f"{guard}, which would make them writable. Move the repo.")
         for path in (self.tree, self.handoff, self.run_.session_dir):
             if folder != Path(path).resolve() and folder not in Path(path).resolve().parents:
                 raise OpenShellError(f"{path} is outside the sandbox image's folder {folder}. "

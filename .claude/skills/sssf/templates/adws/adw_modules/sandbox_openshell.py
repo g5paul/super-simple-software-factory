@@ -7,7 +7,7 @@ The image comes from scripts/openshell_image.py (`just openshell-setup`); it
 bakes in one folder, shared by the repo and its worktrees, owned by the sandbox
 user. The image holds node, uv, Claude Code, pi and bun (pinned, from npm). It also holds the repo's Python (`image_python`: repo.yaml's `sandbox_python`, else what uv picks): uv installs it at
 build time, because the sandbox can't download one. The tag covers both, so a
-changed Python needs `just openshell-setup`. The image also holds SSSF's two refusal files under `/usr/local/share/sssf`, which the policy reads and never writes, so no agent can rewrite them; the tag covers their bytes, and a changed file needs `just openshell-setup`. Denials from the sandbox's network policy go in the trace as
+changed Python needs `just openshell-setup`. The image also holds SSSF's two refusal files under `/usr/local/share/sssf`, which the policy reads and never writes, so no agent can rewrite them. It also holds the launcher (`sandbox_remote.launcher`), which Claude Code's prefix names: it runs the refusal script on a fixed `python3 -I`, and the build runs it once. The tag covers all their bytes, and a changed file needs `just openshell-setup`. Denials from the sandbox's network policy go in the trace as
 `sandbox_denied` events.
 
 Every exec gets `TMPDIR=/var/tmp`, which is on the VM's disk, and the policy allows it
@@ -169,6 +169,10 @@ def containerfile(folder: Path, python: str | None = None) -> str:
     guards = [f"RUN mkdir -p {gd} && echo "
               f"{base64.b64encode((GUARD_SOURCE / name).read_bytes()).decode()} | base64 -d > {gd}/{name}"
               f" && chmod 755 {gd} {gd}/{name}" for name in GUARD_FILES]
+    lp = sandbox_remote.launcher_path()
+    guards.append(f"RUN echo {base64.b64encode(sandbox_remote.launcher().encode()).decode()}"
+                  f" | base64 -d > {lp} && chmod 755 {lp}")
+    guards.append(f"RUN {lp} true")
     return "\n".join([
         f"FROM {BASE_IMAGE}",
         "RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends"

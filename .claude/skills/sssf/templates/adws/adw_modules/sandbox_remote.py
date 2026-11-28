@@ -72,6 +72,10 @@ from .sandbox import SandboxFailed
 TOKEN_FILE = Path.home() / ".config" / "sssf-sandbox" / "token.env"
 # Where a VM holds SSSF's refusal files: under /usr, which the OpenShell policy reads and never writes.
 GUARD_DIR = "/usr/local/share/sssf"
+# The interpreters the launcher may use, by absolute path, in folders only root writes.
+GUARD_PYTHONS = ("/usr/bin/python3", "/usr/local/bin/python3")
+GUARD_LAUNCHER = "sssf_refuse"
+REFUSE_SCRIPT = "sssf_refuse.py"
 MAJOR_MINOR = re.compile(r"\d+\.\d+", re.ASCII)
 UV_DROPPED = ("UV_PROJECT_ENVIRONMENT",)   # set per run by worktree._own_environment: the run's, not the engineer's
 ANSWER_MAX = 200   # how much of a bad Python answer a message keeps
@@ -143,6 +147,8 @@ LOOKUP = 'for n in "$@"; do if command -v "$n" >/dev/null 2>&1; then echo y; els
 SKIPPED_MAX = 50
 # The pi the 2026-11-03 ChatGPT live check ran. Both image scripts (the OpenShell
 # Containerfile and scripts/e2b_template.py) read it.
+# tests/test_agent_pi.py pins what this pi loads under --no-extensions (no built-in
+# extension, so no mcp.json); a new pin means reading that again.
 PI_VERSION = "1.5.0"
 
 
@@ -759,6 +765,26 @@ def guard_path(path) -> str:
     return f"{GUARD_DIR}/{Path(path).name}"
 
 
+def launcher_path() -> str:
+    """Where the VM holds the launcher that runs the refusal script."""
+    return f"{GUARD_DIR}/{GUARD_LAUNCHER}"
+
+
+def launcher() -> str:
+    """The /bin/sh script Claude Code's prefix names in a VM. It runs the
+    refusal script on a python3 named by absolute path, with -I, so nothing in
+    the agents' home or on PATH loads before the check."""
+    pythons = " ".join(GUARD_PYTHONS)
+    where = " or ".join(GUARD_PYTHONS)
+    return ("#!/bin/sh\n"
+            "# SSSF: run sssf_refuse.py on a fixed python3 with -I, so nothing in the agents' home or on PATH loads first.\n"
+            f"for p in {pythons}; do\n"
+            f'  [ -x "$p" ] && exec "$p" -I {GUARD_DIR}/{REFUSE_SCRIPT} "$@"\n'
+            "done\n"
+            f'echo "SSSF can\'t check this command: this VM has no python3 at {where}. Nothing ran." >&2\n'
+            "exit 126\n")
+
+
 class Remote:
     """What every provider shares. A provider sets the class attributes and
     writes `_create` and `_delete`."""
@@ -1192,37 +1218,60 @@ class Remote:
 
     def install(self, path) -> str:
         """Put one of SSSF's refusal files (`path`, on the host) in the VM at
-        `guard_path(path)` and return that path, which the agent must use. The
-        VM's clone holds the repo's committed copy, which the agent can write
-        and which can lag this SSSF, so nothing points at it.
+        `guard_path(path)` and return the path the agent must use. For the
+        refusal script that is the launcher (`launcher_path()`), a root-owned
+        /bin/sh script that runs the script on a python3 named by absolute path
+        with -I, so nothing in the agents' home or on PATH loads before the
+        check. The VM's clone holds the repo's committed copy, which the agent
+        can write and which can lag this SSSF, so nothing points at it.
 
-        Vercel and E2B: once per VM, the user stages the bytes in /tmp and root
-        copies them in, owned by root, mode 755, in a folder root owns. The
-        staging file is the user's, so the hash check is what trusts the result.
-        OpenShell: the image holds the file (`guards_in_image`); nothing is
+        Vercel and E2B: once per VM, one root command per file takes the bytes
+        as base64 in its own argv and writes them, owned by root, mode 755, in
+        a folder root owns. Nothing is staged and no file of the user's is read
+        by root (E2B's stdin would be one). The launcher's interpreter is then
+        checked as the VM's user; a VM with none stops the run.
+        OpenShell: the image holds the files (`guards_in_image`); nothing is
         copied, and the policy keeps `/usr` read-only.
 
-        On every call, also a later one, the VM's copy is checked against the
-        host's file by SHA-256; a missing or different one stops the run, and
+        On every call, also a later one, the VM's copies are checked against the
+        host's by SHA-256; a missing or different one stops the run, and
         nothing repairs it. The check runs as the VM's user. Where that user can
-        become root (Vercel, E2B) it can replace `sha256sum` or the file after
+        become root (Vercel, E2B) it can replace `sha256sum` or a file after
         the check, so the check catches a missing or stale copy and not an agent
         with `sudo`. On OpenShell the agent can write neither, so it holds."""
-        where = guard_path(path)
-        data = Path(path).read_bytes()
-        if not self.guards_in_image and where not in self.installed:
-            stage = f"/tmp/sssf-guard-{uuid.uuid4().hex}"
-            self._must("sh", ["-c", 'cat > "$0"', stage], input=data)
-            self._must("sh", ["-c", 'mkdir -p "$1" && cp "$2" "$3" && rm -f "$2" && '
-                                    'chown root:root "$1" "$3" && chmod 755 "$1" "$3"',
-                              "sh", GUARD_DIR, stage, where], sudo=True)
-            self.installed.add(where)
-        done = self._call(self.sandbox.run_process, "sha256sum", [where], capture_output=True)
-        digest = (done.stdout or "").split()[0] if done.returncode == 0 and (done.stdout or "").split() else ""
-        if digest != hashlib.sha256(data).hexdigest():
-            raise SandboxFailed(f"SSSF's refusal file {where} in VM {self.vm} is missing or differs from "
-                                f"this SSSF's {Path(path).name}, so no agent starts there. {self.guard_fix}")
-        return where
+        files = {guard_path(path): Path(path).read_bytes()}
+        if Path(path).name == REFUSE_SCRIPT:
+            files[launcher_path()] = launcher().encode()
+        fresh_launcher = False
+        if not self.guards_in_image:
+            for where, data in files.items():
+                if where in self.installed:
+                    continue
+                b64 = base64.b64encode(data).decode()
+                self._must("sh", ["-c", 'mkdir -p "$1" && chown root:root "$1" && chmod 755 "$1" && '
+                                        'printf %s "$3" | base64 -d > "$2" && chown root:root "$2" && chmod 755 "$2"',
+                                  "sh", GUARD_DIR, where, b64], sudo=True)
+                self.installed.add(where)
+                fresh_launcher = fresh_launcher or where == launcher_path()
+        if fresh_launcher:
+            found = self._call(self.sandbox.run_process, "sh",
+                               ["-c", 'for p in "$@"; do [ -x "$p" ] && exit 0; done; exit 1', "sh", *GUARD_PYTHONS],
+                               capture_output=True)
+            if found.returncode != 0:
+                raise SandboxFailed(f"VM {self.vm} has no python3 at {' or '.join(GUARD_PYTHONS)}, so SSSF's "
+                                    f"refusal check can't run there and no agent starts.")
+        done = self._call(self.sandbox.run_process, "sha256sum", list(files), capture_output=True)
+        digests = {}   # by file name: the files share one folder, and a name is unique in it
+        for line in (done.stdout or "").splitlines():   # a missing file prints on stderr; the rest still print
+            parts = line.split(None, 1)
+            if len(parts) == 2:
+                digests[Path(parts[1].strip().lstrip("*")).name] = parts[0]
+        for where, data in files.items():
+            if digests.get(Path(where).name) != hashlib.sha256(data).hexdigest():
+                name = "SSSF's launcher" if where == launcher_path() else f"this SSSF's {Path(path).name}"
+                raise SandboxFailed(f"SSSF's refusal file {where} in VM {self.vm} is missing or differs from "
+                                    f"{name}, so no agent starts there. {self.guard_fix}")
+        return launcher_path() if launcher_path() in files else guard_path(path)
 
     def remove(self, path) -> None:
         self._call(self.sandbox.run_process, "rm", ["-f", self._path(path)], capture_output=True)
@@ -1545,7 +1594,7 @@ class Remote:
         source = os.environ if env is None else env
         passed = {k: v for k, v in source.items() if k.startswith(PASSED) and k not in HELD}
         # SSSF's refusing shell (sssf_refuse.py): the prefix names the VM's
-        # protected copy (guard_path), which agent_cc got from install. An
+        # launcher (launcher_path), which agent_cc got from install. An
         # operator's own prefix names a host path, so it stays behind.
         if "SSSF_REFUSE_RULES" in passed and source.get("CLAUDE_CODE_SHELL_PREFIX"):
             passed["CLAUDE_CODE_SHELL_PREFIX"] = source["CLAUDE_CODE_SHELL_PREFIX"]

@@ -107,7 +107,9 @@ The message names the file and what's missing. [tickets.md](../../.claude/skills
 - `sudo chgrp $USER /dev/kvm`, which lasts until WSL restarts;
 - `sudo usermod -aG kvm $USER`, then `wsl --shutdown` from Windows, which stops every WSL session.
 
-**A VM run stops with "SSSF's refusal file … is missing or differs".** The VM's copy of `sssf_refuse.py` or `sssf_rules.ts` under `/usr/local/share/sssf` isn't the file this SSSF ships. On OpenShell the image is older than SSSF: run `just openshell-setup` (after updating the repo's modules), then start the run again. On Vercel and E2B, start the run again; if it stops there again, something in the VM is rewriting the file.
+**A VM run stops with "SSSF's refusal file … is missing or differs".** The VM's copy of `sssf_refuse.py` or `sssf_rules.ts` under `/usr/local/share/sssf` isn't the file this SSSF ships. On OpenShell the image is older than SSSF: run `just openshell-setup` (after updating the repo's modules), then start the run again. On Vercel and E2B, start the run again; if it stops there again, something in the VM is rewriting the file. The same stop names "SSSF's launcher" when `/usr/local/share/sssf/sssf_refuse` is the one that's missing or different.
+
+**A VM run stops with "VM … has no python3 at /usr/bin/python3 or /usr/local/bin/python3".** SSSF's launcher runs the refusal check on one of those two interpreters and the VM has neither, so no agent starts. Install a `python3` at one of them in the VM's image or template. A Claude Code command that prints "SSSF can't check this command" is the launcher failing the same way at run time: it ran nothing.
 
 **The run stops in its `sandbox` phase.** The message comes from the provider or from SSSF. It may name a tool in the VM that's missing or too old, a VM refused past Vercel's Hobby allowance or E2B's credit, or, on E2B, a template that doesn't exist. Nothing in the VM had run yet. If the template is missing, run `uv run .claude/skills/sssf/scripts/e2b_template.py`.
 

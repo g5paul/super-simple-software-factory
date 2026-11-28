@@ -920,6 +920,30 @@ def test_every_agent_call_carries_the_agent_flags_and_the_refuse_extension_last(
     assert cmd.index("--no-extensions") < cmd.index("-e")
 
 
+def test_pi_loads_no_mcp_config_under_the_agent_flags_at_this_pin(tmp_path, monkeypatch):
+    """A finding, pinned: pi 1.5.0 loads no built-in extension under --no-extensions,
+    the MCP one included, so it reads no mcp.json from the agents' dir."""
+    from adw_modules import sandbox_remote
+    assert sandbox_remote.PI_VERSION == "1.5.0", (
+        "pi's pin changed. Read the new pi again: resource-loader.js where noExtensions picks "
+        "cliEnabledExtensions, and resolveExtensionSources in package-manager.js. If built-in "
+        "extensions now load under --no-extensions, add --no-mcp to AGENT_FLAGS and to subagents.ts.")
+    assert "--no-extensions" in agent_pi.AGENT_FLAGS and "--no-extensions" in agent_pi.HOST_FLAGS
+    subagents = (Path(__file__).resolve().parent.parent / "templates" / "harness_engineering"
+                 / "subagents.ts").read_text()
+    assert '"--no-extensions"' in subagents and "builtin:" not in subagents
+    request = _fake_pi(tmp_path, monkeypatch, _turn("stop", text="ok"))
+    seen = []
+    real = agent_pi.agentsh_guard.start
+
+    def start(tree, harness, cmd, **kw):
+        seen.append(list(cmd))
+        return real(tree, harness, cmd, **kw)
+    monkeypatch.setattr(agent_pi.agentsh_guard, "start", start)
+    agent_pi.run(request)
+    assert not [v for i, v in enumerate(seen[0][1:], 1) if seen[0][i - 1] == "-e" and v.startswith("builtin:")]
+
+
 def test_the_agent_gets_its_own_dir_outside_the_data_root(own):
     own.set(code=0)
     own.run()

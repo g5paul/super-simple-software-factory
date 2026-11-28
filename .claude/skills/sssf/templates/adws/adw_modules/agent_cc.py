@@ -174,10 +174,12 @@ def _with_refusals(env: dict[str, str], refuse_rules: list[dict], tree) -> dict[
     """Run every Bash call through sssf_refuse.py when the repo has refuse rules.
     Claude Code takes the prefix as one path, not a command line, and a prefix
     it can't run fails every call, so the tree installs it first and the
-    prefix is the path install returns. In a VM that is the tree's protected
-    copy, which the agent can't write on OpenShell, and can't write without
-    `sudo` on Vercel and E2B. An operator's own prefix still runs after SSSF's
-    on this machine."""
+    prefix is the path install returns. In a VM that is the tree's launcher,
+    which runs the protected script on a fixed `python3 -I`; the agent can't
+    write it on OpenShell, and can't without `sudo` on Vercel and E2B. Under
+    `sandbox: none` it is this machine's own sssf_refuse.py, started by
+    `env python3`, and agentsh is the guard there. An operator's own prefix
+    still runs after SSSF's on this machine."""
     if not refuse_rules:
         return env
     shell = str(tree.install(REFUSE_SHELL))

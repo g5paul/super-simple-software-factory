@@ -612,8 +612,8 @@ def test_containerfile_installs_and_checks_the_python():
 def test_containerfile_without_a_python_installs_none():
     text = osh.containerfile(F, "")
     assert "uv python" not in text
-    # the tag once the image holds rsync and SSSF's refusal files
-    assert osh.image_tag(F, "") == "localhost/sssf-openshell:e9df9234301e"
+    # the tag once the image holds rsync, SSSF's refusal files and the launcher
+    assert osh.image_tag(F, "") == "localhost/sssf-openshell:d5cb945fd12f"
 
 
 def test_two_pythons_give_two_image_tags():
@@ -1116,6 +1116,7 @@ def _guard_box(cli, tmp_path, monkeypatch, big_repo, guard_files=True):
     if guard_files:
         for name in osh.GUARD_FILES:
             (guard / name).write_bytes(_guard_text(name))
+        (guard / sandbox_remote.GUARD_LAUNCHER).write_text(sandbox_remote.launcher())
     modules = repo / "adws" / "adw_modules"
     modules.mkdir(parents=True, exist_ok=True)
     for name in osh.GUARD_FILES:
@@ -1142,24 +1143,75 @@ def test_the_paths_the_agents_get_are_outside_everything_the_policy_makes_writab
 
     def below(path, folders):
         return any(path == f or path.startswith(f.rstrip("/") + "/") for f in folders)
+    assert prefix == sandbox_remote.launcher_path()
     for path in (prefix, extension):
         assert path.startswith("/usr/local/share/sssf/")
         assert below(path, fs["read_only"]) and not below(path, fs["read_write"])
     assert len(_exec_words(cli)) == 2 and all("sha256sum" in w for w in _exec_words(cli))
 
 
-@pytest.mark.parametrize("state", ["empty", "other bytes"])
+@pytest.mark.parametrize("state", ["empty", "other bytes", "no launcher"])
 def test_an_image_without_the_file_stops_before_any_agent(cli, tmp_path, monkeypatch, big_repo, state):
     from adw_modules import agent_cc
-    box, repo, guard = _guard_box(cli, tmp_path, monkeypatch, big_repo, guard_files=state == "other bytes")
+    box, repo, guard = _guard_box(cli, tmp_path, monkeypatch, big_repo, guard_files=state != "empty")
     if state == "other bytes":
         (guard / "sssf_refuse.py").write_bytes(b"#!/bin/sh\n")
+    if state == "no launcher":
+        (guard / sandbox_remote.GUARD_LAUNCHER).unlink()
     with pytest.raises(sandbox.SandboxFailed, match="openshell-setup"):
         box.install(agent_cc.REFUSE_SHELL)
     assert all("sha256sum" in w for w in _exec_words(cli))
-    assert sorted(p.name for p in guard.iterdir()) == (list(sorted(osh.GUARD_FILES)) if state == "other bytes" else [])
+    held = sorted([*osh.GUARD_FILES, sandbox_remote.GUARD_LAUNCHER])
+    expected = {"empty": [], "other bytes": held, "no launcher": sorted(osh.GUARD_FILES)}[state]
+    assert sorted(p.name for p in guard.iterdir()) == expected
     if state == "other bytes":
         assert (guard / "sssf_refuse.py").read_bytes() == b"#!/bin/sh\n"
+
+
+def test_the_image_holds_the_launcher_and_runs_it_at_build():
+    lines = osh.containerfile(F, "").splitlines()
+    node = next(i for i, l in enumerate(lines) if l.startswith("RUN node --version"))
+    lp = sandbox_remote.launcher_path()
+    assert lp == "/usr/local/share/sssf/sssf_refuse"
+    [(i, line)] = [(i, l) for i, l in enumerate(lines) if l.startswith("RUN echo ") and f"> {lp}" in l]
+    assert base64.b64decode(line.split(" echo ")[1].split(" | ")[0]) == sandbox_remote.launcher().encode()
+    run = lines.index(f"RUN {lp} true")
+    assert i < run < node
+
+
+def test_the_image_tag_follows_the_launcher(monkeypatch):
+    tag = osh.image_tag(F, "")
+    monkeypatch.setattr(sandbox_remote, "GUARD_PYTHONS", ("/opt/python3",))
+    assert osh.image_tag(F, "") != tag
+
+
+def test_the_e2b_template_installs_claude_as_root_under_usr_local(monkeypatch):
+    class Template:
+        def __init__(self):
+            self.cmds = []
+
+        def from_base_image(self):
+            return self
+
+        def run_cmd(self, cmd, user=None):
+            self.cmds.append((cmd, user))
+            return self
+
+    template = Template()
+    monkeypatch.setitem(sys.modules, "e2b", types.SimpleNamespace(Template=lambda: template))
+    path = SKILL / "scripts" / "e2b_template.py"
+    spec = importlib.util.spec_from_file_location("e2b_template_claude_test", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.template()
+    cmds = template.cmds
+    assert not any(w in c for c, _ in cmds for w in ("claude.ai/install.sh", "/home/", ".local/bin"))
+    [(at, (_, user))] = [(i, x) for i, x in enumerate(cmds) if "@anthropic-ai/claude-code" in x[0]]
+    assert user == "root"
+    check = next(i for i, (c, u) in enumerate(cmds)
+                 if u == "root" and "readlink -f /usr/local/bin/claude" in c and "/usr/local/*" in c and "= root" in c)
+    assert at < check < len(cmds) - 1
+    assert all(u == "root" for _, u in cmds[:-1])
 
 
 def test_create_refuses_a_folder_that_holds_the_refusal_files(cli, tmp_path, monkeypatch):

@@ -10,7 +10,9 @@ and gives the VM 2 vCPUs and 4GB, the size of a Vercel VM. Build it once per
 E2B team, and again to take newer tools. Node and pi are pinned, so a
 rebuild gives the same pi the last proof ran: raise PI_VERSION in
 sandbox_remote.py, which the OpenShell image reads too (raising it also changes
-the OpenShell tag), and rebuild, to take a newer one. `claude` installs the latest each build.
+the OpenShell tag), and rebuild, to take a newer one. `claude` is installed by npm as
+root under `/usr/local`, so no agent can replace it without `sudo`; it is the latest at
+each build, so rebuild the template to update it.
 
 Run from a repo whose .env has E2B_API_KEY:
     uv run <skill>/scripts/e2b_template.py [--name sssf]
@@ -51,8 +53,9 @@ def template():
             .run_cmd("curl -LsSf https://astral.sh/uv/install.sh"
                      " | env UV_INSTALL_DIR=/usr/local/bin UV_NO_MODIFY_PATH=1 sh", user="root")
             .run_cmd("curl -fsSL https://bun.sh/install | BUN_INSTALL=/usr/local bash", user="root")
-            .run_cmd("curl -fsSL https://claude.ai/install.sh | bash")
-            .run_cmd("ln -sf /home/user/.local/bin/claude /usr/local/bin/claude", user="root")
+            .run_cmd("npm install -g @anthropic-ai/claude-code", user="root")
+            .run_cmd('p=$(readlink -f /usr/local/bin/claude) && case "$p" in /usr/local/*) ;; *) exit 1 ;; esac'
+                     ' && test "$(stat -c %U "$p")" = root', user="root")
             .run_cmd("node --version && uv --version && bun --version"
                      " && claude --version && pi --version"))
 

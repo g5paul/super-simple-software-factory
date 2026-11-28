@@ -192,7 +192,8 @@ class Local:
         Path(path).write_text(text)
 
     def install(self, path) -> str:
-        """Return the path the tree's processes run SSSF's file from, executable.
+        """Return the path the tree's processes run SSSF's file from, executable
+        (in a VM, for the refusal script, the launcher that runs it).
         Here it is `path` itself, already there; only the mode can be missing,
         since a copy of the skill may drop it."""
         mode = Path(path).stat().st_mode

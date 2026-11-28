@@ -72,7 +72,7 @@ TOKEN_FILE = Path.home() / ".config" / "sssf-sandbox" / "token.env"
 MAJOR_MINOR = re.compile(r"\d+\.\d+", re.ASCII)
 UV_DROPPED = ("UV_PROJECT_ENVIRONMENT",)   # set per run by worktree._own_environment: the run's, not the engineer's
 ANSWER_MAX = 200   # how much of a bad Python answer a message keeps
-PASSED = ("SSSF_", "OBS_")          # the host variables a VM command gets, with UV_PYTHON
+PASSED = ("SSSF_", "OBS_")          # the host variables a VM command gets, with UV_PYTHON (vm_python)
 HELD = ("OBS_AUTH_TOKEN",)          # named variables no VM command gets, whatever PASSED says
 PI_NO_CACHE = {"JITI_FS_CACHE": "false"}   # must match agent_pi.NO_EXTENSION_CACHE (a test pins it)
 PI_NO_COMPILE_CACHE = {"NODE_DISABLE_COMPILE_CACHE": "1"}   # must match agent_pi.NO_COMPILE_CACHE (a test pins it)
@@ -453,6 +453,7 @@ def _bundle_head(data: bytes, synced: str) -> str:
 
 def _host_python(tree: Path, problems: list[str] | None = None) -> str:
     """The Python, as major.minor, that the host's uv picks in the tree.
+    The VM's Python is `vm_python`, which prefers repo.yaml's `sandbox_python`.
 
     Always called with the main checkout, never a run's worktree: an agent's commit can set
     every file uv reads to pick a Python (`.python-version`, `.python-versions`, `.venv/`,
@@ -496,6 +497,23 @@ def _host_python(tree: Path, problems: list[str] | None = None) -> str:
     if problems is not None:
         problems.append(problem)
     return ""
+
+
+def vm_python(main: Path, problems: list[str] | None = None) -> str:
+    """repo.yaml's sandbox_python in the main checkout when set, else _host_python(main, problems).
+
+    Always called with the main checkout, never a run's worktree: an agent's commit can
+    change the worktree's repo.yaml. Fails closed: a repo.yaml that can't be read or
+    validated raises ValueError (or OSError) and never falls back to the host's uv."""
+    import yaml
+    from . import repo_settings
+    try:
+        setting = repo_settings.load(main).sandbox_python
+    except yaml.YAMLError as error:
+        raise ValueError(f"{main / repo_settings.PATH}: {error}") from None
+    if setting is not None:
+        return setting
+    return _host_python(main, problems)
 
 
 def _tar(folder: Path) -> bytes:
@@ -808,7 +826,10 @@ class Remote:
             if worktree.checkout_here():
                 raise SandboxFailed(f"cannot find the main checkout for the Python lookup: {error}") from None
             main = self.tree                    # not a repo at all: nothing of a run's to read
-        self.python = _host_python(main, problems)
+        try:
+            self.python = vm_python(main, problems)
+        except (ValueError, OSError) as error:
+            raise SandboxFailed(f"cannot read sandbox_python for the VM's Python: {error}") from None
         self.python_problem = problems[0] if problems else ""
         try:
             self.sandbox = self._create()

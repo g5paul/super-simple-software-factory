@@ -5,7 +5,7 @@ calls sandbox_remote makes, which follow Vercel's.
 There is no SDK: every call is an `openshell` command. There is no session cap.
 The image comes from scripts/openshell_image.py (`just openshell-setup`); it
 bakes in one folder, shared by the repo and its worktrees, owned by the sandbox
-user. The image holds node, uv, Claude Code, pi and bun (pinned, from npm). It also holds the repo's Python (`image_python`): uv installs it at
+user. The image holds node, uv, Claude Code, pi and bun (pinned, from npm). It also holds the repo's Python (`image_python`: repo.yaml's `sandbox_python`, else what uv picks): uv installs it at
 build time, because the sandbox can't download one. The tag covers both, so a
 changed Python needs `just openshell-setup`. Denials from the sandbox's network policy go in the trace as
 `sandbox_denied` events.
@@ -141,13 +141,14 @@ def folder_for(cwd: Path) -> Path:
 
 def image_python(path: Path) -> str:
     """The Python, as major.minor, the image holds for the repo `path` is in:
-    what the host's uv picks in its main checkout, the value a run passes as
-    UV_PYTHON (sandbox_remote._host_python). `repo_root` is the main checkout from a
-    worktree too, and `_host_python` drops the run's own UV_PROJECT_ENVIRONMENT.
-    "" when the host has none.
-    Raises ValueError when the interpreter's answer isn't a major.minor."""
+    repo.yaml's `sandbox_python` in the main checkout when set, else what the host's uv
+    picks there. It is the value a run passes as UV_PYTHON (sandbox_remote.vm_python).
+    `repo_root` is the main checkout from a worktree too, and `_host_python` drops the
+    run's own UV_PROJECT_ENVIRONMENT. "" when neither gives one.
+    Raises ValueError when the interpreter's answer isn't a major.minor, or repo.yaml
+    can't be read or validated."""
     problems: list[str] = []
-    python = sandbox_remote._host_python(repo_root(path), problems)
+    python = sandbox_remote.vm_python(repo_root(path), problems)
     if problems:
         raise ValueError(problems[0])
     return python
@@ -247,7 +248,7 @@ def require_sdk() -> None:
         have = False
     if not have:
         raise SystemExit(f"--sandbox openshell: the sandbox image {tag} isn't built"
-                         f"{f' (with Python {python}, the Python uv picks in this repo)' if python else ''}. "
+                         f"{f' (with Python {python})' if python else ''}. "
                          f"Run {_SETUP_HINT}.")
 
 

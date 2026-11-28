@@ -201,7 +201,7 @@
       "source": "adws/adw_modules/quality.py"
     },
     "adws/adw_modules/repo_settings.py": {
-      "sha256": "de68491b539c9d67d2948adcf1ff877c4652a003dda64d5f51f57ef8cdcc4885",
+      "sha256": "e08c2045b27a071fa7931c933635b28c301c6207ee33bd7f2a74ba90dac77f0e",
       "source": "adws/adw_modules/repo_settings.py"
     },
     "adws/adw_modules/rules.py": {
@@ -221,11 +221,11 @@
       "source": "adws/adw_modules/sandbox_e2b.py"
     },
     "adws/adw_modules/sandbox_openshell.py": {
-      "sha256": "95405a54176daabebaa976c213339a4ce11b92b8324e1424c0e2821719eb18c7",
+      "sha256": "257dae6f851b5c0d094b7f6645bd04ddd7b207a98b470875c8a6fb1dcdd7319a",
       "source": "adws/adw_modules/sandbox_openshell.py"
     },
     "adws/adw_modules/sandbox_remote.py": {
-      "sha256": "f2d5de0b0d39585ad32f4b816ba473789633d24f1c3547aa2f231c90b44d0bc1",
+      "sha256": "b9fbe4a3d3d0212c7b876aa595046fce0730b8756129b3076f6a15f5841d70a1",
       "source": "adws/adw_modules/sandbox_remote.py"
     },
     "adws/adw_modules/sandbox_usage.py": {
@@ -321,7 +321,7 @@
       "source": "adws/adw_simple_sdlc.py"
     },
     "adws/adw_sssf_config/repo.yaml": {
-      "sha256": "b955775390a93fbb3252fce5b4d49ccc6ef14f857d127e90a2e080d080bdad7e",
+      "sha256": "0164f095566dae9f78a29ba32f8bf744ee3808ea0faaa1b5cde78c0608fe7726",
       "source": "repo.yaml"
     },
     "adws/adw_sssf_config/sssf.config.yaml": {
@@ -341,9 +341,9 @@
       "source": "adws/adw_worktree.py"
     },
     "justfile": {
-      "sha256": "594e140c9abee4409dafb4f75025b65082fc4baa1a709aa2bac73268defb06fd",
+      "sha256": "d610b142fb7944c829d9bcc85ab766b9c43ae70d5947a5141e852134025a3a5d",
       "source": "justfile"
     }
   },
-  "skill": "4a83d02"
+  "skill": "1cbabd9"
 }

@@ -219,6 +219,9 @@ openshell-setup:
         echo "openshell, openshell-gateway and podman must all be on PATH. See 'Installing OpenShell' under 'A local sandbox: --sandbox openshell' in .claude/skills/sssf/references/config.md." >&2
         exit 1
     fi
+    # Refuses, with the file named, under a Python the scripts can't run on (or a bad sandbox_python),
+    # before the certificates and gateway.toml below are written.
+    uv run .claude/skills/sssf/scripts/openshell_image.py --repo . --print >/dev/null
     tls="$HOME/.local/state/openshell/tls"
     if [ ! -f "$tls/ca.crt" ]; then
         openshell-gateway generate-certs --output-dir "$tls"

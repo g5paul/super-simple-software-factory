@@ -24,6 +24,9 @@ max_worktree_runs: 1
 # docs/designs/remote-sandboxes.md in the SSSF repo says what each one needs.
 sandbox: none
 
+# The Python a VM run's checks get, apart from the Python uv picks for SSSF's own scripts. Unset: what uv picks here.
+# sandbox_python: "3.10"
+
 # What every live run in the repo may spend together, in dollars, checked
 # before each agent call and at launch. Each run counts only its current
 # attempt, and a call in flight counts once it ends. Off unless set.

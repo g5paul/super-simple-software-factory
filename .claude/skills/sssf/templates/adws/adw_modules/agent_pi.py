@@ -25,6 +25,9 @@ from .account import RateLimitStop
 from .data_types import AgentRequest, AgentResult
 from .utils import agent_env, mark_agent, now_iso, operator_env
 
+# In a VM only this value's file name crosses. When it is `pi`, `Remote.start` runs the `pi` it
+# resolved under the VM's system folders and checked. Any other file name is found through the VM's
+# `PATH`, unchecked, as before.
 PI_PATH = os.environ.get("PI_PATH", "pi")
 HARNESS = "pi"   # agents._event_forwarder reads only pi's event types for rules
 

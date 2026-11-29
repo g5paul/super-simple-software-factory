@@ -47,6 +47,9 @@ from .agent_pi import ToolCallTracker as _PiToolCallTracker
 from .data_types import AgentRequest, AgentResult, UsageBreakdown
 from .utils import agent_env, mark_agent, operator_env
 
+# In a VM only this value's file name crosses. When it is `claude`, `Remote.start` runs the `claude` it
+# resolved under the VM's system folders and checked. Any other file name is found through the VM's
+# `PATH`, unchecked, as before.
 CLAUDE_PATH = os.environ.get("CLAUDE_CODE_PATH", "claude")
 HARNESS = "claude_code"   # agents._event_forwarder reads only Claude Code's event types for rules
 # subscription: strip API keys from the child so the operator's login pays,

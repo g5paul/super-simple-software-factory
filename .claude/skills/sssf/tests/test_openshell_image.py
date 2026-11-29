@@ -50,6 +50,7 @@ def test_prints_the_image_for_a_normal_layout(tmp_path):
     assert "/usr/local/share/sssf/sssf_refuse.py" in done.stdout
     assert "/usr/local/share/sssf/sssf_rules.ts" in done.stdout
     assert "/usr/local/share/sssf/sssf_refuse " in done.stdout
+    assert "--no-same-owner" in done.stdout
 
 
 def test_the_script_and_provider_agree_on_the_tag(tmp_path):

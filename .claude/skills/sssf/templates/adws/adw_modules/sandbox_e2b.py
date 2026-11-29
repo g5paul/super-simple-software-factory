@@ -143,6 +143,8 @@ class E2B(Remote):
     keys = KEYS
     session_minutes = 60
     owner = "user"
+    bins_fix = ("Rebuild SSSF's E2B template (`scripts/e2b_template.py`); the one this VM came from "
+                "is older than this SSSF.")
 
     def __init__(self, run, branch: str, project: str):
         from e2b import SandboxException

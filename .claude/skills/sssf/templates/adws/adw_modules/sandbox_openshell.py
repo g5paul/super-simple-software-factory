@@ -7,7 +7,7 @@ The image comes from scripts/openshell_image.py (`just openshell-setup`); it
 bakes in one folder, shared by the repo and its worktrees, owned by the sandbox
 user. The image holds node, uv, Claude Code, pi and bun (pinned, from npm). It also holds the repo's Python (`image_python`: repo.yaml's `sandbox_python`, else what uv picks): uv installs it at
 build time, because the sandbox can't download one. The tag covers both, so a
-changed Python needs `just openshell-setup`. The image also holds SSSF's two refusal files under `/usr/local/share/sssf`, which the policy reads and never writes, so no agent can rewrite them. It also holds the launcher (`sandbox_remote.launcher`), which Claude Code's prefix names: it runs the refusal script on a fixed `python3 -I`, and the build runs it once. The tag covers all their bytes, and a changed file needs `just openshell-setup`. Denials from the sandbox's network policy go in the trace as
+changed Python needs `just openshell-setup`. The image also holds SSSF's two refusal files under `/usr/local/share/sssf`, which the policy reads and never writes, so no agent can rewrite them. It also holds the launcher (`sandbox_remote.launcher`), which Claude Code's prefix names: it runs the refusal script on a fixed `python3 -I`, and the build runs it once. The tag covers all their bytes, and a changed file needs `just openshell-setup`. Root owns everything the image unpacks under `/usr/local` (`tar --no-same-owner`), and the build fails unless root owns every folder above `claude`, `pi`, `node`, `uv`, the launcher and the guard folder; `Remote.open` checks the same in the VM. Denials from the sandbox's network policy go in the trace as
 `sandbox_denied` events.
 
 Every exec gets `TMPDIR=/var/tmp`, which is on the VM's disk, and the policy allows it
@@ -178,7 +178,7 @@ def containerfile(folder: Path, python: str | None = None) -> str:
         "RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends"
         " git curl ca-certificates python3 xz-utils ripgrep fd-find rsync && rm -rf /var/lib/apt/lists/*",
         f"RUN curl -fsSL https://nodejs.org/dist/v{NODE}/node-v{NODE}-linux-x64.tar.xz"
-        " | tar -xJ -C /usr/local --strip-components=1",
+        " | tar -xJ --no-same-owner -C /usr/local --strip-components=1",
         "RUN curl -LsSf https://astral.sh/uv/install.sh"
         " | UV_INSTALL_DIR=/usr/local/bin UV_NO_MODIFY_PATH=1 sh",
         *install,
@@ -187,6 +187,8 @@ def containerfile(folder: Path, python: str | None = None) -> str:
         f"RUN npm install -g bun@{BUN}",
         f"RUN mkdir -p {q} && chown -R {SANDBOX_USER}:{SANDBOX_USER} {q}",
         *guards,
+        "RUN " + sandbox_remote.owner_check_line(["/usr/local/bin/claude", "/usr/local/bin/pi", NODE_EXE,
+                                                  lp, "/usr/local/bin/uv"]),
         "RUN node --version && uv --version && claude --version && pi --version && bun --version"
         ' && v=$(rg --version) && echo "$v" | head -1 && fdfind --version && git --version' + find,
         "",
@@ -458,6 +460,8 @@ class OpenShell(Remote):
     guards_in_image = True
     guard_fix = (f"The sandbox image is older than this SSSF, or isn't the one SSSF built. "
                  f"Run {_SETUP_HINT}, then start the run again.")
+    bins_fix = (f"The sandbox image is older than this SSSF, or isn't the one SSSF built. "
+                f"Run {_SETUP_HINT}, then start the run again.")
     errors = (OpenShellError,)
     pi_env = {"PI_OFFLINE": "1"}
     cc_env = {"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}

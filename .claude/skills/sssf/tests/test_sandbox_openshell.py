@@ -374,7 +374,7 @@ def test_the_image_holds_rsync_and_nothing_else_changed():
     assert apts[0].endswith(
         " git curl ca-certificates python3 xz-utils ripgrep fd-find rsync && rm -rf /var/lib/apt/lists/*")
     before = "\n".join(l for l in text.split("\n") if "/usr/local/share/sssf/" not in l)   # as before the refusal files
-    before = before.replace(" fd-find rsync &&", " fd-find &&")
+    before = before.replace(" fd-find rsync &&", " fd-find &&").replace(" --no-same-owner", "")
     assert before != text
     assert ("localhost/sssf-openshell:" + hashlib.sha256(before.encode()).hexdigest()[:12]
             == "localhost/sssf-openshell:3028d837a77a")
@@ -403,10 +403,10 @@ def _started_env(cli, tmp_path, monkeypatch, env):
     box.start(["true"], cwd=repo, env=env)
     for _ in range(100):
         calls = cli()
-        if any(c["stdin"] and "setsid" in c["argv"] for c in calls):
+        if any(c["stdin"] and sandbox_remote.VM_SETSID in c["argv"] for c in calls):
             break
         time.sleep(0.1)
-    frame = next(stdin_of(c) for c in calls if c["stdin"] and "setsid" in c["argv"])
+    frame = next(stdin_of(c) for c in calls if c["stdin"] and sandbox_remote.VM_SETSID in c["argv"])
     values = {}
     for line in frame.splitlines():
         if "=" in line:
@@ -439,7 +439,7 @@ def test_an_all_pi_roster_opens_without_a_token_file(cli, tmp_path, monkeypatch)
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.setattr(sandbox_remote, "TOKEN_FILE", tmp_path / "missing.env")
     monkeypatch.setattr(osh.OpenShell, "_create", lambda self: osh._VM("sb"))
-    for name in ("_clone", "handoff_in", "_check_tools"):
+    for name in ("_clone", "handoff_in", "_check_tools", "_check_bins"):
         monkeypatch.setattr(osh.OpenShell, name, lambda self, *a, **k: None)
     box = osh.OpenShell(run, "sssf/abc", "p")
     box.open()
@@ -613,7 +613,7 @@ def test_containerfile_without_a_python_installs_none():
     text = osh.containerfile(F, "")
     assert "uv python" not in text
     # the tag once the image holds rsync, SSSF's refusal files and the launcher
-    assert osh.image_tag(F, "") == "localhost/sssf-openshell:d5cb945fd12f"
+    assert osh.image_tag(F, "") == "localhost/sssf-openshell:956aa709dfa1"
 
 
 def test_two_pythons_give_two_image_tags():
@@ -750,6 +750,8 @@ def _vm_box(cli, tmp_path, monkeypatch, big_repo):
     monkeypatch.setattr(sandbox_remote, "_host_python", lambda tree, problems: "")
     monkeypatch.setattr(osh.OpenShell, "_create", lambda self: osh._VM("sb"))
     monkeypatch.setattr(osh.OpenShell, "_check_tools", lambda self: None)
+    # The host has no root-owned pi under the system folders; test_open_checks_the_binaries_... runs the real check.
+    monkeypatch.setattr(osh.OpenShell, "_check_bins", lambda self, names: None)
     run.cfg = roster("pi")
     monkeypatch.chdir(repo)
     box = osh.OpenShell(run, "sssf/abc", "p")
@@ -856,7 +858,7 @@ def test_key_reaches_only_when_the_vm_would_get_it(cli, tmp_path, monkeypatch):
     monkeypatch.setattr(sandbox_remote, "TOKEN_FILE", tmp_path / "token.env")
     (tmp_path / "token.env").write_text("CLAUDE_CODE_OAUTH_TOKEN=t\n")
     monkeypatch.setattr(osh.OpenShell, "_create", lambda self: made.append(1) or osh._VM("sb"))
-    for name in ("_clone", "handoff_in", "_check_tools"):
+    for name in ("_clone", "handoff_in", "_check_tools", "_check_bins"):
         monkeypatch.setattr(osh.OpenShell, name, lambda self, *a, **k: None)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
     osh.OpenShell(run, "sssf/abc", "p").open()
@@ -1179,6 +1181,50 @@ def test_the_image_holds_the_launcher_and_runs_it_at_build():
     assert i < run < node
 
 
+def test_open_checks_the_binaries_and_names_the_setup_when_a_folder_is_not_roots(
+        cli, tmp_path, monkeypatch, big_repo):
+    box, repo, run, vmroot = _vm_box(cli, tmp_path, monkeypatch, big_repo)
+    monkeypatch.setattr(osh.OpenShell, "_check_bins", Remote._check_bins)
+    sysbin = tmp_path / "sysbin"
+    sysbin.mkdir()
+    (sysbin / "pi").write_text("#!/bin/sh\necho pi\n")
+    (sysbin / "pi").chmod(0o755)
+    monkeypatch.setattr(sandbox_remote, "SYSTEM_PATH", f"{sysbin}:/usr/bin:/bin")
+    monkeypatch.setattr(sandbox_remote, "GUARD_PYTHONS", ("/bin/sh",))
+    monkeypatch.setattr(sandbox_remote, "ROOT_UIDS", ("0", str(os.getuid())))
+    box.sandbox, box.vm = osh._VM("sb"), "sb"
+    box._check_bins(["pi"])
+    assert box.bins == {"pi": [str(sysbin / "pi")]}
+    if os.getuid() == 0:
+        pytest.skip("uid 0 owns what the test makes")
+    monkeypatch.setattr(sandbox_remote, "ROOT_UIDS", ("0",))
+    with pytest.raises(sandbox.SandboxFailed, match="openshell-setup") as stopped:
+        box._check_bins(["pi"])
+    assert str(sysbin) in str(stopped.value) and "owned by uid" in str(stopped.value)
+
+
+def test_the_image_unpacks_node_owned_by_root_and_checks_the_folders():
+    lines = osh.containerfile(F, "").splitlines()
+    unpack = next(l for l in lines if "nodejs.org/dist" in l)
+    assert "tar -xJ --no-same-owner -C /usr/local" in unpack
+    check = "RUN " + sandbox_remote.owner_check_line(
+        ["/usr/local/bin/claude", "/usr/local/bin/pi", osh.NODE_EXE, sandbox_remote.launcher_path(),
+         "/usr/local/bin/uv"])
+    version = next(i for i, l in enumerate(lines) if l.startswith("RUN node --version"))
+    assert lines.index(check) < version
+
+
+def test_owner_check_line_fails_on_a_folder_root_does_not_own(tmp_path):
+    if os.getuid() == 0:
+        pytest.skip("uid 0 owns what the test makes")
+    ok = subprocess.run(["sh", "-c", sandbox_remote.owner_check_line(["/bin/sh"])], capture_output=True, text=True)
+    assert ok.returncode == 0, ok.stderr
+    mine = tmp_path / "file"
+    mine.write_text("x")
+    bad = subprocess.run(["sh", "-c", sandbox_remote.owner_check_line([str(mine)])], capture_output=True, text=True)
+    assert bad.returncode == 1 and str(mine) in bad.stderr
+
+
 def test_the_image_tag_follows_the_launcher(monkeypatch):
     tag = osh.image_tag(F, "")
     monkeypatch.setattr(sandbox_remote, "GUARD_PYTHONS", ("/opt/python3",))
@@ -1208,9 +1254,11 @@ def test_the_e2b_template_installs_claude_as_root_under_usr_local(monkeypatch):
     assert not any(w in c for c, _ in cmds for w in ("claude.ai/install.sh", "/home/", ".local/bin"))
     [(at, (_, user))] = [(i, x) for i, x in enumerate(cmds) if "@anthropic-ai/claude-code" in x[0]]
     assert user == "root"
+    owners = module.owner_check_line(["/usr/local/bin/claude", "/usr/local/bin/pi", "/usr/local/bin/node"])
     check = next(i for i, (c, u) in enumerate(cmds)
-                 if u == "root" and "readlink -f /usr/local/bin/claude" in c and "/usr/local/*" in c and "= root" in c)
+                 if u == "root" and "readlink -f /usr/local/bin/claude" in c and "/usr/local/*" in c and owners in c)
     assert at < check < len(cmds) - 1
+    assert any("--no-same-owner" in c and "node-v" in c and u == "root" for c, u in cmds)
     assert all(u == "root" for _, u in cmds[:-1])
 
 

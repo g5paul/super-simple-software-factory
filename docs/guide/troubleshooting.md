@@ -107,6 +107,14 @@ The message names the file and what's missing. [tickets.md](../../.claude/skills
 - `sudo chgrp $USER /dev/kvm`, which lasts until WSL restarts;
 - `sudo usermod -aG kvm $USER`, then `wsl --shutdown` from Windows, which stops every WSL session.
 
+**A VM run stops with "can't start its agents from files only root can change".** When the VM opened, `claude`, `pi`, `node`, `/usr/bin/setsid`, `/bin/sh`, the launcher's `python3` or the guard folder was missing under the system folders, or it or a folder above it wasn't root's. The message names each path. On OpenShell run `just openshell-setup`; on E2B rebuild the template (`scripts/e2b_template.py`); on Vercel the image keeps `claude` or `pi` where the VM's user can write or outside the system folders, so use `--sandbox e2b` or `--sandbox openshell`. Nothing ran in the VM.
+
+**A VM run stops with "wasn't checked when the VM opened".** SSSF won't start a `claude` or `pi` that `open` didn't resolve and check. The roster didn't name that agent when the VM opened; this is a bug in SSSF's run order, not in the VM.
+
+**A VM run stops with "SSSF's refusal file … is missing or differs".** The VM's copy of `sssf_refuse.py` or `sssf_rules.ts` under `/usr/local/share/sssf` isn't the file this SSSF ships. On OpenShell the image is older than SSSF: run `just openshell-setup` (after updating the repo's modules), then start the run again. On Vercel and E2B, start the run again; if it stops there again, something in the VM is rewriting the file. The same stop names "SSSF's launcher" when `/usr/local/share/sssf/sssf_refuse` is the one that's missing or different.
+
+**A VM run stops with "VM … has no python3 at /usr/bin/python3 or /usr/local/bin/python3".** SSSF's launcher runs the refusal check on one of those two interpreters and the VM has neither, so no agent starts. Install a `python3` at one of them in the VM's image or template. A Claude Code command that prints "SSSF can't check this command" is the launcher failing the same way at run time: it ran nothing.
+
 **The run stops in its `sandbox` phase.** The message comes from the provider or from SSSF. It may name a tool in the VM that's missing or too old, a VM refused past Vercel's Hobby allowance or E2B's credit, or, on E2B, a template that doesn't exist. Nothing in the VM had run yet. If the template is missing, run `uv run .claude/skills/sssf/scripts/e2b_template.py`.
 
 **A VM run stopped with work in it.** SSSF saves the run's uncommitted work in `adws/adw_data/sessions/<adw_id>/sandbox-uncommitted.patch` and doesn't apply it. Read the patch. If you want the work, `git apply` the patch in the run's worktree.

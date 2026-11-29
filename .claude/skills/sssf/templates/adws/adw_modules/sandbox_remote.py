@@ -14,6 +14,9 @@ both sides. Each command goes through `run` or `start` below:
   agent gets its ChatGPT token as OPENAI_API_KEY, never the Claude token. And the handoff folder is copied in before it and back out after it. A pi
   agent whose events obs should get (`relay_obs`) gets an obs relay of its own
   for the call, on the VM's loopback (obs_relay.py, sssf_obs_relay.cjs).
+- `start` runs a file named `claude` or `pi` from the absolute path `open` resolved under the
+  system folders and checked (`_check_bins`: root owns it and every folder above), wrapped in
+  `/usr/bin/setsid -w /bin/sh`; any other name is found through the VM's `PATH`, as before.
 - After each `git commit`, the new commits come back to the host branch as a
   git bundle, so the host keeps them if the VM dies. The host judges every commit
   first (permissions.judge_commits) from objects its own `git bundle unbundle`
@@ -48,12 +51,14 @@ from __future__ import annotations
 import ast
 import base64
 import dataclasses
+import hashlib
 import importlib
 import io
 import json
 import os
 import queue
 import re
+import shlex
 import shutil
 import socket
 import subprocess
@@ -69,6 +74,34 @@ from . import obs_relay, session_files
 from .sandbox import SandboxFailed
 
 TOKEN_FILE = Path.home() / ".config" / "sssf-sandbox" / "token.env"
+# Where a VM holds SSSF's refusal files: under /usr, which the OpenShell policy reads and never writes.
+GUARD_DIR = "/usr/local/share/sssf"
+# The interpreters the launcher may use, by absolute path, in folders only root writes.
+GUARD_PYTHONS = ("/usr/bin/python3", "/usr/local/bin/python3")
+# Where `open` looks up claude, pi and node: only these system folders, never the VM's PATH.
+SYSTEM_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+# The shell and setsid that wrap every start, by fixed path, so none on the VM's PATH runs first.
+VM_SH = "/bin/sh"
+VM_SETSID = "/usr/bin/setsid"
+# The file names `start` runs from the path `open` resolved and checked.
+AGENT_BINS = ("claude", "pi")
+# The owners a file or folder above one may have. Tests add their own uid, since a stand-in can't chown.
+ROOT_UIDS = ("0",)
+# One line per argument: a bare name is looked up under the first argument (SYSTEM_PATH), an
+# absolute path is tested with [ -x ] as the launcher does. Prints name, path and any #! line.
+RESOLVE = ('PATH=$1; shift; for n in "$@"; do '
+           'case $n in /*) if [ -x "$n" ]; then p=$n; else printf "%s\\tmissing\\n" "$n"; continue; fi;; '
+           '*) p=$(command -v "$n" 2>/dev/null); '
+           'case $p in /*) ;; *) printf "%s\\tmissing\\n" "$n"; continue;; esac;; esac; '
+           'l=$(head -c 300 "$p" 2>/dev/null | head -n 1); case $l in "#!"*) ;; *) l=;; esac; '
+           'printf "%s\\t%s\\t%s\\n" "$n" "$p" "$l"; done')
+# For each path (or its nearest existing parent) and its readlink -f: the owner of it and of every folder up to /.
+OWNERS = ('PATH=$1; shift; for p in "$@"; do '
+          'while [ ! -e "$p" ] && [ "$p" != / ]; do p=$(dirname "$p"); done; '
+          'for q in "$p" "$(readlink -f "$p")"; do while :; do stat -c "%u %n" "$q"; '
+          '[ "$q" = / ] && break; q=$(dirname "$q"); done; done; done')
+GUARD_LAUNCHER = "sssf_refuse"
+REFUSE_SCRIPT = "sssf_refuse.py"
 MAJOR_MINOR = re.compile(r"\d+\.\d+", re.ASCII)
 UV_DROPPED = ("UV_PROJECT_ENVIRONMENT",)   # set per run by worktree._own_environment: the run's, not the engineer's
 ANSWER_MAX = 200   # how much of a bad Python answer a message keeps
@@ -120,7 +153,8 @@ RELAY_STOP = ('up() { p=$(cat "$1" 2>/dev/null) || return 1; '
 # "As built: the tool check"). `min` is the oldest version SSSF has run on, or
 # the tool's own floor; a VM below it fails before any agent starts. `tested`
 # is the newest major SSSF has run on: a newer one is noted in the trace, not
-# refused, because Vercel updates its image on its own.
+# refused, because Vercel updates its image on its own. These version commands use the VM's PATH
+# at `open`; `claude` and `pi` are then started by the resolved path `_check_bins` checks.
 TOOLS = {
     "git":    {"command": "git --version"},
     "uv":     {"command": "uv --version"},
@@ -140,6 +174,8 @@ LOOKUP = 'for n in "$@"; do if command -v "$n" >/dev/null 2>&1; then echo y; els
 SKIPPED_MAX = 50
 # The pi the 2026-11-03 ChatGPT live check ran. Both image scripts (the OpenShell
 # Containerfile and scripts/e2b_template.py) read it.
+# tests/test_agent_pi.py pins what this pi loads under --no-extensions (no built-in
+# extension, so no mcp.json); a new pin means reading that again.
 PI_VERSION = "1.5.0"
 
 
@@ -751,10 +787,66 @@ class _Stderr:
             return ""
 
 
+def guard_path(path) -> str:
+    """Where the VM holds the refusal file `path` names."""
+    return f"{GUARD_DIR}/{Path(path).name}"
+
+
+def launcher_path() -> str:
+    """Where the VM holds the launcher that runs the refusal script."""
+    return f"{GUARD_DIR}/{GUARD_LAUNCHER}"
+
+
+def judge_owners(text: str, uids) -> list[str]:
+    """The problems in OWNERS' answer: one per path whose owner isn't in `uids`,
+    one per line it can't read, one for an empty answer."""
+    problems = []
+    lines = [line for line in text.splitlines() if line.strip()]
+    for line in lines:
+        uid, _, path = line.partition(" ")
+        if not uid.isdigit() or not path:
+            problems.append(f"the owner answer {line[:ANSWER_MAX]!r} can't be read")
+        elif uid not in uids:
+            problems.append(f"{path} is owned by uid {uid}, not root")
+    if not lines:
+        problems.append("the VM gave no owners")
+    return list(dict.fromkeys(problems))
+
+
+def owner_check_line(paths) -> str:
+    """One shell line for an image build, run as root: for each path and its
+    `readlink -f`, every file and folder up to / must be owned by uid 0, or it
+    exits 1 naming the first that isn't."""
+    quoted = " ".join(shlex.quote(p) for p in paths)
+    return (f'for p in {quoted}; do for q in "$p" "$(readlink -f "$p")"; do while :; do '
+            '[ "$(stat -c %u "$q")" = 0 ] || { echo "not owned by root: $q" >&2; exit 1; }; '
+            '[ "$q" = / ] && break; q=$(dirname "$q"); done; done; done')
+
+
+def launcher() -> str:
+    """The /bin/sh script Claude Code's prefix names in a VM. It runs the
+    refusal script on a python3 named by absolute path, with -I, so nothing in
+    the agents' home or on PATH loads before the check."""
+    pythons = " ".join(GUARD_PYTHONS)
+    where = " or ".join(GUARD_PYTHONS)
+    return ("#!/bin/sh\n"
+            "# SSSF: run sssf_refuse.py on a fixed python3 with -I, so nothing in the agents' home or on PATH loads first.\n"
+            f"for p in {pythons}; do\n"
+            f'  [ -x "$p" ] && exec "$p" -I {GUARD_DIR}/{REFUSE_SCRIPT} "$@"\n'
+            "done\n"
+            f'echo "SSSF can\'t check this command: this VM has no python3 at {where}. Nothing ran." >&2\n'
+            "exit 126\n")
+
+
 class Remote:
     """What every provider shares. A provider sets the class attributes and
     writes `_create` and `_delete`."""
 
+    guards_in_image = False     # whether the VM's image already holds the refusal files (OpenShell)
+    guard_fix = "Start the run again. If it stops here again, something in the VM is rewriting the file."
+    # What to do when claude, pi, setsid, sh, node or the guard folder isn't root's (Vercel's default).
+    bins_fix = ("Vercel's image keeps it where the VM's user can write, or outside the system folders, and "
+                "SSSF doesn't build that image. Use `--sandbox e2b` or `--sandbox openshell`.")
     name = ""
     keys: tuple[str, ...] = ()
     session_minutes = 45
@@ -782,6 +874,7 @@ class Remote:
         self.python = ""
         self.python_problem = ""
         self.tools: dict[str, str] = {}
+        self.bins: dict[str, list[str]] = {}    # claude and pi: the argv prefix open resolved and checked
         self._token = ""
         self._created = 0.0
         self._session = 0.0
@@ -841,6 +934,7 @@ class Remote:
             self._clone()
             self.handoff_in()
             self._check_tools()
+            self._check_bins([n for n in AGENT_BINS if n in tools_needed(getattr(self.run_, "cfg", None))])
         except self.errors as error:
             raise SandboxFailed(f"{self.name} would not make or set up the VM: {error}") from None
 
@@ -909,6 +1003,61 @@ class Remote:
             raise SandboxFailed(f"{self.name} VM {self.vm} can't run this roster: {'; '.join(problems)}. "
                                 "Nothing ran in it. Pick the other provider, or see "
                                 "docs/designs/remote-sandboxes.md, \"As built: the tool check\".")
+
+    def _check_bins(self, names: list[str]) -> None:
+        """Once per VM, before any agent: look up setsid, sh, the agents in `names`,
+        node, and the launcher's Python under SYSTEM_PATH, then check that root owns
+        each and every folder above it (and the guard folder). Fills `self.bins`
+        with what `start` runs. A user with `sudo` can change an owner after this."""
+        out = self._must(VM_SH, ["-c", RESOLVE, "sh", SYSTEM_PATH, VM_SETSID, VM_SH, *names, "node", *GUARD_PYTHONS])
+        found: dict[str, tuple[str, str]] = {}
+        for row in out.splitlines():
+            key, _, rest = row.partition("\t")
+            path, _, shebang = rest.partition("\t")
+            found[key] = ("" if path == MISSING else path, shebang)
+        problems: list[str] = []
+        prefixes: dict[str, list[str]] = {}
+        checked = []
+        needs_node = False
+        for fixed in (VM_SETSID, VM_SH):
+            if found.get(fixed, ("", ""))[0]:
+                checked.append(fixed)
+            else:
+                problems.append(f"{fixed} is missing")
+        for name in names:
+            path, shebang = found.get(name, ("", ""))
+            if not path:
+                problems.append(f"{name} is not in {SYSTEM_PATH}")
+                continue
+            checked.append(path)
+            words = shebang[2:].split()
+            if words[:1] == ["/usr/bin/env"]:
+                rest = words[1:]
+                if rest[:1] != ["node"]:
+                    problems.append(f"{path} starts with `{shebang}`, which SSSF can't start without a PATH lookup")
+                    continue
+                needs_node = True
+                prefixes[name] = ["node", path]
+            else:
+                prefixes[name] = [path]
+        node = found.get("node", ("", ""))[0]
+        if needs_node:
+            if node:
+                checked.append(node)
+            else:
+                problems.append(f"node is not in {SYSTEM_PATH}")
+        for name, prefix in prefixes.items():
+            if prefix[0] == "node":
+                prefix[0] = node
+        python = next((found[p][0] for p in GUARD_PYTHONS if found.get(p, ("", ""))[0]), "")
+        if python:
+            checked.append(python)
+        owners = self._must(VM_SH, ["-c", OWNERS, "sh", SYSTEM_PATH, *checked, GUARD_DIR])
+        problems += judge_owners(owners, ROOT_UIDS)
+        if problems:
+            raise SandboxFailed(f"{self.name} VM {self.vm} can't start its agents from files only root can "
+                                f"change: {'; '.join(problems)}. Nothing ran in it. {self.bins_fix}")
+        self.bins = prefixes
 
     def _clone(self) -> None:
         bundle = self.run_.session_dir / "sandbox-in.bundle"
@@ -1040,10 +1189,18 @@ class Remote:
         return subprocess.CompletedProcess(command, done.returncode, out, err)
 
     def start(self, command: list[str], *, cwd=None, env=None) -> RemoteProcess:
+        name = Path(command[0]).name
+        if name in AGENT_BINS and name not in self.bins:
+            raise SandboxFailed(f"{self.name} VM {self.vm}: {name} wasn't checked when the VM opened, "
+                                "so SSSF won't start it.")
         target, self._obs_target = self._obs_target, None    # this start's, used or not
         argv = list(command)
-        if Path(argv[0]).is_absolute():
-            argv[0] = Path(argv[0]).name        # the host's install path means nothing in the VM
+        # The host's path means nothing in the VM. A file named claude or pi runs from the path
+        # open resolved and checked; any other name is the VM's PATH lookup, as before.
+        if name in AGENT_BINS:
+            argv[:1] = self.bins[name]
+        elif Path(argv[0]).is_absolute():
+            argv[0] = name
         agent_env = self._env(env)
         self._refresh(AGENT_SECONDS)
         self.handoff_in()
@@ -1064,8 +1221,8 @@ class Remote:
         try:
             # -w: where the exec is a process-group leader, as on OpenShell,
             # setsid forks, and without it the exec ends at once with code 0.
-            process = self._call(self.sandbox.create_process, "setsid",
-                                 ["-w", "sh", "-c", 'echo $$ > "$0"; exec "$@"', sid_file, *argv],
+            process = self._call(self.sandbox.create_process, VM_SETSID,
+                                 ["-w", VM_SH, "-c", 'echo $$ > "$0"; exec "$@"', sid_file, *argv],
                                  cwd=self._cwd(cwd), env=agent_env)
         except BaseException:
             if relay is not None:
@@ -1180,20 +1337,63 @@ class Remote:
     def write_text(self, path, text: str) -> None:
         self._must("sh", ["-c", 'cat > "$0"', self._path(path)], input=text.encode())
 
-    def install(self, path) -> None:
-        """Copy one of SSSF's own host files into the VM at the same path,
-        executable, once per VM. The VM's clone holds the repo's committed
-        files, which can lag the skill the host is running. Its folder is
-        outside the clone, where the VM's user can't make folders, so root
-        makes it and hands it over, as _clone does; the user writes the file."""
-        where = self._path(path)
-        if where in self.installed:
-            return
-        self._must("sh", ["-c", f'mkdir -p "$1" && chown {self.owner} "$1"', "sh", str(Path(where).parent)],
-                   sudo=True)
-        self._must("sh", ["-c", 'cat > "$0" && chmod 755 "$0"', where],
-                   input=Path(path).read_bytes())
-        self.installed.add(where)
+    def install(self, path) -> str:
+        """Put one of SSSF's refusal files (`path`, on the host) in the VM at
+        `guard_path(path)` and return the path the agent must use. For the
+        refusal script that is the launcher (`launcher_path()`), a root-owned
+        /bin/sh script that runs the script on a python3 named by absolute path
+        with -I, so nothing in the agents' home or on PATH loads before the
+        check. The VM's clone holds the repo's committed copy, which the agent
+        can write and which can lag this SSSF, so nothing points at it.
+
+        Vercel and E2B: once per VM, one root command per file takes the bytes
+        as base64 in its own argv and writes them, owned by root, mode 755, in
+        a folder root owns. Nothing is staged and no file of the user's is read
+        by root (E2B's stdin would be one). The launcher's interpreter is then
+        checked as the VM's user; a VM with none stops the run.
+        OpenShell: the image holds the files (`guards_in_image`); nothing is
+        copied, and the policy keeps `/usr` read-only. `open` has checked who owns
+        the folders above `GUARD_DIR` and the launcher's Python.
+
+        On every call, also a later one, the VM's copies are checked against the
+        host's by SHA-256; a missing or different one stops the run, and
+        nothing repairs it. The check runs as the VM's user. Where that user can
+        become root (Vercel, E2B) it can replace `sha256sum` or a file after
+        the check, so the check catches a missing or stale copy and not an agent
+        with `sudo`. On OpenShell the agent can write neither, so it holds."""
+        files = {guard_path(path): Path(path).read_bytes()}
+        if Path(path).name == REFUSE_SCRIPT:
+            files[launcher_path()] = launcher().encode()
+        fresh_launcher = False
+        if not self.guards_in_image:
+            for where, data in files.items():
+                if where in self.installed:
+                    continue
+                b64 = base64.b64encode(data).decode()
+                self._must("sh", ["-c", 'mkdir -p "$1" && chown root:root "$1" && chmod 755 "$1" && '
+                                        'printf %s "$3" | base64 -d > "$2" && chown root:root "$2" && chmod 755 "$2"',
+                                  "sh", GUARD_DIR, where, b64], sudo=True)
+                self.installed.add(where)
+                fresh_launcher = fresh_launcher or where == launcher_path()
+        if fresh_launcher:
+            found = self._call(self.sandbox.run_process, "sh",
+                               ["-c", 'for p in "$@"; do [ -x "$p" ] && exit 0; done; exit 1', "sh", *GUARD_PYTHONS],
+                               capture_output=True)
+            if found.returncode != 0:
+                raise SandboxFailed(f"VM {self.vm} has no python3 at {' or '.join(GUARD_PYTHONS)}, so SSSF's "
+                                    f"refusal check can't run there and no agent starts.")
+        done = self._call(self.sandbox.run_process, "sha256sum", list(files), capture_output=True)
+        digests = {}   # by file name: the files share one folder, and a name is unique in it
+        for line in (done.stdout or "").splitlines():   # a missing file prints on stderr; the rest still print
+            parts = line.split(None, 1)
+            if len(parts) == 2:
+                digests[Path(parts[1].strip().lstrip("*")).name] = parts[0]
+        for where, data in files.items():
+            if digests.get(Path(where).name) != hashlib.sha256(data).hexdigest():
+                name = "SSSF's launcher" if where == launcher_path() else f"this SSSF's {Path(path).name}"
+                raise SandboxFailed(f"SSSF's refusal file {where} in VM {self.vm} is missing or differs from "
+                                    f"{name}, so no agent starts there. {self.guard_fix}")
+        return launcher_path() if launcher_path() in files else guard_path(path)
 
     def remove(self, path) -> None:
         self._call(self.sandbox.run_process, "rm", ["-f", self._path(path)], capture_output=True)
@@ -1515,8 +1715,9 @@ class Remote:
     def _env(self, env) -> dict[str, str]:
         source = os.environ if env is None else env
         passed = {k: v for k, v in source.items() if k.startswith(PASSED) and k not in HELD}
-        # SSSF's refusing shell (sssf_refuse.py), which agent_cc installs in the
-        # VM. An operator's own prefix names a host path, so it stays behind.
+        # SSSF's refusing shell (sssf_refuse.py): the prefix names the VM's
+        # launcher (launcher_path), which agent_cc got from install. An
+        # operator's own prefix names a host path, so it stays behind.
         if "SSSF_REFUSE_RULES" in passed and source.get("CLAUDE_CODE_SHELL_PREFIX"):
             passed["CLAUDE_CODE_SHELL_PREFIX"] = source["CLAUDE_CODE_SHELL_PREFIX"]
         # A pi agent's ChatGPT token (agent_pi.vm_token), under the name pi reads.

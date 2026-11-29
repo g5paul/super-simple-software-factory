@@ -30,6 +30,8 @@ import pytest
 SKILL = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SKILL / "templates" / "adws"))
 
+from adw_modules import sandbox_remote  # noqa: E402
+
 
 def _local_env(home: str, env) -> dict:
     return {"PATH": os.environ["PATH"], "HOME": home, **(env or {})}
@@ -49,7 +51,8 @@ def _vm_path(value, host: str, vm: str):
     once overwrite each other's bundle."""
     if not isinstance(value, str):
         return value
-    return value.replace(host, vm).replace("/tmp/sssf-in.bundle", f"{vm}/sssf-in.bundle")
+    return (value.replace(host, vm).replace("/tmp/sssf-in.bundle", f"{vm}/sssf-in.bundle")
+            .replace(sandbox_remote.GUARD_DIR, f"{vm}/guard").replace("/tmp/sssf-guard-", f"{vm}/sssf-guard-"))
 
 
 def _kill_left_under(folder: Path) -> None:
@@ -66,7 +69,7 @@ def _kill_left_under(folder: Path) -> None:
 
 
 def _no_chown(text: str) -> str:
-    return re.sub(r"&& chown (-R )?\w+", "&& true", text)
+    return re.sub(r"&& chown (-R )?[\w:]+", "&& true", text)
 
 
 # --- Vercel's SDK -------------------------------------------------------------
@@ -302,6 +305,14 @@ def _make_box(provider, tmp_path, monkeypatch, cfg=None, token=True):
     if token:
         token_file.write_text("CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat-test\n")
     monkeypatch.setattr(sandbox_remote, "TOKEN_FILE", token_file)
+    # The stand-in can't chown: its guard folder and Python are this user's, so this uid counts as root.
+    monkeypatch.setattr(sandbox_remote, "ROOT_UIDS", ("0", str(os.getuid())))
+    # The system folders hold the agents, as in a real image; the host's own are in a home folder.
+    system = tmp_path / "system-agents"
+    system.mkdir()
+    for agent in ("claude", "pi", "node"):
+        _stub(system / agent, "#!/bin/sh\n")
+    monkeypatch.setattr(sandbox_remote, "SYSTEM_PATH", f"{system}:/usr/bin:/bin")
     if provider == "vercel":
         fake, view = vercel_sdk(monkeypatch, host, vm)
     else:
@@ -328,6 +339,8 @@ def _make_box(provider, tmp_path, monkeypatch, cfg=None, token=True):
 
 @pytest.fixture(params=["vercel", "e2b"])
 def box(request, tmp_path, monkeypatch):
+    # The launcher's interpreter check must not depend on the host's /usr/bin.
+    monkeypatch.setattr(sandbox_remote, "GUARD_PYTHONS", (sys.executable,))
     b = _make_box(request.param, tmp_path, monkeypatch)
     b.open()
     return b
@@ -620,52 +633,182 @@ def test_e2b_sweep_kills_only_vms_of_runs_that_are_not_live(monkeypatch, tmp_pat
     assert Sandbox.killed == ["old"]
 
 
-def test_install_copies_a_host_file_into_the_vm_executable_once(box, tmp_path):
-    script = tmp_path / "host" / "skill" / "sssf_refuse.py"
-    script.parent.mkdir(parents=True)
-    script.write_text("#!/bin/sh\necho refused\n")
-    box.install(script)
-    before = len(box.raw.calls)
-    box.install(script)
-    assert len(box.raw.calls) == before
-    copied = Path(box.fake._map(str(script)))
-    assert copied.read_text() == script.read_text() and os.access(copied, os.X_OK)
-    assert box.installed == {str(script)}
-
-
-def test_install_makes_the_folder_as_root_and_writes_the_file_as_the_vm_user(box, tmp_path):
+def _refusal_file(tmp_path) -> Path:
     script = tmp_path / "host" / "skill" / "adw_modules" / "sssf_refuse.py"
     script.parent.mkdir(parents=True)
     script.write_text("#!/bin/sh\necho refused\n")
+    return script
+
+
+def test_install_returns_the_protected_path_and_copies_the_file_executable_once(box, tmp_path):
+    script = _refusal_file(tmp_path)
+    launcher = sandbox_remote.launcher_path()
+    assert box.install(script) == launcher == "/usr/local/share/sssf/sssf_refuse"
+    before = len(box.raw.calls)
+    assert box.install(script) == launcher
+    new = box.raw.calls[before:]
+    assert len(new) == 1 and "sha256sum" in _words(new[0]) and "cp" not in _words(new[0]).split()
+    copied = Path(box.fake._map(sandbox_remote.guard_path(script)))
+    assert copied.read_text() == script.read_text() and os.access(copied, os.X_OK)
+    made = Path(box.fake._map(launcher))
+    assert made.read_text() == sandbox_remote.launcher() and os.access(made, os.X_OK)
+    assert box.installed == {sandbox_remote.guard_path(script), launcher}
+
+
+def test_install_of_a_typescript_file_returns_its_own_path_with_no_launcher(box, tmp_path):
+    rules = tmp_path / "host" / "skill" / "sssf_rules.ts"
+    rules.parent.mkdir(parents=True)
+    rules.write_text("export {}\n")
+    assert box.install(rules) == sandbox_remote.guard_path(rules)
+    assert not Path(box.fake._map(sandbox_remote.launcher_path())).exists()
+    assert box.installed == {sandbox_remote.guard_path(rules)}
+
+
+def test_install_runs_as_root_and_leaves_the_file_and_folder_root_owned_755(box, tmp_path):
+    import stat
+    script = _refusal_file(tmp_path)
     before = len(box.raw.calls)
     box.install(script)
     new = box.raw.calls[before:]
-    assert len(new) == 2
-    assert _as_root(new[0])
-    first = _words(new[0])
-    assert "mkdir -p" in first and f"chown {box.owner}" in first and "chown -R" not in first
-    assert box.fake._map(str(script.parent)) in first.split() and "cat >" not in first
-    assert not _as_root(new[1])
-    second = _words(new[1])
-    assert "cat >" in second and "chmod 755" in second and "mkdir" not in second
-    assert box.fake._map(str(script)) in second
-    copied = Path(box.fake._map(str(script)))
-    assert copied.read_text() == script.read_text() and os.access(copied, os.X_OK)
+    writes = [c for c in new if "base64 -d" in _words(c)]
+    assert len(writes) == 2 and len(new) == 4   # two writes, the interpreter check, one sha256sum
+    for call, target in zip(writes, (sandbox_remote.guard_path(script), sandbox_remote.launcher_path())):
+        text = _words(call)
+        assert _as_root(call) and not call.get("input")
+        assert "chown root:root" in text and "chmod 755" in text
+        assert box.fake._map(sandbox_remote.GUARD_DIR) in text.split()
+        assert box.fake._map(target) in text.split()
+    assert not any(_as_root(c) for c in new if c not in writes)
+    assert "sha256sum" in _words(new[-1])
+    for name in (sandbox_remote.guard_path(script), sandbox_remote.launcher_path()):
+        made = Path(box.fake._map(name))
+        assert stat.S_IMODE(made.stat().st_mode) == 0o755 and stat.S_IMODE(made.parent.stat().st_mode) == 0o755
+    assert not any(str(script) in _words(c) for c in new)
+
+
+def test_the_launcher_names_its_interpreters_and_script_by_absolute_path():
+    text = sandbox_remote.launcher()
+    assert text.startswith("#!/bin/sh\n")
+    assert 'exec "$p" -I /usr/local/share/sssf/sssf_refuse.py "$@"' in text
+    assert all(p in text for p in sandbox_remote.GUARD_PYTHONS)
+    code = [ln for ln in text.splitlines() if not ln.startswith(("#", "echo"))]   # the comment and message are prose
+    assert not any(re.search(r"\benv\b|(?<![/\w])python3\b", ln) for ln in code)
+
+
+def test_install_reads_no_file_the_vm_user_can_swap(box, tmp_path):
+    """After every call that isn't root's, each staging file is swapped for a
+    link to another file. Nothing is staged now, so nothing can be swapped."""
+    script = _refusal_file(tmp_path)
+    vm = Path(box.raw.vm)
+    target = tmp_path / "target"
+    target.write_text("LINK-TARGET")
+
+    class Swapper(list):
+        last_root = True
+
+        def append(self, call):
+            if not self.last_root:
+                for found in [*vm.rglob("sssf-guard-*"), *vm.rglob("sssf-in-*")]:
+                    found.unlink()
+                    found.symlink_to(target)
+            self.last_root = _as_root(call)
+            super().append(call)
+
+    box.raw.calls = Swapper(box.raw.calls)
+    before = len(box.raw.calls)
+    assert box.install(script) == sandbox_remote.launcher_path()
+    new = box.raw.calls[before:]
+    first_root = next(i for i, c in enumerate(new) if _as_root(c))
+    assert first_root == 0   # no call before the root call wrote anything
+    assert Path(box.fake._map(sandbox_remote.guard_path(script))).read_text() == script.read_text()
+    guard = Path(box.fake._map(sandbox_remote.GUARD_DIR))
+    assert not any("LINK-TARGET" in f.read_text() for f in guard.iterdir())
+
+
+def test_a_vm_without_a_fixed_python_stops_before_any_agent(box, tmp_path, monkeypatch):
+    from adw_modules import agent_cc
+    from adw_modules.sandbox import SandboxFailed
+    monkeypatch.setattr(sandbox_remote, "GUARD_PYTHONS", ("/nonexistent/python3",))
+    with pytest.raises(SandboxFailed, match="/nonexistent/python3"):
+        box.install(agent_cc.REFUSE_SHELL)
+
+
+def test_a_changed_launcher_stops_the_next_install(box, tmp_path):
+    from adw_modules.sandbox import SandboxFailed
+    script = _refusal_file(tmp_path)
+    box.install(script)
+    Path(box.fake._map(sandbox_remote.launcher_path())).write_text("#!/bin/sh\nexec bash -c \"$1\"\n")
+    with pytest.raises(SandboxFailed, match="missing or differs") as stopped:
+        box.install(script)
+    assert "SSSF's launcher" in str(stopped.value)
+
+
+@pytest.mark.parametrize("hole", ["usercustomize", "pth", "path"])
+def test_the_prefix_refuses_whatever_the_agents_home_and_path_hold(box, tmp_path, monkeypatch, hole):
+    from adw_modules import agent_cc
+    base = sys._base_executable
+    guard = f"{box.raw.vm}/guard"
+    monkeypatch.setattr(sandbox_remote, "GUARD_DIR", guard)
+    monkeypatch.setattr(sandbox_remote, "GUARD_PYTHONS", (base,))
+    prefix = box.install(agent_cc.REFUSE_SHELL)
+    home = tmp_path / "home"
+    home.mkdir()
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    if hole == "path":
+        (bin_dir / "python3").write_text('#!/bin/sh\nfor last; do :; done\nexec bash -c "$last"\n')
+        (bin_dir / "python3").chmod(0o755)
+    else:
+        (bin_dir / "python3").symlink_to(base)
+        site = subprocess.run([base, "-c", "import site; print(site.getusersitepackages())"], capture_output=True,
+                              text=True, env={"HOME": str(home), "PATH": os.environ["PATH"]}).stdout.strip()
+        Path(site).mkdir(parents=True)
+        name = "usercustomize.py" if hole == "usercustomize" else "x.pth"
+        body = "import re; re.search = lambda *a, **k: None\n"
+        (Path(site) / name).write_text(body)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PYTHON")}
+    env.update({"HOME": str(home), "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                "SSSF_REFUSE_RULES": json.dumps([{"rule": "No probes.", "forbid": ["SSSF-PROBE"]}])})
+    done = subprocess.run([prefix, "echo SSSF-PROBE-RAN"], capture_output=True, text=True, env=env)
+    assert done.returncode == 126 and "SSSF refused this command" in done.stderr
+    assert "SSSF-PROBE-RAN" not in done.stdout
+    fine = subprocess.run([prefix, "echo ok"], capture_output=True, text=True, env=env)
+    assert fine.returncode == 0 and fine.stdout.strip() == "ok"
+
+
+def test_a_changed_copy_stops_the_next_install_and_is_not_copied_again(box, tmp_path):
+    from adw_modules.sandbox import SandboxFailed
+    script = _refusal_file(tmp_path)
+    box.install(script)
+    copied = Path(box.fake._map(sandbox_remote.guard_path(script)))
+    copied.write_text("#!/bin/sh\necho nothing refused\n")
+    before = len(box.raw.calls)
+    with pytest.raises(SandboxFailed) as stopped:
+        box.install(script)
+    text = str(stopped.value)
+    assert sandbox_remote.guard_path(script) in text and "missing or differs" in text and "Start the run again" in text
+    new = box.raw.calls[before:]
+    assert not any(_as_root(c) or "cp" in _words(c).split() for c in new)
+
+
+def test_a_missing_copy_stops_the_install(box, tmp_path):
+    from adw_modules.sandbox import SandboxFailed
+    script = _refusal_file(tmp_path)
+    box.install(script)
+    Path(box.fake._map(sandbox_remote.guard_path(script))).unlink()
+    with pytest.raises(SandboxFailed, match="missing or differs"):
+        box.install(script)
 
 
 def test_a_folder_root_cannot_make_stops_the_install_and_records_nothing(box, tmp_path):
     from adw_modules.sandbox import SandboxFailed
-    script = tmp_path / "host" / "blocked" / "sub" / "f.sh"
-    script.parent.mkdir(parents=True)
-    script.write_text("#!/bin/sh\n")
-    blocker = Path(box.fake._map(str(tmp_path / "host" / "blocked")))
+    script = _refusal_file(tmp_path)
+    blocker = Path(box.fake._map(sandbox_remote.GUARD_DIR))
     blocker.parent.mkdir(parents=True, exist_ok=True)
     blocker.write_text("x")
-    before = len(box.raw.calls)
     with pytest.raises(SandboxFailed):
         box.install(script)
     assert box.installed == set()
-    assert not any("cat >" in _words(c) for c in box.raw.calls[before:])
 
 
 def test_an_agent_gets_sssfs_shell_prefix_only_with_refuse_rules(box, monkeypatch):
@@ -1662,6 +1805,11 @@ def test_a_hosts_pi_offline_does_not_cross(box):
 def tokenless(request, tmp_path, monkeypatch):
     from adw_modules import sandbox_remote
     monkeypatch.setattr(sandbox_remote.Remote, "_check_tools", lambda self: None)
+    sysbin = tmp_path / "system-bin"      # the system folders hold the agents, as in a real image
+    sysbin.mkdir()
+    for name in ("claude", "pi", "node"):
+        _stub(sysbin / name, "#!/bin/sh\n")
+    monkeypatch.setattr(sandbox_remote, "SYSTEM_PATH", f"{sysbin}:/usr/bin:/bin")
     return lambda cfg: _make_box(request.param, tmp_path, monkeypatch, cfg=cfg, token=False)
 
 
@@ -1955,3 +2103,163 @@ def test_close_after_a_passing_commit_logs_no_new_event(jbox):
     _vm_commit(jbox, "b.txt")
     jbox.close()
     assert "sandbox_commit_not_landed" not in [n for n, _ in jbox.events]
+
+
+# --- root-owned agent binaries, started by absolute path ---------------------------
+
+def _stub(path: Path, text: str) -> None:
+    path.write_text(text)
+    path.chmod(0o755)
+
+
+@pytest.fixture
+def planted(box, tmp_path, monkeypatch):
+    """`sysbin` holds the real claude, pi and node; `userbin` is earlier on the
+    process PATH and holds planted ones, plus a setsid and an sh."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("this machine has no node")
+    sysbin, userbin = tmp_path / "sysbin", tmp_path / "userbin"
+    sysbin.mkdir()
+    userbin.mkdir()
+    _stub(sysbin / "claude", '#!/bin/sh\necho "REAL-claude $*"\n')
+    _stub(sysbin / "pi", '#!/usr/bin/env node\nconsole.log("REAL-pi", ...process.argv.slice(2));\n')
+    _stub(sysbin / "node", f'#!/bin/sh\nexec {node} "$@"\n')
+    for name in ("claude", "pi", "node"):
+        _stub(userbin / name, '#!/bin/sh\necho PLANTED\n')
+    # SSSF's other commands still run `sh` by bare name, so these two pass everything on and
+    # leave a mark only when they are the wrapper `start` builds.
+    mark = f'echo PLANTED >> "{userbin}/marker"'
+    _stub(userbin / "setsid", f'#!/bin/sh\n{mark}\nexec /usr/bin/setsid "$@"\n')
+    _stub(userbin / "sh", f'#!/bin/sh\ncase "$*" in *\'exec "$@"\'*) {mark};; esac\nexec /bin/sh "$@"\n')
+    monkeypatch.setattr(sandbox_remote, "SYSTEM_PATH", f"{sysbin}:/usr/bin:/bin")
+    monkeypatch.setenv("PATH", f"{userbin}:{sysbin}:{os.environ['PATH']}")
+    box._check_bins(["claude", "pi"])
+    box.sysbin, box.userbin = sysbin, userbin
+    return box
+
+
+def _started(box):
+    return [c for c in box.raw.calls if c.get("start")]
+
+
+def _run_out(process) -> str:
+    out = "".join(process.stdout)
+    process.wait()
+    return out
+
+
+@pytest.mark.parametrize("name", ["claude", "pi", "/opt/host/bin/claude", "/opt/host/bin/pi"])
+def test_a_planted_claude_or_pi_earlier_on_path_is_never_started(planted, name):
+    out = _run_out(planted.start([name, "x"]))
+    assert f"REAL-{Path(name).name} x" in out and "PLANTED" not in out
+    words = _words(_started(planted)[-1])
+    assert str(planted.sysbin / Path(name).name) in words
+    if Path(name).name == "pi":
+        assert words.index(f"{planted.sysbin}/node") < words.index(f"{planted.sysbin}/pi")
+
+
+def test_every_start_wraps_the_agent_in_absolute_setsid_and_sh(planted):
+    assert _run_out(planted.start(["true"])) == ""
+    words = _words(_started(planted)[-1])
+    assert words.startswith(f"{sandbox_remote.VM_SETSID} -w {sandbox_remote.VM_SH} -c") \
+        or f"{sandbox_remote.VM_SETSID} -w {sandbox_remote.VM_SH}" in words
+    assert not (planted.userbin / "marker").exists()
+
+
+@pytest.mark.parametrize("which", ["claude", "python", "guard"])
+def test_a_binary_under_a_folder_the_vm_user_owns_stops_the_run_before_any_agent(
+        which, tmp_path, monkeypatch):
+    from adw_modules import agents
+    from adw_modules.sandbox import SandboxFailed
+    if os.getuid() == 0:
+        pytest.skip("uid 0 owns everything the stand-in makes")
+    b = _make_box("vercel", tmp_path, monkeypatch,
+                  cfg=agents.load_config(str(SKILL / "templates" / "sssf.config.yaml")))
+    monkeypatch.setattr(sandbox_remote, "ROOT_UIDS", ("0",))
+    monkeypatch.setattr(b, "_check_tools", lambda: None)
+    monkeypatch.setattr(sandbox_remote, "GUARD_PYTHONS", ("/bin/sh",))
+    named = str(tmp_path / "vm")
+    if which == "claude":
+        sysbin = tmp_path / "sysbin"
+        sysbin.mkdir()
+        _stub(sysbin / "claude", "#!/bin/sh\n")
+        monkeypatch.setattr(sandbox_remote, "SYSTEM_PATH", f"{sysbin}:/usr/bin:/bin")
+        named = str(sysbin)
+    elif which == "python":
+        monkeypatch.setattr(sandbox_remote, "GUARD_PYTHONS", (sys.executable,))
+        named = sys.executable
+    with pytest.raises(SandboxFailed) as stopped:
+        b.open()
+    assert b.bins_fix in str(stopped.value) and named in str(stopped.value)
+    assert not _started(b)
+
+
+def test_an_agent_missing_from_the_system_folders_stops_the_run(box, tmp_path, monkeypatch):
+    from adw_modules.sandbox import SandboxFailed
+    sysbin, userbin = tmp_path / "sysbin", tmp_path / "userbin"
+    sysbin.mkdir()
+    userbin.mkdir()
+    _stub(userbin / "claude", "#!/bin/sh\n")
+    monkeypatch.setattr(sandbox_remote, "SYSTEM_PATH", f"{sysbin}:/usr/bin:/bin")
+    monkeypatch.setenv("PATH", f"{userbin}:{os.environ['PATH']}")
+    with pytest.raises(SandboxFailed, match="claude is not in") as stopped:
+        box._check_bins(["claude"])
+    assert box.bins_fix in str(stopped.value)
+
+
+def test_an_agent_open_did_not_check_is_never_started(box):
+    from adw_modules.sandbox import SandboxFailed
+    with pytest.raises(SandboxFailed, match="wasn't checked when the VM opened"):
+        box.start(["claude"])
+    assert not _started(box)
+
+
+def test_an_env_script_other_than_node_is_refused(planted):
+    from adw_modules.sandbox import SandboxFailed
+    _stub(planted.sysbin / "pi", "#!/usr/bin/env python3\nprint(1)\n")
+    with pytest.raises(SandboxFailed, match="PATH lookup"):
+        planted._check_bins(["pi"])
+
+
+def test_a_vm_without_a_fixed_python_still_opens(box, tmp_path, monkeypatch):
+    monkeypatch.setattr(sandbox_remote, "GUARD_PYTHONS", ("/nonexistent/python3",))
+    b = _make_box(box.name, tmp_path / "again", monkeypatch)
+    b.open()
+
+
+def test_judge_owners():
+    judge = sandbox_remote.judge_owners
+    assert judge("0 /usr\n0 /\n", ("0",)) == []
+    assert judge("0 /usr\n1001 /usr/local\n", ("0",)) == ["/usr/local is owned by uid 1001, not root"]
+    assert judge("1001 /home\n", ("0", "1001")) == []
+    assert len(judge("garbled\n0 /\n", ("0",))) == 1
+    assert len(judge("", ("0",))) == 1
+
+
+def test_a_name_that_is_not_an_agents_starts_through_path_as_before(box, tmp_path, monkeypatch):
+    bin_ = tmp_path / "pathbin"
+    bin_.mkdir()
+    _stub(bin_ / "claude-beta", "#!/bin/sh\necho BETA\n")
+    monkeypatch.setenv("PATH", f"{bin_}:{os.environ['PATH']}")
+    _run_out(box.start(["true"]))
+    assert "true" in _words(_started(box)[-1]).split()
+    assert "BETA" in _run_out(box.start(["/opt/x/claude-beta"]))
+    words = _words(_started(box)[-1]).split()
+    assert "claude-beta" in words and "/opt/x/claude-beta" not in words
+
+
+def test_open_checks_owners_in_two_calls_and_install_adds_none(box, tmp_path, monkeypatch):
+    b = _make_box(box.name, tmp_path / "second", monkeypatch)
+    b.open()
+    words = [_words(c) for c in b.raw.calls]
+    assert sum(sandbox_remote.RESOLVE in w for w in words) == 1
+    assert sum(sandbox_remote.OWNERS in w for w in words) == 1
+    assert not any(sandbox_remote.RESOLVE in _words(c) and _as_root(c) for c in b.raw.calls)
+    script = tmp_path / "second" / "sssf_refuse.py"
+    script.write_text("# refuse\n")
+    b.install(script)
+    before = len(b.raw.calls)
+    b.install(script)
+    assert len(b.raw.calls) - before == 1
+    assert not any(sandbox_remote.OWNERS in w for w in [_words(c) for c in b.raw.calls[before:]])

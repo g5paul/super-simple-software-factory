@@ -45,7 +45,20 @@ def private_registry(tmp_path_factory, monkeypatch):
     return path
 
 
-TEST_GIT_NAME = "SSSF Test"
+@pytest.fixture(autouse=True)
+def private_settings_snapshots(tmp_path_factory, monkeypatch):
+    """session.ensure takes the Claude Code settings snapshot under ~/.config/sssf-sandbox/.
+    Point it at a temp folder, so no test writes the real one. Patched only when a test
+    module already imported agent_cc."""
+    import sys
+    module = sys.modules.get("adw_modules.agent_cc")
+    if module is not None:
+        monkeypatch.setattr(module, "SNAPSHOT_HOME", tmp_path_factory.mktemp("settings-watch"))
+        # The in-memory snapshots are keyed by adw_id, and tests reuse ids across tmp folders.
+        monkeypatch.setattr(module, "_SNAPSHOTS", {})
+
+
+TEST_GIT_NAME ="SSSF Test"
 TEST_GIT_EMAIL = "sssf-test@example.invalid"
 
 

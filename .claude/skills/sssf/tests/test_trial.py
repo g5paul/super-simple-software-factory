@@ -349,6 +349,19 @@ def test_an_attempt_records_its_trial_at_its_start(repo, monkeypatch):
     assert events("trial") == [(run.adw_id, tag)]
 
 
+@pytest.mark.parametrize("agentless, calls", [(False, 1), (True, 0)])
+def test_ensure_takes_the_settings_snapshot_unless_agentless(repo, monkeypatch, agentless, calls):
+    taken = []
+    monkeypatch.setattr(agent_cc, "snapshot_settings", lambda *a, **k: taken.append(a))
+    cfg = SSSFConfig(defaults=ConfigDefaults(data_dir="adws/adw_data"),
+                     observability=ObservabilityConfig(db=DB))
+    run = session.ensure(cfg, None, use_worktree=True, agentless=agentless)
+    os.chdir(repo)
+    assert len(taken) == calls
+    if calls:
+        assert taken[0][0] == run.adw_id
+
+
 # ── the panel ────────────────────────────────────────────────────────────────
 
 def fake_panel(monkeypatch, fail_family: str | None = None, block: str | None = None):

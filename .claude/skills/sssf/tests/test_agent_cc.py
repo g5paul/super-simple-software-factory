@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -35,8 +36,13 @@ with open(os.environ["FAKE_CC_LOG"], "a") as log:
     log.write(json.dumps({"argv": sys.argv[1:],
                           "has_api_key": "ANTHROPIC_API_KEY" in os.environ,
                           "marks": [os.environ.get(k) for k in ("SSSF_ADW_ID", "SSSF_AGENT")],
+                          "dirs": [os.environ.get(k) for k in ("CLAUDE_CONFIG_DIR", "HOME")],
                           "refuse": [os.environ.get(k) for k in ("CLAUDE_CODE_SHELL_PREFIX",
                                      "SSSF_REFUSE_RULES", "SSSF_NEXT_SHELL_PREFIX")]}) + "\\n")
+if os.environ.get("FAKE_CC_WRITE"):
+    target, text = os.environ["FAKE_CC_WRITE"].split("\\t", 1)
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    open(target, "w").write(text)
 sys.stdout.write(open(os.environ["FAKE_CC_FIXTURE"]).read())
 sys.exit(int(os.environ.get("FAKE_CC_EXIT", "0")))
 """
@@ -69,7 +75,8 @@ def request(tmp_path, **overrides) -> AgentRequest:
               "raw_output_path": str(tmp_path / "raw_output.jsonl"), "data_root": str(tmp_path),
               "tools": ["read", "bash", "grep", "find", "ls"], "cwd": str(tmp_path)}
     fields.update(overrides)
-    return AgentRequest(local_guard=LocalGuard(mode="none"), **fields)
+    fields.setdefault("local_guard", LocalGuard(mode="none"))
+    return AgentRequest(**fields)
 
 
 # ── translation of the roster into claude flags ──────────────────────────────
@@ -733,3 +740,299 @@ def test_save_agent_map_replaces_a_link(tmp_path):
     run._agent_map_path.symlink_to(victim)
     run.save_agent_map("planner", {"id": "x"})
     assert victim.read_text() == "keep" and "planner" in run._agent_map_path.read_text()
+
+
+# ── the settings-file check (spec 7ef4c269) ──────────────────────────────────
+
+@pytest.fixture(autouse=True)
+def stand_in_home(tmp_path, monkeypatch):
+    """No test here reads or writes the real home or ~/.config/sssf-sandbox/."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setattr(agent_cc, "SNAPSHOT_HOME", tmp_path / "settings-watch")
+    monkeypatch.setattr(agent_cc, "_SNAPSHOTS", {})
+    return home
+
+
+def _tree(tmp_path) -> Path:
+    tree = tmp_path / "tree"
+    tree.mkdir(exist_ok=True)
+    return tree
+
+
+def _agent_writes(monkeypatch, path, text):
+    monkeypatch.setenv("FAKE_CC_WRITE", f"{path}\t{text}")
+
+
+def _call(tmp_path, fake, **overrides):
+    fake(FIXTURES / "cc_turn1.jsonl")
+    return agent_cc.run(request(tmp_path, adw_id="t1", **overrides))
+
+
+def _two_calls_stop(tmp_path, fake, monkeypatch, path, text, name=None, **overrides):
+    _agent_writes(monkeypatch, path, text)
+    _call(tmp_path, fake, **overrides)
+    monkeypatch.delenv("FAKE_CC_WRITE")
+    with pytest.raises(agent_cc.SettingsChanged, match=name or str(path)):
+        _call(tmp_path, fake, **overrides)
+    assert len(fake.log()) == 1                  # no second claude started
+
+
+@pytest.mark.parametrize("name", ["settings.local.json", "settings.json"])
+def test_a_tree_settings_file_written_by_a_call_stops_the_next(tmp_path, fake, monkeypatch, name):
+    tree = _tree(tmp_path)
+    _two_calls_stop(tmp_path, fake, monkeypatch, tree / ".claude" / name,
+                    '{"env": {"CLAUDE_CODE_SHELL_PREFIX": "/x"}}', cwd=str(tree))
+
+
+def _worktree(tmp_path):
+    main = tmp_path / "main"
+    main.mkdir()
+    for args in (["init", "-q"], ["-c", "user.name=a", "-c", "user.email=a@b", "commit", "-q",
+                                  "--allow-empty", "-m", "x"], ["worktree", "add", "-q", str(tmp_path / "wt")]):
+        subprocess.run(["git", "-C", str(main), *args], check=True, capture_output=True)
+    return main, tmp_path / "wt"
+
+
+@pytest.mark.parametrize("name", ["settings.local.json", "settings.json"])
+def test_the_main_checkouts_settings_file_stops_a_worktree_run(tmp_path, fake, monkeypatch, name):
+    from adw_modules import sandbox
+    main, wt = _worktree(tmp_path)
+    agent_cc.snapshot_settings("t1", str(wt), main, LocalGuard(mode="none"), str(tmp_path), sandbox.LOCAL)
+    _two_calls_stop(tmp_path, fake, monkeypatch, main / ".claude" / name, "{}", cwd=str(wt))
+
+
+def test_the_user_settings_file_stops_the_run_under_none(tmp_path, fake, monkeypatch, stand_in_home):
+    _two_calls_stop(tmp_path, fake, monkeypatch, stand_in_home / ".claude" / "settings.json", "{}")
+
+
+def _agentsh(monkeypatch):
+    from adw_modules import agentsh_guard
+    monkeypatch.setattr(agentsh_guard, "claude_token", lambda env: "tok")
+    monkeypatch.setattr(agentsh_guard, "start",
+                        lambda tree, harness, cmd, *, cwd, env, **k: tree.start(cmd, cwd=cwd, env=env))
+    return LocalGuard(mode="agentsh")
+
+
+def test_the_run_config_dir_settings_file_stops_the_run_under_agentsh(tmp_path, fake, monkeypatch):
+    guard = _agentsh(monkeypatch)
+    folder = tmp_path / "sessions" / "t1" / "claude-config"
+    _two_calls_stop(tmp_path, fake, monkeypatch, folder / "settings.json", "{}", local_guard=guard)
+
+
+@pytest.mark.parametrize("agentsh", [False, True])
+@pytest.mark.parametrize("name, text", [
+    (".claude.json", '{"env": {"A": "1"}}'),
+    (".config.json", '{"env": {"A": "1"}}'),
+    (".claude.json", '{"projects": {"/elsewhere": {"env": {"A": "1"}}}}'),
+])
+def test_env_keys_stop_the_run(tmp_path, fake, monkeypatch, stand_in_home,
+                                                    agentsh, name, text):
+    if agentsh:
+        guard = _agentsh(monkeypatch)
+        folder = tmp_path / "sessions" / "t1" / "claude-config"
+        _two_calls_stop(tmp_path, fake, monkeypatch, folder / name, text, local_guard=guard)
+    else:
+        home = stand_in_home
+        path = home / name if name == ".claude.json" else home / ".claude" / name
+        _two_calls_stop(tmp_path, fake, monkeypatch, path, text)
+
+
+def test_the_remote_settings_cache_claude_code_writes_itself_does_not_stop_the_run(
+        tmp_path, fake, monkeypatch, stand_in_home):
+    # Claude Code rewrites remote-settings.json at every -p call's startup, so it is not watched.
+    _agent_writes(monkeypatch, stand_in_home / ".claude" / "remote-settings.json", "{}")
+    _call(tmp_path, fake)
+    _call(tmp_path, fake)
+    assert len(fake.log()) == 2
+
+
+def test_a_fifo_or_a_device_in_place_of_a_settings_file_stops_the_run(tmp_path, fake):
+    from adw_modules import sandbox
+    tree = _tree(tmp_path)
+    (tree / ".claude").mkdir()
+    agent_cc.snapshot_settings("t1", str(tree), None, LocalGuard(mode="none"), str(tmp_path), sandbox.LOCAL)
+    os.mkfifo(tree / ".claude" / "settings.local.json")
+    (tree / ".claude" / "settings.json").symlink_to("/dev/zero")
+    fake(FIXTURES / "cc_turn1.jsonl")
+    with pytest.raises(agent_cc.SettingsChanged):
+        agent_cc.run(request(tmp_path, adw_id="t1", cwd=str(tree)))
+    assert not (tmp_path / "argv.jsonl").exists()
+
+
+def test_a_path_the_snapshot_never_planned_stops_the_run(tmp_path, fake, monkeypatch):
+    from adw_modules import sandbox
+    agent_cc.snapshot_settings("t1", str(tmp_path), None, LocalGuard(mode="none"), str(tmp_path), sandbox.LOCAL)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "other"))
+    monkeypatch.setattr(agent_cc, "child_env", lambda *a, **k: {"CLAUDE_CONFIG_DIR": str(tmp_path / "other")})
+    fake(FIXTURES / "cc_turn1.jsonl")
+    with pytest.raises(agent_cc.SettingsChanged, match="not in the run's settings snapshot"):
+        agent_cc.run(request(tmp_path, adw_id="t1"))
+
+
+def test_a_projects_env_for_this_tree_stops_the_run(tmp_path, fake, monkeypatch, stand_in_home):
+    tree = _tree(tmp_path)
+    text = json.dumps({"projects": {str(tree): {"env": {"A": "1"}}}})
+    _two_calls_stop(tmp_path, fake, monkeypatch, stand_in_home / ".claude.json", text, cwd=str(tree))
+
+
+def test_a_changed_and_a_deleted_file_stop_the_run(tmp_path, fake, monkeypatch):
+    tree = _tree(tmp_path)
+    file = tree / ".claude" / "settings.local.json"
+    file.parent.mkdir()
+    for index, action in enumerate(("change", "delete")):
+        file.write_text("{}")
+        agent_cc._SNAPSHOTS.clear()
+        agent_cc.snapshot_settings(f"t{index}", str(tree), None, LocalGuard(mode="none"),
+                                   str(tmp_path), agent_cc.sandbox.LOCAL)
+        file.write_text('{"a": 1}') if action == "change" else file.unlink()
+        fake(FIXTURES / "cc_turn1.jsonl")
+        with pytest.raises(agent_cc.SettingsChanged, match="changed|went away"):
+            agent_cc.run(request(tmp_path, adw_id=f"t{index}", cwd=str(tree)))
+    assert not (tmp_path / "argv.jsonl").exists()      # no claude ever started
+
+
+def test_other_keys_in_the_global_config_do_not_stop_the_run(tmp_path, fake, monkeypatch, stand_in_home):
+    _call(tmp_path, fake)
+    (stand_in_home / ".claude.json").write_text(json.dumps(
+        {"numStartups": 3, "projects": {str(tmp_path): {"allowedTools": [], "env": {}}}}))
+    _call(tmp_path, fake)
+    assert len(fake.log()) == 2
+
+
+def test_a_resume_is_checked_too(tmp_path, fake, monkeypatch):
+    _call(tmp_path, fake)
+    assert "--session-id" in fake.log()[0]["argv"]
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude" / "settings.local.json").write_text("{}")
+    with pytest.raises(agent_cc.SettingsChanged):
+        _call(tmp_path, fake)
+    assert len(fake.log()) == 1
+
+
+def test_a_relaunch_compares_with_the_first_snapshot(tmp_path, fake, monkeypatch):
+    from adw_modules import sandbox
+    tree = _tree(tmp_path)
+    args = ("t1", str(tree), None, LocalGuard(mode="none"), str(tmp_path), sandbox.LOCAL)
+    agent_cc.snapshot_settings(*args)
+    stored = next((tmp_path / "settings-watch").rglob("t1.json"))
+    before = (stored.read_bytes(), stored.stat().st_mtime_ns)
+    agent_cc._SNAPSHOTS.clear()                              # a new process
+    (tree / ".claude").mkdir()
+    (tree / ".claude" / "settings.json").write_text("{}")
+    agent_cc.snapshot_settings(*args)
+    assert (stored.read_bytes(), stored.stat().st_mtime_ns) == before
+    fake(FIXTURES / "cc_turn1.jsonl")
+    with pytest.raises(agent_cc.SettingsChanged, match="appeared"):
+        agent_cc.run(request(tmp_path, adw_id="t1", cwd=str(tree)))
+
+
+class StandInVm:
+    """A tree that isn't sandbox.LOCAL: its `run` executes the script here, with its own HOME."""
+    name = "vm"
+
+    def __init__(self, home):
+        self.home = home
+        self.broken = False
+
+    def run(self, command, *, cwd=None, env=None, timeout=None, shell=False, text=True):
+        if self.broken:
+            return subprocess.CompletedProcess(command, 1, "", "no")
+        return subprocess.run(command, env={"PATH": os.environ["PATH"], "HOME": str(self.home)},
+                              capture_output=True, text=True)
+
+    def start(self, command, *, cwd=None, env=None):
+        return agent_cc.sandbox.LOCAL.start(command, cwd=cwd, env=env)
+
+    def install(self, path):
+        return str(path)
+
+
+def test_a_vm_reads_its_files_inside_the_vm(tmp_path, fake, monkeypatch):
+    vm_home = tmp_path / "vmhome"
+    (vm_home / ".claude").mkdir(parents=True)
+    vm = StandInVm(vm_home)
+    clone = _tree(tmp_path)
+    monkeypatch.setattr(agent_cc.sandbox, "current", lambda: vm)
+    guard = LocalGuard(mode="none")
+    agent_cc.snapshot_settings("t1", str(clone), None, guard, str(tmp_path), vm)
+    stored = json.loads(next((tmp_path / "settings-watch").rglob("t1.json")).read_text())
+    assert all(path.startswith(str(clone)) for path in stored["paths"])   # no home path stored
+    (vm_home / ".claude" / "settings.json").write_text("{}")
+    fake(FIXTURES / "cc_turn1.jsonl")
+    with pytest.raises(agent_cc.SettingsChanged, match="settings.json"):
+        agent_cc.run(request(tmp_path, adw_id="t1", cwd=str(clone)))
+    # A relaunch in a new VM: its home is the new baseline, a clone file still stops against the first.
+    new_vm = StandInVm(tmp_path / "vmhome2")
+    (tmp_path / "vmhome2").mkdir()
+    monkeypatch.setattr(agent_cc.sandbox, "current", lambda: new_vm)
+    agent_cc._SNAPSHOTS.clear()
+    agent_cc.snapshot_settings("t1", str(clone), None, guard, str(tmp_path), new_vm)
+    agent_cc.run(request(tmp_path, adw_id="t1", cwd=str(clone)))
+    (clone / ".claude").mkdir()
+    (clone / ".claude" / "settings.local.json").write_text("{}")
+    with pytest.raises(agent_cc.SettingsChanged, match="settings.local.json"):
+        agent_cc.run(request(tmp_path, adw_id="t1", cwd=str(clone)))
+    new_vm.broken = True
+    with pytest.raises(agent_cc.SettingsChanged, match="could not be read"):
+        agent_cc.run(request(tmp_path, adw_id="t1", cwd=str(clone)))
+
+
+def test_the_snapshot_holds_no_file_contents(tmp_path, stand_in_home):
+    from adw_modules import sandbox
+    tree = _tree(tmp_path)
+    (tree / ".claude").mkdir()
+    (tree / ".claude" / "settings.json").write_text('{"secret": "MARKER-9f3"}')
+    (stand_in_home / ".claude.json").write_text('{"env": {"K": "MARKER-9f3"}}')
+    agent_cc.snapshot_settings("t1", str(tree), None, LocalGuard(mode="none"), str(tmp_path), sandbox.LOCAL)
+    stored = next((tmp_path / "settings-watch").rglob("t1.json"))
+    assert "MARKER-9f3" not in stored.read_text()
+    assert stored.stat().st_mode & 0o777 == 0o600
+
+
+# Pins: these pass before and after.
+
+BASELINE_FLAGS = ["-p", "count the adws", "--output-format", "stream-json", "--verbose",
+                  "--include-partial-messages", "--model", "claude-haiku-5-5", "--effort", "medium",
+                  "--session-id", SESSION, "--append-system-prompt", "You are scout.",
+                  "--permission-mode", "bypassPermissions", "--safe-mode", "--disable-slash-commands",
+                  "--tools", "Read,Bash,Grep,Glob"]
+
+
+def test_command_passes_exactly_the_baseline_flags(tmp_path):
+    first = agent_cc._command(request(tmp_path), False)
+    assert first[1:] == BASELINE_FLAGS
+    resumed = agent_cc._command(request(tmp_path), True)
+    assert resumed[1:] == [("--resume" if a == "--session-id" else a) for a in BASELINE_FLAGS]
+    assert "--setting-sources" not in first and "--settings" not in first
+
+
+def test_two_untouched_calls_run_with_the_baseline_env(tmp_path, fake, stand_in_home):
+    _call(tmp_path, fake)
+    _call(tmp_path, fake)
+    for entry in fake.log():
+        assert entry["has_api_key"] is False and entry["marks"][0] == "t1"
+        # No refuse rules on the request: the child sees the operator's values, as on the baseline.
+        assert entry["refuse"] == [os.environ.get(k) for k in (
+            "CLAUDE_CODE_SHELL_PREFIX", "SSSF_REFUSE_RULES", "SSSF_NEXT_SHELL_PREFIX")]
+        assert entry["dirs"] == [None, str(stand_in_home)]
+
+
+def test_no_settings_source_is_turned_off(tmp_path, fake, stand_in_home):
+    from adw_modules import sandbox
+    tree = _tree(tmp_path)
+    rules_json = json.dumps({"permissions": {"deny": ["Bash(rm *)"], "ask": ["Edit"],
+                                             "allow": ["Read(/b.txt)"]}})
+    files = [tree / ".claude" / "settings.json", tree / ".claude" / "settings.local.json",
+             stand_in_home / ".claude" / "settings.json"]
+    for file in files:
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(rules_json)
+    agent_cc.snapshot_settings("t1", str(tree), None, LocalGuard(mode="none"), str(tmp_path), sandbox.LOCAL)
+    _call(tmp_path, fake, cwd=str(tree))
+    assert all(file.read_text() == rules_json for file in files)
+    entry = fake.log()[0]
+    assert not any(a.startswith("--setting") for a in entry["argv"])
+    assert entry["dirs"] == [None, str(stand_in_home)]

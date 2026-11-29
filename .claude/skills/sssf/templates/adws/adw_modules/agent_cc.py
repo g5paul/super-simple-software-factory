@@ -35,8 +35,11 @@ subscription login unless SSSF_CLAUDE_AUTH=api_key.
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import os
+import stat
 import subprocess
 import tempfile
 from pathlib import Path
@@ -237,6 +240,243 @@ class ToolCallTracker(_PiToolCallTracker):
                 for block in blocks if block.get("type") == "tool_result"]
 
 
+# ── the settings-file check (spec 7ef4c269) ──────────────────────────────────
+# SSSF adds no flag, so every settings source Claude Code loads still applies to an agent. Those files
+# can be written by an earlier agent (and carry `env`, which sets CLAUDE_CODE_SHELL_PREFIX and
+# SSSF_REFUSE_RULES), so `session.ensure` takes a snapshot of them at run start (snapshot_settings)
+# and `run` compares before every Claude Code agent call, resume included (check_settings).
+#
+# Watched, as of claude 2.1.332 (a floor: add a path the bundle shows is loaded, never drop one):
+#   whole files, by SHA-256 of their bytes ("absent" is a value): <cwd>/.claude/settings.json and
+#   settings.local.json; the same two in the main checkout when it differs (host only; a VM's clone
+#   is its own root); <config dir>/settings.json.
+#   keys only: top-level `env` and every `projects[*].env` of the global config (`.claude.json`,
+#   in CLAUDE_CONFIG_DIR when set, else ~/.claude.json) and of the legacy `<config dir>/.config.json`.
+# remote-settings.json is NOT watched: Claude Code rewrites it itself at every `-p` call's startup
+# (seen in a run's claude-config: it appears, 2 bytes, with remote-settings.json.synced-at), so
+# watching it would stop every ordinary run at its second call. It stays open (config.md, docs/open.md).
+# Also open: the `.claude-custom-oauth.json`, `-local-oauth` and `-staging-oauth` global config names.
+# The config dir is the run's sessions/<adw_id>/claude-config under agentsh, else $CLAUDE_CONFIG_DIR,
+# else ~/.claude; in a VM it is resolved inside the VM.
+# Not watched: managed settings (/etc/claude-code, root only), policy-limits.json, --settings (none passed).
+#
+# Where the snapshot lives: the part compared across launches (every host path; a VM's clone paths)
+# is written once to SNAPSHOT_HOME/<main checkout key>/<adw_id>.json, SHA-256 values only, never
+# rewritten. A VM's home part is held in memory per launch: a resume makes a new VM from the image, so
+# there is nothing of the first VM to compare it with. Under `sandbox: none` without agentsh an agent
+# can rewrite the file on disk before a relaunch; the ADW process's memory copy holds for a launch.
+SNAPSHOT_HOME = agentsh_guard.TOKEN_FILE.parent / "settings-watch"
+_SNAPSHOTS: dict[str, dict] = {}     # adw_id -> {"paths": {path: fingerprint}, "main": ..., "file": Path}
+
+
+MAX_SETTINGS_BYTES = 8 * 1024 * 1024
+
+
+class SettingsChanged(sandbox.SandboxFailed):
+    """A watched Claude Code settings file differs from the run's snapshot."""
+
+
+_VM_SCRIPT = r'''PATH=/usr/bin:/bin
+c="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+for a; do
+  case "$a" in
+    @config/*) p="$c/${a#@config/}";;
+    @home/*) if [ -n "$CLAUDE_CONFIG_DIR" ]; then p="$c/${a#@home/}"; else p="$HOME/${a#@home/}"; fi;;
+    *) p="$a";;
+  esac
+  if [ ! -e "$p" ]; then echo A
+  elif [ -f "$p" ] && d=$(base64 -w0 < "$p" 2>/dev/null); then echo "F $d"
+  else echo U; fi
+done
+'''
+
+
+def _claude_dir(guard, data_root: str, adw_id: str) -> str:
+    """The run's own CLAUDE_CONFIG_DIR under an agentsh guard, else ''."""
+    if guard is None or guard.mode != "agentsh":
+        return ""
+    return os.path.abspath(Path(data_root) / "sessions" / adw_id / agentsh_guard.CLAUDE_HOME)
+
+
+def settings_sources(cwd: str, main: Optional[str], config_dir: str,
+                     global_config: str) -> list[tuple[str, str, str, str]]:
+    """(source name, path, kind, part): kind `file` or `keys`; part `stored` (compared across
+    launches) or `home` (a VM's home, marked with @config/ or @home/, held in memory)."""
+    out: list[tuple[str, str, str, str]] = []
+    trees = [("project", cwd)] + ([("main checkout", main)] if main and main != cwd else [])
+    for label, root in trees:
+        out.append((f"{label} settings", f"{root}/.claude/settings.json", "file", "stored"))
+        out.append((f"{label} local settings", f"{root}/.claude/settings.local.json", "file", "stored"))
+    part = "home" if config_dir.startswith("@") else "stored"
+    out += [("user settings", f"{config_dir}/settings.json", "file", part),
+            ("global config env", global_config, "keys", part),
+            ("legacy global config env", f"{config_dir}/.config.json", "keys", part)]
+    seen: set[str] = set()
+    return [s for s in out if not (s[1] in seen or seen.add(s[1]))]
+
+
+def _env_of(value) -> dict:
+    return value.get("env") if isinstance(value, dict) and isinstance(value.get("env"), dict) else {}
+
+
+def _fingerprint(kind: str, data: Optional[bytes]) -> str:
+    if kind == "file":
+        return "absent" if data is None else "sha256:" + hashlib.sha256(data).hexdigest()
+    if data is None:
+        data = b"{}"
+    try:
+        top = json.loads(data)
+    except ValueError:
+        return "unparsable"
+    if not isinstance(top, dict):
+        return "unparsable"
+    projects = top.get("projects") if isinstance(top.get("projects"), dict) else {}
+    keep = {"env": _env_of(top),
+            "projects": {k: _env_of(v) for k, v in projects.items() if _env_of(v)}}
+    keep = {k: v for k, v in keep.items() if v}
+    return "sha256:" + hashlib.sha256(json.dumps(keep, sort_keys=True).encode()).hexdigest()
+
+
+def _read_local(paths) -> dict[str, Optional[bytes]]:
+    out: dict[str, Optional[bytes]] = {}
+    for path in paths:
+        # Never block on a FIFO, never read a device or a huge file: those are `<unreadable>`.
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        except FileNotFoundError:
+            out[path] = None
+            continue
+        except OSError:
+            out[path] = b"<unreadable>"
+            continue
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_SETTINGS_BYTES:
+                out[path] = b"<unreadable>"
+            else:
+                with os.fdopen(fd, "rb", closefd=False) as handle:
+                    out[path] = handle.read(MAX_SETTINGS_BYTES + 1)
+                if len(out[path]) > MAX_SETTINGS_BYTES:
+                    out[path] = b"<unreadable>"
+        except OSError:
+            out[path] = b"<unreadable>"
+        finally:
+            os.close(fd)
+    return out
+
+
+def _read_vm(tree, paths, env) -> dict[str, Optional[bytes]]:
+    try:
+        done = tree.run(["sh", "-c", _VM_SCRIPT, "sh", *paths], env=env)
+        lines = (done.stdout or "").splitlines()
+        if done.returncode != 0 or len(lines) != len(paths):
+            raise ValueError("bad answer")
+        out: dict[str, Optional[bytes]] = {}
+        for path, line in zip(paths, lines):
+            if line == "A":
+                out[path] = None
+            elif line == "U":
+                out[path] = b"<unreadable>"
+            elif line.startswith("F"):
+                out[path] = base64.b64decode(line[2:], validate=True)
+            else:
+                raise ValueError("bad line")
+        return out
+    except SettingsChanged:
+        raise
+    except Exception:
+        raise SettingsChanged("the Claude Code settings files could not be read in the VM, so the "
+                              "run stops before the agent starts") from None
+
+
+def _plan(tree, cwd: str, main: Optional[str], claude_dir: str, env) -> list[tuple[str, str, str, str]]:
+    if tree is not sandbox.LOCAL:
+        return settings_sources(cwd, None, "@config", "@home/.claude.json")
+    if claude_dir:
+        return settings_sources(cwd, main, claude_dir, f"{claude_dir}/.claude.json")
+    set_dir = (env or {}).get("CLAUDE_CONFIG_DIR")
+    if set_dir:
+        return settings_sources(cwd, main, set_dir, f"{set_dir}/.claude.json")
+    home = str(Path.home())
+    return settings_sources(cwd, main, f"{home}/.claude", f"{home}/.claude.json")
+
+
+def _fingerprints(tree, sources, env) -> dict[str, str]:
+    paths = [s[1] for s in sources]
+    data = _read_local(paths) if tree is sandbox.LOCAL else _read_vm(tree, paths, env)
+    return {s[1]: _fingerprint(s[2], data[s[1]]) for s in sources}
+
+
+def _snapshot_file(main: Optional[str], cwd: str, adw_id: str) -> Path:
+    key = hashlib.sha256(str(Path(main or cwd).resolve()).encode()).hexdigest()[:16]
+    return SNAPSHOT_HOME / key / f"{adw_id or 'run'}.json"
+
+
+def snapshot_settings(adw_id: str, cwd: str, main, guard, data_root: str, tree, *,
+                      note: Optional[Callable[[str], None]] = None) -> None:
+    """Take the run's settings snapshot: load the stored part if it exists, else read and write it
+    once. A VM's home part is read now and kept in memory only. Called by session.ensure."""
+    main = str(main) if main else None
+    env = operator_env() if tree is sandbox.LOCAL else child_env()
+    sources = _plan(tree, cwd, main, _claude_dir(guard, data_root, adw_id), env)
+    current = _fingerprints(tree, sources, env)
+    file = _snapshot_file(main if tree is sandbox.LOCAL else None, cwd, adw_id)
+    stored_paths = [s[1] for s in sources if s[3] == "stored"]
+    stored: dict[str, str] = {}
+    if file.exists():
+        try:
+            stored = dict(json.loads(file.read_text())["paths"])
+        except (ValueError, KeyError, TypeError, OSError):
+            raise SettingsChanged(f"the settings snapshot {file} is unreadable; delete it and "
+                                  "relaunch to take a new one") from None
+    else:
+        stored = {p: current[p] for p in stored_paths}
+        file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        temp = file.with_name(f".{file.name}.{os.getpid()}.tmp")
+        temp.write_text(json.dumps({"version": 1, "paths": stored}, indent=1))
+        temp.chmod(0o600)
+        os.replace(temp, file)
+        if note:
+            note("the settings-file comparison starts from this launch")
+    _SNAPSHOTS[adw_id] = {"paths": {p: stored.get(p, current[p]) for p in current},
+                          "main": main, "file": file}
+
+
+def _main_of(cwd: str) -> Optional[str]:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    done = sandbox.LOCAL.run(["git", "-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                             env=env)
+    common = done.stdout.strip()
+    return str(Path(common).parent) if done.returncode == 0 and common else None
+
+
+def check_settings(request: AgentRequest, tree, env: dict[str, str]) -> None:
+    """Raise SettingsChanged when a watched file differs from the run's snapshot. The branch that
+    takes a snapshot here serves callers that reached `run` without `ensure`."""
+    if request.adw_id not in _SNAPSHOTS:
+        snapshot_settings(request.adw_id, request.cwd, _main_of(request.cwd) if tree is sandbox.LOCAL else None,
+                          request.local_guard, request.data_root, tree)
+    state = _SNAPSHOTS[request.adw_id]
+    sources = _plan(tree, request.cwd, state["main"],
+                    _claude_dir(request.local_guard, request.data_root, request.adw_id), env)
+    now = _fingerprints(tree, sources, env)
+    for name, path, kind, _part in sources:
+        was, is_ = state["paths"].get(path), now[path]
+        if was == is_:
+            continue
+        if was is None:
+            raise SettingsChanged(
+                f"the {name} {path} is not in the run's settings snapshot (the environment the "
+                f"agent gets differs from the one the snapshot was planned with). Delete {state['file']} "
+                "and relaunch to take a new snapshot.")
+        what =("appeared" if was == "absent" else "went away" if is_ == "absent" else "changed")
+        raise SettingsChanged(
+            f"the {name} {path} {what} since the run's first snapshot. An agent of this run may have "
+            "written it: look at what wrote it before running again (`git status`, the run's trace). "
+            "If you changed it yourself during the run, that stops the run the same way. Once the file "
+            f"is as you want it, delete {state['file']} and relaunch; the next launch takes a new snapshot.")
+
+
 def _ledger(request: AgentRequest) -> Path:
     return Path(request.session_dir) / f"{request.session_id}.json"
 
@@ -349,14 +589,14 @@ def run(request: AgentRequest, on_event: Optional[Callable[[dict], None]] = None
         # The run's own Claude Code folder, the same for every call and rejoin of the run. The link-safe
         # walk makes it a real folder, replacing an agent's link, file or FIFO in its place.
         guard = request.local_guard
-        config_dir = os.path.abspath(Path(request.data_root) / "sessions" / request.adw_id
-                                     / agentsh_guard.CLAUDE_HOME)
+        config_dir = _claude_dir(guard, request.data_root, request.adw_id)
         session_files.write(Path(config_dir) / ".sssf", "", request.data_root)
+    env = _with_refusals(child_env(request.agent_name, request.adw_id, request.agent_env,
+                                   guard=guard, config_dir=config_dir),
+                         request.refuse_rules, tree)
+    check_settings(request, tree, env)      # raises before any claude process exists
     process = agentsh_guard.start(
-        tree, HARNESS, cmd, cwd=request.cwd,
-        env=_with_refusals(child_env(request.agent_name, request.adw_id, request.agent_env,
-                                     guard=guard, config_dir=config_dir),
-                           request.refuse_rules, tree),
+        tree, HARNESS, cmd, cwd=request.cwd, env=env,
         guard=request.local_guard, tally=request.refusal_tally, on_event=on_event)
     if on_spawn:
         on_spawn(process.pid)

@@ -1,6 +1,8 @@
 # Make the subagents test driver fail stdout only, not stderr
 
-Run it with `--worktree --sandbox openshell`, on the hub's own config. The change is in the skill's tests, not guard code: `.claude/skills/sssf/tests/fixtures/subagents/driver.mjs` and `.claude/skills/sssf/tests/test_subagents_extension.py`. The extension it tests, `.claude/skills/sssf/templates/harness_engineering/subagents.ts`, doesn't change.
+Run it with `--worktree --base main`, on the hub's own config. The baseline is `main` at the commit that adds this brief. The change is in two files the hub's `protected_files` list, as tests and fixtures that pin guard code: `.claude/skills/sssf/tests/fixtures/subagents/driver.mjs` and `.claude/skills/sssf/tests/test_subagents_extension.py`. Only `guard_builder` may write them, so it goes through the guard chain. The extension they test, `.claude/skills/sssf/templates/harness_engineering/subagents.ts`, doesn't change, and no guard module does.
+
+A first run, e0875ba2 (2026-11-30, `just simple-sdlc`), stopped at the build because its builder can't write these paths. Its plan, `adws/adw_data/sessions/e0875ba2/context_handoff/plan.md`, reproduced the failure in throwaway copies, tried the fix there, and answered item 3 of the change below by reading pi 1.5.0's `output-guard.js`. Use it for what it found. Check its claims rather than copying them.
 
 ## What's wrong
 
@@ -27,6 +29,8 @@ Either `NODE_NO_WARNINGS=1` or `"type": "module"` in the stand-in `package.json`
 - **The three existing cases** pass in the hub as before, and in a copy of the skill with a typeless `package.json` above it.
 - **Every other test in `test_subagents_extension.py`** passes as on `main`.
 - **`subagents.ts`, `sssf_rules.ts` and every file under `templates/` are as on `main`.**
+- **Nothing an agent may do changes.** This touches a test driver and a test file only. The guard modules, the agents' prompts and rules, and `protected_files` are as on `main`.
+- **The tests still pin what they pinned.** Each of the three cases still fails if `subagents.ts` stops killing its child on a failed stdout write. Show it: with the kill removed from a scratch copy of `subagents.ts`, each case goes red.
 
 ## Running the tests
 

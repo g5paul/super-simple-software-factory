@@ -256,7 +256,26 @@ def test_a_failed_stdout_write_kills_the_running_child(run, how):
     assert "Subagent #1" in result_text(run)
 
 
-# ── the child is bound to the call ───────────────────────────────────────────
+@pytest.mark.parametrize("how", ["throw", "callback", "event"])
+def test_a_failed_stdout_write_kills_the_child_below_a_typeless_package_json(run, how):
+    # A package.json with no "type" above subagents.ts, as in an installed TypeScript repo: node
+    # warns on stderr while it loads the file. A piped stdout and stderr share one prototype, so a
+    # stub that failed every write there killed the driver on that warning.
+    project = run.tmp / "project"
+    (project / "harness").mkdir(parents=True)
+    (project / "package.json").write_text("{}\n")
+    copy = project / "harness" / "subagents.ts"
+    shutil.copy(SUBAGENTS, copy)
+    calls = [{"id": "x", "toolName": "bash", "input": {"command": "ls"}}]
+    code, _, err = run.go(FAKE_PI_CALLS=json.dumps(calls), FAKE_PI_SLEEP="8000", DRIVER_FAIL=how,
+                          DRIVER_TS=str(copy), NODE_NO_WARNINGS=None, NODE_OPTIONS=None)
+    assert code == 0, err
+    assert "MODULE_TYPELESS_PACKAGE_JSON" in err, err     # the warning fired and reached stderr
+    assert not run.marker.exists()          # killed before its sleep ended
+    assert "Subagent #1" in result_text(run)
+
+
+# ── the child is bound to the call───────────────────────────────────────────
 
 def test_under_sssf_the_tool_waits_for_the_child_and_returns_its_text(run):
     code, _, err = run.go(FAKE_PI_SLEEP="700")

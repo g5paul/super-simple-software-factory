@@ -246,6 +246,21 @@ def ensure(cfg: SSSFConfig, adw_id: str | None = None, use_worktree: bool = Fals
             _open_sandbox(run, place, provider, sandbox_name)
         if not place["resumed"] or provider:
             worktree.set_up(run)
+    if not agentless:
+        # After the VM is open and set up, before any agent: the baseline for every Claude Code call.
+        try:
+            # The list agents.py gives each request, read from the run's tree. An invalid repo.yaml
+            # gives (): the first agent call reports it, and an empty list only makes the check stricter.
+            agent_env = repo_settings.load(Path.cwd()).agent_env
+        except (ValueError, yaml.YAMLError, OSError):
+            agent_env = []
+        try:
+            agent_cc.snapshot_settings(adw_id, run.repo_root, worktree.main_checkout(), run.local_guard,
+                                       cfg.defaults.data_root, sandbox.current(), allowed=agent_env,
+                                       note=run.console.note if place and place["resumed"] else None)
+        except agent_cc.SettingsChanged:
+            tracer.session_finish(adw_id, ok=False)
+            raise
     # Work already in a local tree when the process starts (the engineer's edits, a
     # resumed run's earlier work) may be committed as it is: the commit check
     # passes a path holding exactly this tree's mode and blob.

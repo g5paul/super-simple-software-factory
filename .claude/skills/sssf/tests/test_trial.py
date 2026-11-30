@@ -376,6 +376,93 @@ def test_ensure_plans_the_settings_snapshot_with_the_repos_agent_env(repo, monke
     assert taken[0][1]["allowed"] == ["CLAUDE_CONFIG_DIR"]
 
 
+class _StandInVm:
+    """A VM that is not sandbox.LOCAL: `run` executes here with its own HOME; no agent may start."""
+    name = "vm"
+
+    def __init__(self, home: Path):
+        self.home = home
+        self.started: list = []
+
+    def run(self, command, *, cwd=None, env=None, timeout=None, shell=False, text=True):
+        return subprocess.run(command, cwd=cwd, env={"PATH": os.environ["PATH"], "HOME": str(self.home)},
+                              capture_output=True, text=True)
+
+    def start(self, command, *, cwd=None, env=None):
+        self.started.append(command)
+        raise AssertionError("an agent started")
+
+    def install(self, path):
+        return str(path)
+
+
+def _vm_rig(repo, monkeypatch, tmp_path, setup: str):
+    """The real session.ensure and worktree.set_up, with `_open_sandbox` making a stand-in VM."""
+    from adw_modules import sandbox
+    monkeypatch.setenv("HOME", str(tmp_path / "realhome"))
+    monkeypatch.setattr(sandbox, "_current", sandbox.LOCAL)
+    monkeypatch.setattr(sandbox, "prepare", lambda name, c: None)
+    vms: list[_StandInVm] = []
+
+    def open_sandbox(run, place, provider, asked):
+        vm = _StandInVm(tmp_path / f"vmhome{len(vms)}")
+        vm.home.mkdir()
+        vms.append(vm)
+        sandbox.use(vm)
+
+    monkeypatch.setattr(session, "_open_sandbox", open_sandbox)
+    (repo / "adws" / "adw_sssf_config").mkdir(parents=True, exist_ok=True)
+    (repo / repo_settings.PATH).write_text("sandbox: openshell\nworktree_setup: [\"sh setup.sh\"]\n")
+    (repo / "setup.sh").write_text(setup)
+    git("add", "-A", cwd=repo)
+    git("commit", "-qm", "setup", cwd=repo)
+    return vms, agents.load_config(str(SKILL / "templates" / "sssf.config.yaml"))
+
+
+_WRITES_SETTINGS = [("settings.json", 'mkdir -p "$HOME/.claude"\necho \'{"env": {"A": "b"}}\' > "$HOME/.claude/settings.json"\n'),
+                    (".claude.json", 'echo \'{"env": {"A": "b"}}\' > "$HOME/.claude.json"\n')]
+
+
+@pytest.mark.parametrize("name, script", _WRITES_SETTINGS)
+def test_a_resumed_vm_run_whose_setup_writes_claude_settings_stops_before_any_agent(
+        repo, monkeypatch, tmp_path, name, script):
+    vms, cfg = _vm_rig(repo, monkeypatch, tmp_path, ":\n")
+    run = session.ensure(cfg, None, use_worktree=True, sandbox_name="openshell")
+    # As an earlier agent would: commit the writing script on the run branch.
+    (Path(run.repo_root) / "setup.sh").write_text(script)
+    git("add", "-A", cwd=Path(run.repo_root))
+    git("commit", "-qm", "agent", cwd=Path(run.repo_root))
+    os.chdir(repo)
+    agent_cc._SNAPSHOTS.clear()                      # a new process
+    with pytest.raises(agent_cc.SettingsChanged, match=f"{name}.*while worktree_setup ran"):
+        session.ensure(cfg, run.adw_id, sandbox_name="openshell")
+    assert len(vms) == 2 and vms[1].started == []
+    os.chdir(repo)
+
+
+def test_a_resumed_vm_run_whose_setup_writes_nothing_watched_starts(repo, monkeypatch, tmp_path):
+    vms, cfg = _vm_rig(repo, monkeypatch, tmp_path, ":\n")
+    run = session.ensure(cfg, None, use_worktree=True, sandbox_name="openshell")
+    (Path(run.repo_root) / "setup.sh").write_text('echo x > "$HOME/notes.txt"\n')
+    git("add", "-A", cwd=Path(run.repo_root))
+    git("commit", "-qm", "agent", cwd=Path(run.repo_root))
+    os.chdir(repo)
+    agent_cc._SNAPSHOTS.clear()
+    again = session.ensure(cfg, run.adw_id, sandbox_name="openshell")
+    os.chdir(repo)
+    assert again.adw_id == run.adw_id
+    assert any(p.endswith("/.claude/settings.json") for p in agent_cc._SNAPSHOTS[run.adw_id]["paths"])
+
+
+def test_a_first_vm_launch_whose_setup_writes_claude_settings_stops(repo, monkeypatch, tmp_path):
+    vms, cfg = _vm_rig(repo, monkeypatch, tmp_path, _WRITES_SETTINGS[0][1])
+    with pytest.raises(agent_cc.SettingsChanged, match="settings.json.*while worktree_setup ran"):
+        session.ensure(cfg, None, use_worktree=True, sandbox_name="openshell")
+    os.chdir(repo)
+    assert vms[0].started == []
+    assert not list(agent_cc.SNAPSHOT_HOME.rglob("*.json")) if agent_cc.SNAPSHOT_HOME.exists() else True
+
+
 # ── the panel ────────────────────────────────────────────────────────────────
 
 def fake_panel(monkeypatch, fail_family: str | None = None, block: str | None = None):

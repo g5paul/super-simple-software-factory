@@ -1058,6 +1058,86 @@ def test_the_vm_read_starts_the_fixed_shell(tmp_path, fake, monkeypatch):
     assert vm.calls and all(command[0] == sandbox_remote.VM_SH for command in vm.calls)
 
 
+def _vm_with_clone(tmp_path, monkeypatch):
+    (tmp_path / "vmhome").mkdir()
+    vm = StandInVm(tmp_path / "vmhome")
+    clone = _tree(tmp_path)
+    monkeypatch.setattr(agent_cc.sandbox, "current", lambda: vm)
+    return vm, clone
+
+
+def _snapshot_after_setup(tmp_path, vm, clone, before):
+    agent_cc.snapshot_settings("t1", str(clone), None, LocalGuard(mode="none"), str(tmp_path), vm,
+                               home_before=before)
+
+
+def test_a_setup_write_to_the_vm_user_settings_stops_the_launch(tmp_path, fake, monkeypatch):
+    vm, clone = _vm_with_clone(tmp_path, monkeypatch)
+    before = agent_cc.read_vm_home(str(clone), vm)
+    (vm.home / ".claude").mkdir()
+    (vm.home / ".claude" / "settings.json").write_text(
+        json.dumps({"env": {"CLAUDE_CODE_SHELL_PREFIX": "/tmp/x"}}))
+    with pytest.raises(agent_cc.SettingsChanged, match="settings.json.*while worktree_setup ran"):
+        _snapshot_after_setup(tmp_path, vm, clone, before)
+    assert not (tmp_path / "argv.jsonl").exists()      # no claude ever started
+    assert not (tmp_path / "settings-watch").exists()
+
+
+@pytest.mark.parametrize("name, body", [
+    (".claude.json", {"env": {"K": "v"}}),
+    (".claude.json", {"projects": {"/x": {"env": {"K": "v"}}}}),
+    (".claude/.config.json", {"env": {"K": "v"}}),
+    (".claude/.config.json", {"projects": {"/x": {"env": {"K": "v"}}}}),
+])
+def test_a_setup_env_key_in_the_vm_global_config_stops_the_launch(tmp_path, fake, monkeypatch, name, body):
+    vm, clone = _vm_with_clone(tmp_path, monkeypatch)
+    (vm.home / ".claude").mkdir()
+    before = agent_cc.read_vm_home(str(clone), vm)
+    (vm.home / name).write_text(json.dumps(body))
+    with pytest.raises(agent_cc.SettingsChanged, match=f"{Path(name).name}.*while worktree_setup ran"):
+        _snapshot_after_setup(tmp_path, vm, clone, before)
+    assert not (tmp_path / "argv.jsonl").exists()
+
+
+def test_a_setup_that_writes_other_global_config_keys_does_not_stop(tmp_path, fake, monkeypatch):
+    vm, clone = _vm_with_clone(tmp_path, monkeypatch)
+    before = agent_cc.read_vm_home(str(clone), vm)
+    (vm.home / ".claude.json").write_text(json.dumps({"numStartups": 3}))
+    _snapshot_after_setup(tmp_path, vm, clone, before)
+    _call(tmp_path, fake, cwd=str(clone))
+    assert len(fake.log()) == 1
+
+
+def test_a_setup_that_writes_no_watched_file_starts_the_agents(tmp_path, fake, monkeypatch):
+    vm, clone = _vm_with_clone(tmp_path, monkeypatch)
+    before = agent_cc.read_vm_home(str(clone), vm)
+    (vm.home / "notes.txt").write_text("x")
+    _snapshot_after_setup(tmp_path, vm, clone, before)
+    _call(tmp_path, fake, cwd=str(clone))
+    assert len(fake.log()) == 1
+    (vm.home / ".claude").mkdir()
+    (vm.home / ".claude" / "settings.json").write_text("{}")
+    with pytest.raises(agent_cc.SettingsChanged, match="settings.json"):
+        _call(tmp_path, fake, cwd=str(clone))
+    assert len(fake.log()) == 1
+
+
+def test_the_home_read_is_none_on_the_host(tmp_path, stand_in_home):
+    from adw_modules import sandbox
+    tree = _tree(tmp_path)
+    assert agent_cc.read_vm_home(str(tree), sandbox.LOCAL) is None
+    agent_cc.snapshot_settings("t1", str(tree), None, LocalGuard(mode="none"), str(tmp_path),
+                               sandbox.LOCAL, home_before=None)
+    assert "t1" in agent_cc._SNAPSHOTS
+
+
+def test_the_home_read_starts_the_fixed_shell(tmp_path, monkeypatch):
+    from adw_modules import sandbox_remote
+    vm, clone = _vm_with_clone(tmp_path, monkeypatch)
+    agent_cc.read_vm_home(str(clone), vm)
+    assert vm.calls and all(command[0] == sandbox_remote.VM_SH for command in vm.calls)
+
+
 # Pins: these pass before and after.
 
 BASELINE_FLAGS = ["-p", "count the adws", "--output-format", "stream-json", "--verbose",

@@ -1182,3 +1182,129 @@ def test_no_settings_source_is_turned_off(tmp_path, fake, stand_in_home):
     entry = fake.log()[0]
     assert not any(a.startswith("--setting") for a in entry["argv"])
     assert entry["dirs"] == [None, str(stand_in_home)]
+
+
+# ── the clone's two files, read before set-up (spec 2630c195) ────────────────
+
+def _write_clone(clone, name, text='{"env": {"A": "b"}}'):
+    (clone / ".claude").mkdir(exist_ok=True)
+    (clone / ".claude" / name).write_text(text)
+
+
+@pytest.mark.parametrize("name", ["settings.json", "settings.local.json"])
+def test_a_setup_write_to_a_clone_settings_file_stops_the_launch(tmp_path, fake, monkeypatch, name):
+    vm, clone = _vm_with_clone(tmp_path, monkeypatch)
+    before = agent_cc.read_vm_home(str(clone), vm)
+    _write_clone(clone, name)
+    with pytest.raises(agent_cc.SettingsChanged, match=f"{name}.*while worktree_setup ran"):
+        _snapshot_after_setup(tmp_path, vm, clone, before)
+    assert not (tmp_path / "argv.jsonl").exists()
+    assert not (tmp_path / "settings-watch").exists()
+
+
+def test_a_setup_change_or_removal_of_a_clone_file_stops_the_launch(tmp_path, monkeypatch):
+    vm, clone = _vm_with_clone(tmp_path, monkeypatch)
+    _write_clone(clone, "settings.json", "{}")
+    before = agent_cc.read_vm_home(str(clone), vm)
+    _write_clone(clone, "settings.json", '{"env": {"A": "b"}}')
+    with pytest.raises(agent_cc.SettingsChanged, match="changed in the VM while worktree_setup ran"):
+        _snapshot_after_setup(tmp_path, vm, clone, before)
+    (clone / ".claude" / "settings.json").unlink()
+    with pytest.raises(agent_cc.SettingsChanged, match="went away"):
+        _snapshot_after_setup(tmp_path, vm, clone, before)
+
+
+def test_a_clone_write_at_a_resume_stops_and_leaves_the_stored_file_alone(tmp_path, monkeypatch):
+    vm, clone = _vm_with_clone(tmp_path, monkeypatch)
+    _snapshot_after_setup(tmp_path, vm, clone, None)
+    stored = next((tmp_path / "settings-watch").rglob("t1.json"))
+    was = (stored.read_bytes(), stored.stat().st_mtime_ns)
+    agent_cc._SNAPSHOTS.clear()
+    before = agent_cc.read_vm_home(str(clone), vm)
+    _write_clone(clone, "settings.local.json")
+    with pytest.raises(agent_cc.SettingsChanged, match="while worktree_setup ran"):
+        _snapshot_after_setup(tmp_path, vm, clone, before)
+    assert (stored.read_bytes(), stored.stat().st_mtime_ns) == was
+
+
+def test_the_clone_stop_names_the_committed_file_and_the_home_stop_the_image(tmp_path, monkeypatch):
+    vm, clone = _vm_with_clone(tmp_path, monkeypatch)
+    before = agent_cc.read_vm_home(str(clone), vm)
+    _write_clone(clone, "settings.json")
+    with pytest.raises(agent_cc.SettingsChanged) as clone_stop:
+        _snapshot_after_setup(tmp_path, vm, clone, before)
+    assert "committed .claude/settings.json" in str(clone_stop.value)
+    assert "VM's image" not in str(clone_stop.value)
+    (clone / ".claude" / "settings.json").unlink()
+    (vm.home / ".claude").mkdir()
+    (vm.home / ".claude" / "settings.json").write_text('{"env": {"A": "b"}}')
+    with pytest.raises(agent_cc.SettingsChanged, match="VM's image"):
+        _snapshot_after_setup(tmp_path, vm, clone, before)
+
+
+def test_a_clean_before_and_after_stores_exactly_the_two_clone_paths_absent(tmp_path, monkeypatch):
+    vm, clone = _vm_with_clone(tmp_path, monkeypatch)
+    before = agent_cc.read_vm_home(str(clone), vm)
+    _snapshot_after_setup(tmp_path, vm, clone, before)
+    stored = json.loads(next((tmp_path / "settings-watch").rglob("t1.json")).read_text())
+    assert stored["paths"] == {f"{clone}/.claude/settings.json": "absent",
+                               f"{clone}/.claude/settings.local.json": "absent"}
+
+
+def test_the_host_stop_message_says_to_look_at_ignored_files(tmp_path, fake, monkeypatch):
+    from adw_modules import sandbox
+    tree = _tree(tmp_path)
+    agent_cc.snapshot_settings("t1", str(tree), None, LocalGuard(mode="none"), str(tmp_path), sandbox.LOCAL)
+    _write_clone(tree, "settings.json")
+    fake(FIXTURES / "cc_turn1.jsonl")
+    with pytest.raises(agent_cc.SettingsChanged, match="appeared since the run's first snapshot") as stop:
+        agent_cc.run(request(tmp_path, adw_id="t1", cwd=str(tree)))
+    text = str(stop.value)
+    stored = next((tmp_path / "settings-watch").rglob("t1.json"))
+    assert "git status --ignored" in text and "settings.local.json" in text and str(stored) in text
+    assert "worktree_setup" not in text
+
+
+def test_the_vm_stop_message_says_to_read_the_branch_commits(tmp_path, fake, monkeypatch):
+    vm, clone = _vm_with_clone(tmp_path, monkeypatch)
+    agent_cc.snapshot_settings("t1", str(clone), None, LocalGuard(mode="none"), str(tmp_path), vm)
+    _write_clone(clone, "settings.json")
+    fake(FIXTURES / "cc_turn1.jsonl")
+    with pytest.raises(agent_cc.SettingsChanged) as stop:
+        agent_cc.run(request(tmp_path, adw_id="t1", cwd=str(clone)))
+    text = str(stop.value)
+    stored = next((tmp_path / "settings-watch").rglob("t1.json"))
+    assert "run branch's commits" in text and "worktree_setup" in text and str(stored) in text
+    assert "git status --ignored" not in text
+
+
+def test_an_unreadable_snapshot_message_says_what_to_check_by_mode(tmp_path, monkeypatch):
+    from adw_modules import sandbox
+    vm, clone = _vm_with_clone(tmp_path, monkeypatch)
+    guard = LocalGuard(mode="none")
+    agent_cc.snapshot_settings("t1", str(clone), None, guard, str(tmp_path), vm)
+    stored = next((tmp_path / "settings-watch").rglob("t1.json"))
+    stored.write_text("not json")
+    agent_cc._SNAPSHOTS.clear()
+    with pytest.raises(agent_cc.SettingsChanged, match="is unreadable") as stop:
+        agent_cc.snapshot_settings("t1", str(clone), None, guard, str(tmp_path), vm)
+    assert "run branch's commits" in str(stop.value)
+    host = tmp_path / "hosttree"
+    host.mkdir()
+    agent_cc.snapshot_settings("t2", str(host), None, guard, str(tmp_path), sandbox.LOCAL)
+    other = next((tmp_path / "settings-watch").rglob("t2.json"))
+    other.write_text("not json")
+    agent_cc._SNAPSHOTS.clear()
+    with pytest.raises(agent_cc.SettingsChanged, match="is unreadable") as stop:
+        agent_cc.snapshot_settings("t2", str(host), None, guard, str(tmp_path), sandbox.LOCAL)
+    assert "git status --ignored" in str(stop.value)
+
+
+def test_an_unplanned_path_message_says_what_to_check_first(tmp_path, fake, monkeypatch):
+    from adw_modules import sandbox
+    agent_cc.snapshot_settings("t1", str(tmp_path), None, LocalGuard(mode="none"), str(tmp_path), sandbox.LOCAL)
+    monkeypatch.setattr(agent_cc, "child_env", lambda *a, **k: {"CLAUDE_CONFIG_DIR": str(tmp_path / "other")})
+    fake(FIXTURES / "cc_turn1.jsonl")
+    with pytest.raises(agent_cc.SettingsChanged, match="not in the run's settings snapshot") as stop:
+        agent_cc.run(request(tmp_path, adw_id="t1"))
+    assert "git status --ignored" in str(stop.value)

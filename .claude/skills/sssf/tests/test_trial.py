@@ -25,7 +25,7 @@ import pytest
 SKILL = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SKILL / "templates" / "adws"))
 
-from adw_modules import agent_cc, agents, gates, session, trial, worktree
+from adw_modules import agent_cc, agents, gates, repo_settings, session, trial, worktree
 from adw_modules.data_types import (AgentConfig, ConfigDefaults, EventRecord, ObservabilityConfig,
                                     PanelOutput, PanelVerdict, SSSFConfig)
 from adw_modules.tracer import Tracer
@@ -360,6 +360,20 @@ def test_ensure_takes_the_settings_snapshot_unless_agentless(repo, monkeypatch, 
     assert len(taken) == calls
     if calls:
         assert taken[0][0] == run.adw_id
+
+
+def test_ensure_plans_the_settings_snapshot_with_the_repos_agent_env(repo, monkeypatch):
+    (repo / "adws" / "adw_sssf_config").mkdir(parents=True, exist_ok=True)
+    (repo / repo_settings.PATH).write_text("agent_env: [CLAUDE_CONFIG_DIR]\n")
+    git("add", "-A", cwd=repo)
+    git("commit", "-qm", "repo settings", cwd=repo)
+    taken = []
+    monkeypatch.setattr(agent_cc, "snapshot_settings", lambda *a, **k: taken.append((a, k)))
+    cfg = agents.load_config(str(SKILL / "templates" / "sssf.config.yaml"))
+    session.ensure(cfg, None, use_worktree=True)
+    os.chdir(repo)
+    assert len(taken) == 1
+    assert taken[0][1]["allowed"] == ["CLAUDE_CONFIG_DIR"]
 
 
 # ── the panel ────────────────────────────────────────────────────────────────

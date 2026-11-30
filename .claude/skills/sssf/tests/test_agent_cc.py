@@ -936,8 +936,10 @@ class StandInVm:
     def __init__(self, home):
         self.home = home
         self.broken = False
+        self.calls = []
 
     def run(self, command, *, cwd=None, env=None, timeout=None, shell=False, text=True):
+        self.calls.append(list(command))
         if self.broken:
             return subprocess.CompletedProcess(command, 1, "", "no")
         return subprocess.run(command, env={"PATH": os.environ["PATH"], "HOME": str(self.home)},
@@ -990,6 +992,70 @@ def test_the_snapshot_holds_no_file_contents(tmp_path, stand_in_home):
     stored = next((tmp_path / "settings-watch").rglob("t1.json"))
     assert "MARKER-9f3" not in stored.read_text()
     assert stored.stat().st_mode & 0o777 == 0o600
+
+
+def _dotenv_names_config_dir(monkeypatch, tmp_path) -> Path:
+    """A repo `.env` that names CLAUDE_CONFIG_DIR: utils drops it from an agent's environment."""
+    from adw_modules import utils
+    monkeypatch.setattr(utils, "DOTENV_KEYS", frozenset({"CLAUDE_CONFIG_DIR"}))
+    path = tmp_path / "dotenv-config"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(path))
+    return path
+
+
+def test_a_dotenv_config_dir_the_agent_never_gets_does_not_stop_the_run(tmp_path, fake, monkeypatch,
+                                                                       stand_in_home):
+    from adw_modules import sandbox
+    dotenv_config = _dotenv_names_config_dir(monkeypatch, tmp_path)
+    tree = _tree(tmp_path)
+    agent_cc.snapshot_settings("t1", str(tree), None, LocalGuard(mode="none"), str(tmp_path), sandbox.LOCAL)
+    _call(tmp_path, fake, cwd=str(tree))
+    _call(tmp_path, fake, cwd=str(tree))
+    assert [entry["dirs"] for entry in fake.log()] == [[None, str(stand_in_home)]] * 2
+    dotenv_config.mkdir()
+    (dotenv_config / "settings.json").write_text("{}")      # Claude Code doesn't read this folder
+    _call(tmp_path, fake, cwd=str(tree))
+    target = stand_in_home / ".claude" / "settings.json"
+    target.parent.mkdir()
+    target.write_text("{}")
+    with pytest.raises(agent_cc.SettingsChanged, match=str(target)):
+        _call(tmp_path, fake, cwd=str(tree))
+    assert len(fake.log()) == 3
+
+
+def test_a_run_without_ensure_plans_its_own_snapshot_with_the_agents_env(tmp_path, fake, monkeypatch):
+    _dotenv_names_config_dir(monkeypatch, tmp_path)
+    tree = _tree(tmp_path)
+    _call(tmp_path, fake, cwd=str(tree))
+    _call(tmp_path, fake, cwd=str(tree))
+    assert len(fake.log()) == 2
+
+
+def test_a_dotenv_config_dir_the_repo_passes_to_agents_is_the_one_watched(tmp_path, fake, monkeypatch):
+    from adw_modules import sandbox
+    dotenv_config = _dotenv_names_config_dir(monkeypatch, tmp_path)
+    tree = _tree(tmp_path)
+    agent_cc.snapshot_settings("t1", str(tree), None, LocalGuard(mode="none"), str(tmp_path), sandbox.LOCAL,
+                               allowed=["CLAUDE_CONFIG_DIR"])
+    _call(tmp_path, fake, cwd=str(tree), agent_env=["CLAUDE_CONFIG_DIR"])
+    assert fake.log()[0]["dirs"][0] == str(dotenv_config)
+    dotenv_config.mkdir()
+    (dotenv_config / "settings.json").write_text("{}")
+    with pytest.raises(agent_cc.SettingsChanged, match="settings.json"):
+        _call(tmp_path, fake, cwd=str(tree), agent_env=["CLAUDE_CONFIG_DIR"])
+    assert len(fake.log()) == 1
+
+
+def test_the_vm_read_starts_the_fixed_shell(tmp_path, fake, monkeypatch):
+    from adw_modules import sandbox_remote
+    (tmp_path / "vmhome").mkdir()
+    vm = StandInVm(tmp_path / "vmhome")
+    clone = _tree(tmp_path)
+    monkeypatch.setattr(agent_cc.sandbox, "current", lambda: vm)
+    agent_cc.snapshot_settings("t1", str(clone), None, LocalGuard(mode="none"), str(tmp_path), vm)
+    _call(tmp_path, fake, cwd=str(clone))
+    assert sandbox_remote.VM_SH == "/bin/sh"
+    assert vm.calls and all(command[0] == sandbox_remote.VM_SH for command in vm.calls)
 
 
 # Pins: these pass before and after.

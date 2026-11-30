@@ -48,6 +48,7 @@ from typing import Callable, Optional
 from . import account, agentsh_guard, budget, prices, rules, sandbox, session_files, silence
 from .agent_pi import ToolCallTracker as _PiToolCallTracker
 from .data_types import AgentRequest, AgentResult, UsageBreakdown
+from .sandbox_remote import VM_SH
 from .utils import agent_env, mark_agent, operator_env
 
 # In a VM only this value's file name crosses. When it is `claude`, `Remote.start` runs the `claude` it
@@ -256,8 +257,10 @@ class ToolCallTracker(_PiToolCallTracker):
 # (seen in a run's claude-config: it appears, 2 bytes, with remote-settings.json.synced-at), so
 # watching it would stop every ordinary run at its second call. It stays open (config.md, docs/open.md).
 # Also open: the `.claude-custom-oauth.json`, `-local-oauth` and `-staging-oauth` global config names.
-# The config dir is the run's sessions/<adw_id>/claude-config under agentsh, else $CLAUDE_CONFIG_DIR,
-# else ~/.claude; in a VM it is resolved inside the VM.
+# The config dir is the one the agent's environment names: the run's sessions/<adw_id>/claude-config
+# under agentsh, else $CLAUDE_CONFIG_DIR if the agent gets it (a `.env` key only when repo.yaml's
+# `agent_env` lists it), else ~/.claude; in a VM it is resolved inside the VM. The VM read starts
+# /bin/sh (sandbox_remote.VM_SH), since `tree.run` does not resolve a bare name.
 # Not watched: managed settings (/etc/claude-code, root only), policy-limits.json, --settings (none passed).
 #
 # Where the snapshot lives: the part compared across launches (every host path; a VM's clone paths)
@@ -367,7 +370,7 @@ def _read_local(paths) -> dict[str, Optional[bytes]]:
 
 def _read_vm(tree, paths, env) -> dict[str, Optional[bytes]]:
     try:
-        done = tree.run(["sh", "-c", _VM_SCRIPT, "sh", *paths], env=env)
+        done = tree.run([VM_SH, "-c", _VM_SCRIPT, "sh", *paths], env=env)
         lines = (done.stdout or "").splitlines()
         if done.returncode != 0 or len(lines) != len(paths):
             raise ValueError("bad answer")
@@ -413,11 +416,14 @@ def _snapshot_file(main: Optional[str], cwd: str, adw_id: str) -> Path:
 
 
 def snapshot_settings(adw_id: str, cwd: str, main, guard, data_root: str, tree, *,
-                      note: Optional[Callable[[str], None]] = None) -> None:
+                      allowed=(), note: Optional[Callable[[str], None]] = None) -> None:
     """Take the run's settings snapshot: load the stored part if it exists, else read and write it
-    once. A VM's home part is read now and kept in memory only. Called by session.ensure."""
+    once. A VM's home part is read now and kept in memory only. Called by session.ensure.
+    The paths are planned from the environment the agent's Claude Code gets (`child_env` with the
+    repo's `agent_env` as `allowed`), never the operator's, so a `.env` key the agent doesn't get
+    never moves the watched paths."""
     main = str(main) if main else None
-    env = operator_env() if tree is sandbox.LOCAL else child_env()
+    env = child_env(allowed=allowed)
     sources = _plan(tree, cwd, main, _claude_dir(guard, data_root, adw_id), env)
     current = _fingerprints(tree, sources, env)
     file = _snapshot_file(main if tree is sandbox.LOCAL else None, cwd, adw_id)
@@ -455,7 +461,7 @@ def check_settings(request: AgentRequest, tree, env: dict[str, str]) -> None:
     takes a snapshot here serves callers that reached `run` without `ensure`."""
     if request.adw_id not in _SNAPSHOTS:
         snapshot_settings(request.adw_id, request.cwd, _main_of(request.cwd) if tree is sandbox.LOCAL else None,
-                          request.local_guard, request.data_root, tree)
+                          request.local_guard, request.data_root, tree, allowed=request.agent_env)
     state = _SNAPSHOTS[request.adw_id]
     sources = _plan(tree, request.cwd, state["main"],
                     _claude_dir(request.local_guard, request.data_root, request.adw_id), env)

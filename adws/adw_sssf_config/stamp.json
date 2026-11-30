@@ -121,7 +121,7 @@
       "source": "adws/adw_modules/account.py"
     },
     "adws/adw_modules/agent_cc.py": {
-      "sha256": "27d5c0574da2d97d61976eb61be72ff133402d457856ff5492952bf0a5995326",
+      "sha256": "f12f558868878be11e353cf5d80e99ebb8acce6f1d66f88bd542184cfa4926a4",
       "source": "adws/adw_modules/agent_cc.py"
     },
     "adws/adw_modules/agent_pi.py": {
@@ -241,7 +241,7 @@
       "source": "adws/adw_modules/secret_files.py"
     },
     "adws/adw_modules/session.py": {
-      "sha256": "8e343ed64deffd8c0a7a4c9da756793f68a7de9299b1c22def8dfca8b959f9e4",
+      "sha256": "93b4ff3c2983997e69ebce28f759b250ec15b6018bb1f31052f7d4ac39c55976",
       "source": "adws/adw_modules/session.py"
     },
     "adws/adw_modules/session_files.py": {
@@ -345,5 +345,5 @@
       "source": "justfile"
     }
   },
-  "skill": "6a3d8e4"
+  "skill": "8649be3"
 }

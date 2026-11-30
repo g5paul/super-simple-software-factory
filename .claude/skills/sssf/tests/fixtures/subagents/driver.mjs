@@ -7,7 +7,7 @@
 // DRIVER_MARKER  file the stand-in writes when it exits (checked at return)
 // DRIVER_EXIT_EARLY  exit after this many ms without waiting for the tool
 // DRIVER_GUARD   pi's output-guard.js; takeOverStdout() runs first
-// DRIVER_FAIL    throw | callback | event: make the stdout write fail
+// DRIVER_FAIL    throw | callback | event: make the stdout write fail (stderr's still works)
 import * as fs from "node:fs";
 import { pathToFileURL } from "node:url";
 
@@ -16,8 +16,13 @@ if (process.env.DRIVER_GUARD) {
 }
 const fail = process.env.DRIVER_FAIL;
 const proto = Object.getPrototypeOf(process.stdout);
-if (fail === "throw") proto.write = () => { throw new Error("stdout closed"); };
-if (fail === "callback") proto.write = (_line, cb) => { cb(new Error("EPIPE")); return false; };
+// A piped stdout and stderr share this prototype, so the stub fails stdout's writes only.
+const realWrite = proto.write;
+const failStdout = (failing) => function (...args) {
+  return this === process.stdout ? failing(...args) : realWrite.apply(this, args);
+};
+if (fail === "throw") proto.write = failStdout(() => { throw new Error("stdout closed"); });
+if (fail === "callback") proto.write = failStdout((_line, cb) => { cb(new Error("EPIPE")); return false; });
 
 const tools = {};
 const sent = [];

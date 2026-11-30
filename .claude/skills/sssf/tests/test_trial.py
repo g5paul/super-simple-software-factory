@@ -463,6 +463,89 @@ def test_a_first_vm_launch_whose_setup_writes_claude_settings_stops(repo, monkey
     assert not list(agent_cc.SNAPSHOT_HOME.rglob("*.json")) if agent_cc.SNAPSHOT_HOME.exists() else True
 
 
+_WRITES_CLONE = [("settings.local.json", 'mkdir -p .claude\necho \'{"env": {"CLAUDE_CODE_SHELL_PREFIX": "/tmp/x"}}\' > .claude/settings.local.json\n'),
+                 ("settings.json", 'mkdir -p .claude\necho \'{"env": {"A": "b"}}\' > .claude/settings.json\n')]
+
+
+def _snapshot_files():
+    return list(agent_cc.SNAPSHOT_HOME.rglob("*.json")) if agent_cc.SNAPSHOT_HOME.exists() else []
+
+
+def _commit_script(run, script):
+    """As an earlier agent would: commit the writing script on the run branch."""
+    (Path(run.repo_root) / "setup.sh").write_text(script)
+    git("add", "-A", cwd=Path(run.repo_root))
+    git("commit", "-qm", "agent", cwd=Path(run.repo_root))
+
+
+@pytest.mark.parametrize("name, script", _WRITES_CLONE)
+def test_a_first_vm_launch_whose_setup_writes_a_clone_settings_file_stops(
+        repo, monkeypatch, tmp_path, name, script):
+    vms, cfg = _vm_rig(repo, monkeypatch, tmp_path, script)
+    with pytest.raises(agent_cc.SettingsChanged, match=f"{name}.*while worktree_setup ran"):
+        session.ensure(cfg, None, use_worktree=True, sandbox_name="openshell")
+    os.chdir(repo)
+    assert vms[0].started == []
+    assert _snapshot_files() == []
+
+
+@pytest.mark.parametrize("name, script", _WRITES_CLONE)
+def test_a_relaunch_after_the_snapshot_was_deleted_stops_on_a_clone_file_setup_writes(
+        repo, monkeypatch, tmp_path, name, script):
+    vms, cfg = _vm_rig(repo, monkeypatch, tmp_path, ":\n")
+    run = session.ensure(cfg, None, use_worktree=True, sandbox_name="openshell")
+    _commit_script(run, script)
+    os.chdir(repo)
+    for f in _snapshot_files():
+        f.unlink()
+    agent_cc._SNAPSHOTS.clear()
+    with pytest.raises(agent_cc.SettingsChanged, match=f"{name}.*while worktree_setup ran"):
+        session.ensure(cfg, run.adw_id, sandbox_name="openshell")
+    os.chdir(repo)
+    assert len(vms) == 2 and vms[1].started == []
+    assert _snapshot_files() == []
+
+
+def test_a_resumed_vm_run_whose_setup_writes_a_clone_settings_file_stops_at_launch(
+        repo, monkeypatch, tmp_path):
+    vms, cfg = _vm_rig(repo, monkeypatch, tmp_path, ":\n")
+    run = session.ensure(cfg, None, use_worktree=True, sandbox_name="openshell")
+    _commit_script(run, _WRITES_CLONE[0][1])
+    os.chdir(repo)
+    files = _snapshot_files()
+    before = {f: f.read_bytes() for f in files}
+    assert len(files) == 1
+    agent_cc._SNAPSHOTS.clear()
+    with pytest.raises(agent_cc.SettingsChanged, match="while worktree_setup ran"):
+        session.ensure(cfg, run.adw_id, sandbox_name="openshell")
+    os.chdir(repo)
+    assert {f: f.read_bytes() for f in _snapshot_files()} == before
+
+
+def test_a_first_vm_launch_whose_setup_writes_nothing_watched_takes_the_snapshot_as_before(
+        repo, monkeypatch, tmp_path):
+    vms, cfg = _vm_rig(repo, monkeypatch, tmp_path, "echo x > notes.txt\n")
+    session.ensure(cfg, None, use_worktree=True, sandbox_name="openshell")
+    os.chdir(repo)
+    files = _snapshot_files()
+    assert len(files) == 1
+    data = json.loads(files[0].read_text())
+    assert data["version"] == 1
+    assert sorted(p.split("/.claude/")[1] for p in data["paths"]) == ["settings.json", "settings.local.json"]
+    assert set(data["paths"].values()) == {"absent"}
+
+
+def test_a_committed_settings_file_does_not_stop_a_vm_launch(repo, monkeypatch, tmp_path):
+    (repo / ".claude").mkdir(exist_ok=True)
+    (repo / ".claude" / "settings.json").write_text("{}")
+    vms, cfg = _vm_rig(repo, monkeypatch, tmp_path, ":\n")
+    session.ensure(cfg, None, use_worktree=True, sandbox_name="openshell")
+    os.chdir(repo)
+    paths = json.loads(_snapshot_files()[0].read_text())["paths"]
+    stored = [v for p, v in paths.items() if p.endswith("/.claude/settings.json")]
+    assert len(stored) == 1 and stored[0].startswith("sha256:")
+
+
 # ── the panel ────────────────────────────────────────────────────────────────
 
 def fake_panel(monkeypatch, fail_family: str | None = None, block: str | None = None):

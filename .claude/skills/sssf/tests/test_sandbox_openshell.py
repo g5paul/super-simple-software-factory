@@ -1150,6 +1150,7 @@ def test_the_paths_the_agents_get_are_outside_everything_the_policy_makes_writab
         assert path.startswith("/usr/local/share/sssf/")
         assert below(path, fs["read_only"]) and not below(path, fs["read_write"])
     assert len(_exec_words(cli)) == 2 and all("sha256sum" in w for w in _exec_words(cli))
+    assert all(w[0] == sandbox_remote.VM_SH for w in _exec_words(cli))
 
 
 @pytest.mark.parametrize("state", ["empty", "other bytes", "no launcher"])
@@ -1269,3 +1270,8 @@ def test_create_refuses_a_folder_that_holds_the_refusal_files(cli, tmp_path, mon
     with pytest.raises(osh.OpenShellError, match="refusal files"):
         osh.OpenShell(run, "sssf/abc", "p")._create()
     assert not any(c["argv"][:2] == ["sandbox", "create"] for c in cli())
+
+
+def test_the_outer_exec_shell_is_vm_sh():
+    argv = osh._exec_argv("n", None, None)
+    assert argv[-4:] == [sandbox_remote.VM_SH, "-c", osh._SHELL, "sh"]

@@ -333,7 +333,7 @@ def _exec_argv(name: str, cwd, timeout) -> list[str]:
     return [CLI, "sandbox", "exec", "-n", name, "--no-tty", "--no-login-shell",
             *(["--workdir", str(cwd)] if cwd else []),
             *(["--timeout", str(math.ceil(timeout))] if timeout else []),
-            "--", "sh", "-c", _SHELL, "sh"]
+            "--", sandbox_remote.VM_SH, "-c", _SHELL, "sh"]
 
 
 def _strip(err: str) -> tuple[str, bool]:

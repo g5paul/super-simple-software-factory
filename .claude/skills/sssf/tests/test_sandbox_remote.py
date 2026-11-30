@@ -2263,3 +2263,66 @@ def test_open_checks_owners_in_two_calls_and_install_adds_none(box, tmp_path, mo
     b.install(script)
     assert len(b.raw.calls) - before == 1
     assert not any(sandbox_remote.OWNERS in w for w in [_words(c) for c in b.raw.calls[before:]])
+
+
+# --- every shell SSSF starts in a VM starts as VM_SH ----------------------------------
+
+def _bare_sh_programs(path):
+    """File:line of every string "sh" that is a program: its next sibling is "-c" or a list starting "-c"."""
+    import ast
+    tree = ast.parse(path.read_text())
+    found = []
+
+    def dash_c(node):
+        if isinstance(node, ast.Constant):
+            return node.value == "-c"
+        return isinstance(node, ast.List) and bool(node.elts) and dash_c(node.elts[0])
+    for node in ast.walk(tree):
+        groups = []
+        if isinstance(node, ast.Call):
+            groups.append(node.args)
+        if isinstance(node, (ast.List, ast.Tuple)):
+            groups.append(node.elts)
+        for group in groups:
+            for here, after in zip(group, group[1:]):
+                if isinstance(here, ast.Constant) and here.value == "sh" and dash_c(after):
+                    found.append(f"{path.name}:{here.lineno}")
+    return found
+
+
+def test_no_vm_shell_is_started_by_the_bare_name_sh():
+    modules = SKILL / "templates" / "adws" / "adw_modules"
+    found = [hit for name in ("sandbox_remote.py", "sandbox_openshell.py")
+             for hit in _bare_sh_programs(modules / name)]
+    assert found == [], f"a program named by the bare name sh: {found}"
+
+
+def test_every_shell_a_vm_box_starts_is_vm_sh(jbox, monkeypatch):
+    box = jbox
+    from adw_modules import sandbox
+    calls = []
+    real = sandbox_remote.Remote._call
+
+    def record(self, method, *args, **kwargs):
+        calls.append((getattr(method, "__name__", ""), args))
+        return real(self, method, *args, **kwargs)
+    monkeypatch.setattr(sandbox_remote.Remote, "_call", record)
+    assert box.run("echo hi", shell=True).stdout == "hi\n"
+    assert box.run(["sh", "-c", "echo hi"]).stdout == "hi\n"
+    box.write_text("note.txt", "x")
+    box.run(["git", "commit", "--allow-empty", "-qm", "e"])            # commits_out packs a bundle
+    box.handoff_out()
+    box._cpu_now()
+    process = box.start(["sh", "-c", "sleep 5"])
+    process._alive()
+    process.stop_tree()
+    (box.vm_tree / "a.txt").write_text("changed\n")
+    box.close()
+    assert (box.run_.session_dir / "sandbox-uncommitted.patch").is_file()
+    runs = [args for name, args in calls if name == "run_process"]
+    assert runs and all(args[0] != "sh" for args in runs)
+    assert all(args[0] == sandbox_remote.VM_SH for args in runs if args[1][:1] == ["-c"])
+    for name, args in calls:
+        if name == "create_process" and args[1][:1] == ["-w"]:
+            assert args[1][1] == sandbox_remote.VM_SH
+    assert sandbox.LOCAL.run(["sh", "-c", "true"]).returncode == 0

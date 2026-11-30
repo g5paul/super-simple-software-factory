@@ -273,7 +273,8 @@ def ensure(cfg: SSSFConfig, adw_id: str | None = None, use_worktree: bool = Fals
             agent_cc.snapshot_settings(adw_id, run.repo_root, worktree.main_checkout(), run.local_guard,
                                        cfg.defaults.data_root, sandbox.current(), allowed=_agent_env(),
                                        note=run.console.note if place and place["resumed"] else None,
-                                       home_before=home_before)
+                                       home_before=home_before,
+                                       resumed=bool(place and place["resumed"]))
         except agent_cc.SettingsChanged:
             tracer.session_finish(adw_id, ok=False)
             raise

@@ -259,8 +259,8 @@ class ToolCallTracker(_PiToolCallTracker):
 # Also open: the `.claude-custom-oauth.json`, `-local-oauth` and `-staging-oauth` global config names.
 # The config dir is the one the agent's environment names: the run's sessions/<adw_id>/claude-config
 # under agentsh, else $CLAUDE_CONFIG_DIR if the agent gets it (a `.env` key only when repo.yaml's
-# `agent_env` lists it), else ~/.claude; in a VM it is resolved inside the VM. The VM read starts
-# /bin/sh (sandbox_remote.VM_SH), since `tree.run` does not resolve a bare name.
+# `agent_env` lists it), else ~/.claude; in a VM it is resolved inside the VM. The VM read names
+# /bin/sh (sandbox_remote.VM_SH) itself, and Remote._run now also maps a bare `sh` to it.
 # Not watched: managed settings (/etc/claude-code, root only), policy-limits.json, --settings (none passed).
 #
 # Where the snapshot lives: the part compared across launches (every host path; a VM's clone paths)
@@ -406,6 +406,21 @@ def _plan(tree, cwd: str, main: Optional[str], claude_dir: str, env) -> list[tup
     return settings_sources(cwd, main, f"{home}/.claude", f"{home}/.claude.json")
 
 
+def _shown(path: str) -> str:
+    """A watched path as a stop message names it. A VM home marker becomes the path an engineer
+    looks for: @config/x -> ~/.claude/x, @home/x -> ~/x. Any other path is already real.
+    This matches where the VM's Claude Code reads: `_VM_SCRIPT` resolves @config/ to
+    ${CLAUDE_CONFIG_DIR:-$HOME/.claude} and @home/ to $HOME in the VM's own environment, and SSSF
+    never sets CLAUDE_CONFIG_DIR there (Remote._env passes only SSSF_/OBS_ keys; Remote.start adds
+    only cc_env and the token), so the config dir is ~/.claude. The one exception is an image that
+    sets CLAUDE_CONFIG_DIR itself: the read follows it, the message still says ~/.claude."""
+    if path.startswith("@config/"):
+        return "~/.claude/" + path[len("@config/"):]
+    if path.startswith("@home/"):
+        return "~/" + path[len("@home/"):]
+    return path
+
+
 def _fingerprints(tree, sources, env) -> dict[str, str]:
     paths = [s[1] for s in sources]
     data = _read_local(paths) if tree is sandbox.LOCAL else _read_vm(tree, paths, env)
@@ -442,7 +457,7 @@ def read_vm_home(cwd: str, tree, *, allowed=()) -> Optional[dict[str, str]]:
 
 def snapshot_settings(adw_id: str, cwd: str, main, guard, data_root: str, tree, *,
                       allowed=(), note: Optional[Callable[[str], None]] = None,
-                      home_before: Optional[dict[str, str]] = None) -> None:
+                      home_before: Optional[dict[str, str]] = None, resumed: bool = False) -> None:
     """Take the run's settings snapshot: load the stored part if it exists, else read and write it
     once. A VM's home part is read now and kept in memory only; when `home_before` (read_vm_home,
     before worktree_setup, the clone's two files included) is given, every source that differs
@@ -465,10 +480,11 @@ def snapshot_settings(adw_id: str, cwd: str, main, guard, data_root: str, tree, 
                    "image, before you run again." if part == "home" else
                    "Take the write out of what worktree_setup runs before you run again; a setting "
                    "the agents need belongs in a committed .claude/settings.json.")
+            cause = ("wrote it, running the run branch's code, which on a resume includes earlier "
+                     "agents' commits." if resumed else "wrote it, running the launch branch's code.")
             raise SettingsChanged(
-                f"the {name} {path} {what} in the VM while worktree_setup ran. A set-up command "
-                "wrote it, running the run branch's code (on a resume that includes earlier agents' "
-                f"commits). No agent was started. {fix}")
+                f"the {name} {_shown(path)} {what} in the VM while worktree_setup ran. A set-up command "
+                f"{cause} No agent was started. {fix}")
     file = _snapshot_file(main if tree is sandbox.LOCAL else None, cwd, adw_id)
     stored_paths = [s[1] for s in sources if s[3] == "stored"]
     stored: dict[str, str] = {}
@@ -513,16 +529,17 @@ def check_settings(request: AgentRequest, tree, env: dict[str, str]) -> None:
         was, is_ = state["paths"].get(path), now[path]
         if was == is_:
             continue
+        where = " (in the VM)" if path.startswith("@") else ""
         if was is None:
             raise SettingsChanged(
-                f"the {name} {path} is not in the run's settings snapshot (the environment the "
+                f"the {name} {_shown(path)}{where} is not in the run's settings snapshot (the environment the "
                 f"agent gets differs from the one the snapshot was planned with). {_look_first(tree)}"
                 f"Then delete {state['file']} and relaunch to take a new snapshot.")
         what =("appeared" if was == "absent" else "went away" if is_ == "absent" else "changed")
         hint = ("`git status`, the run's trace" if tree is sandbox.LOCAL
                 else "the run's trace and the run branch's commits")
         raise SettingsChanged(
-            f"the {name} {path} {what} since the run's first snapshot. An agent of this run may have "
+            f"the {name} {_shown(path)}{where} {what} since the run's first snapshot. An agent of this run may have "
             f"written it: look at what wrote it before running again ({hint}). "
             "If you changed it yourself during the run, that stops the run the same way. "
             f"{_look_first(tree)}Once the file "

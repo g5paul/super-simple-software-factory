@@ -80,7 +80,8 @@ GUARD_DIR = "/usr/local/share/sssf"
 GUARD_PYTHONS = ("/usr/bin/python3", "/usr/local/bin/python3")
 # Where `open` looks up claude, pi and node: only these system folders, never the VM's PATH.
 SYSTEM_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-# The shell and setsid that wrap every start, by fixed path, so none on the VM's PATH runs first.
+# The shell SSSF starts in a VM for every call (the agent start wrapper included) and the setsid that
+# wraps every start, by fixed path, so none on the VM's PATH runs first.
 VM_SH = "/bin/sh"
 VM_SETSID = "/usr/bin/setsid"
 # The file names `start` runs from the path `open` resolved and checked.
@@ -645,7 +646,7 @@ class RemoteProcess:
         doesn't answer. A probe that can't tell says alive: keep reading, and
         the silence watchdog bounds it."""
         try:
-            done = self._box._call(self._box.sandbox.run_process, "sh", ["-c", _PROBE, self._sid_file],
+            done = self._box._call(self._box.sandbox.run_process, VM_SH, ["-c", _PROBE, self._sid_file],
                                    capture_output=True)
         except Exception:
             return None
@@ -702,7 +703,7 @@ class RemoteProcess:
         # Started under setsid, so the agent and everything it ran share its session.
         self._stopped.set()
         self._box._call(self._box.sandbox.run_process,
-                        "sh", ["-c", f'pkill -KILL -s "$(cat {self._sid_file})"'], capture_output=True)
+                        VM_SH, ["-c", f'pkill -KILL -s "$(cat {self._sid_file})"'], capture_output=True)
 
 
 # Run once in the verify VM's fresh clone with the patch on stdin ($1 the last sync, $2 the
@@ -962,7 +963,7 @@ class Remote:
         names = tools_needed(getattr(self.run_, "cfg", None))
         line = "; ".join(f"printf '%s=' {name}; {{ {TOOLS[name]['command']} 2>&1 || echo {MISSING}; }} | head -1"
                          for name in names)
-        out = self._must("sh", ["-c", line])
+        out = self._must(VM_SH, ["-c", line])
         found = {name: MISSING for name in names}
         for row in out.splitlines():
             name, _, text = row.partition("=")
@@ -974,7 +975,7 @@ class Remote:
         tools, missing = dict(found), []
         if wanted:
             listed = list(wanted)
-            out = self._must("sh", ["-c", LOOKUP, "sh", *listed])
+            out = self._must(VM_SH, ["-c", LOOKUP, "sh", *listed])
             answers = out.split()
             if len(answers) == len(listed) and all(a in ("y", "n") for a in answers):
                 for name, answer in zip(listed, answers):
@@ -1066,10 +1067,10 @@ class Remote:
         email = _host_git("config", "user.email", cwd=self.tree)
         # The run's session folder too, not only the handoff in it: a pi agent
         # writes its session files beside the handoff (<session>/<agent>/pi_sessions).
-        self._must("sh", ["-c", f'mkdir -p "$1" "$2" "$3" && chown -R {self.owner} "$1" "$2" "$3"',
+        self._must(VM_SH, ["-c", f'mkdir -p "$1" "$2" "$3" && chown -R {self.owner} "$1" "$2" "$3"',
                           "sh", str(self.tree), str(self.handoff), str(self.run_.session_dir)],
                    sudo=True)
-        self._must("sh", ["-c", "cat > /tmp/sssf-in.bundle"], input=bundle.read_bytes())
+        self._must(VM_SH, ["-c", "cat > /tmp/sssf-in.bundle"], input=bundle.read_bytes())
         self._must("git", ["clone", "-q", "--branch", self.branch, "/tmp/sssf-in.bundle", str(self.tree)])
         for args in (["remote", "remove", "origin"], ["config", "user.name", name],
                      ["config", "user.email", email]):
@@ -1098,7 +1099,7 @@ class Remote:
             self._log("sandbox_error", {"vm": self.vm, "error": str(error)[-500:]})
         try:
             done = self._call(
-                self.sandbox.run_process, "sh", ["-c", "git add -A && git diff --cached --binary HEAD"],
+                self.sandbox.run_process, VM_SH, ["-c", "git add -A && git diff --cached --binary HEAD"],
                 cwd=str(self.tree), capture_output=True)
             if done.returncode == 0 and (done.stdout or "").strip():
                 path = self.run_.session_dir / "sandbox-uncommitted.patch"
@@ -1173,10 +1174,13 @@ class Remote:
 
     def _run(self, command, *, cwd=None, env=None, timeout=None, shell: bool = False,
              text: bool = True, sync=None) -> subprocess.CompletedProcess:
-        argv = ["sh", "-c", command] if shell else ([command] if isinstance(command, str) else list(command))
+        argv = [VM_SH, "-c", command] if shell else ([command] if isinstance(command, str) else list(command))
         self._refresh(timeout or COMMAND_SECONDS)
         started = time.monotonic()
-        done = self._call(self.sandbox.run_process, argv[0], argv[1:], cwd=self._cwd(cwd),
+        # A bare "sh" from a caller that also runs on the host (permissions.py, worktree.py, a quality.py
+        # check) starts as VM_SH here, so none on the VM's PATH runs first. Only the program word changes.
+        program = VM_SH if argv[0] == "sh" else argv[0]
+        done = self._call(self.sandbox.run_process, program, argv[1:], cwd=self._cwd(cwd),
                           env=self._env(env), capture_output=True, kill_after=timeout,
                           deadline=(timeout or COMMAND_SECONDS) + CALL_SECONDS)
         out, err = done.stdout or "", done.stderr or ""
@@ -1245,12 +1249,12 @@ class Remote:
         try:
             if not self._obs_dir:
                 self._obs_dir = f"{OBS_ROOT.rstrip('/')}/sssf-obs-{uuid.uuid4().hex}"
-            self._must("sh", ["-c", 'mkdir -p "$0" && cat > "$0/relay.cjs"', self._obs_dir],
+            self._must(VM_SH, ["-c", 'mkdir -p "$0" && cat > "$0/relay.cjs"', self._obs_dir],
                        input=obs_relay.RELAY_SCRIPT.read_bytes())
             name = uuid.uuid4().hex
             sid_file, path = f"{self._obs_dir}/{name}.sid", f"{self._obs_dir}/{name}.jsonl"
             process = self._call(self.sandbox.create_process, "setsid",     # -w: see start
-                                 ["-w", "sh", "-c", RELAY_SHELL, sid_file, f"{self._obs_dir}/relay.cjs", path])
+                                 ["-w", VM_SH, "-c", RELAY_SHELL, sid_file, f"{self._obs_dir}/relay.cjs", path])
         except Exception as error:
             self._relay_warning("start", f"the obs relay didn't start: {str(error)[-300:]}")
             return None
@@ -1271,7 +1275,7 @@ class Remote:
         """Stop the relay and its follower. Returns "relay=up|down
         follower=up|down" as they were, or "" if the VM didn't say."""
         try:
-            done = self._call(self.sandbox.run_process, "sh", ["-c", RELAY_STOP, relay.sid_file],
+            done = self._call(self.sandbox.run_process, VM_SH, ["-c", RELAY_STOP, relay.sid_file],
                               capture_output=True, deadline=RELAY_SECONDS)
             return (done.stdout or "").strip()
         except Exception:
@@ -1335,7 +1339,7 @@ class Remote:
         return done.stdout or ""
 
     def write_text(self, path, text: str) -> None:
-        self._must("sh", ["-c", 'cat > "$0"', self._path(path)], input=text.encode())
+        self._must(VM_SH, ["-c", 'cat > "$0"', self._path(path)], input=text.encode())
 
     def install(self, path) -> str:
         """Put one of SSSF's refusal files (`path`, on the host) in the VM at
@@ -1370,13 +1374,13 @@ class Remote:
                 if where in self.installed:
                     continue
                 b64 = base64.b64encode(data).decode()
-                self._must("sh", ["-c", 'mkdir -p "$1" && chown root:root "$1" && chmod 755 "$1" && '
+                self._must(VM_SH, ["-c", 'mkdir -p "$1" && chown root:root "$1" && chmod 755 "$1" && '
                                         'printf %s "$3" | base64 -d > "$2" && chown root:root "$2" && chmod 755 "$2"',
                                   "sh", GUARD_DIR, where, b64], sudo=True)
                 self.installed.add(where)
                 fresh_launcher = fresh_launcher or where == launcher_path()
         if fresh_launcher:
-            found = self._call(self.sandbox.run_process, "sh",
+            found = self._call(self.sandbox.run_process, VM_SH,
                                ["-c", 'for p in "$@"; do [ -x "$p" ] && exit 0; done; exit 1', "sh", *GUARD_PYTHONS],
                                capture_output=True)
             if found.returncode != 0:
@@ -1404,7 +1408,7 @@ class Remote:
         self._must("tar", ["-xzf", "-", "-C", str(self.handoff)], input=_tar(self.handoff))
 
     def handoff_out(self) -> None:
-        packed = self._must("sh", ["-c", 'tar -czf - -C "$0" . | base64 -w0', str(self.handoff)])
+        packed = self._must(VM_SH, ["-c", 'tar -czf - -C "$0" . | base64 -w0', str(self.handoff)])
         staging = Path(tempfile.mkdtemp())
         try:
             with tarfile.open(fileobj=io.BytesIO(base64.b64decode(packed)), mode="r:gz") as tar:
@@ -1447,7 +1451,7 @@ class Remote:
                 f"`git commit` exited 0 in the VM but its HEAD is still at the last sync "
                 f"({self.synced[:12]}), so the commit didn't land and the run stops; the host "
                 f"branch is still at {self.synced[:12]}.")
-        packed = self._must("sh", ["-c", f"git bundle create -q - {self.synced}..HEAD | base64 -w0"],
+        packed = self._must(VM_SH, ["-c", f"git bundle create -q - {self.synced}..HEAD | base64 -w0"],
                             cwd=str(self.tree))
         data = base64.b64decode(packed)
         bundle = self.run_.session_dir / "sandbox-out.bundle"
@@ -1528,7 +1532,7 @@ class Remote:
                   'if [ -e "$real" ]; then cp "$real" "$idx"; fi; '
                   'export GIT_INDEX_FILE="$idx"; git add -A; '
                   'git diff --cached --binary "$1" > "$out"; base64 -w0 "$out"')
-        packed = self._must("sh", ["-c", script, "sh", self.synced], cwd=str(self.tree))
+        packed = self._must(VM_SH, ["-c", script, "sh", self.synced], cwd=str(self.tree))
         try:
             return base64.b64decode(packed.strip(), validate=True) if packed.strip() else b""
         except ValueError as error:
@@ -1618,7 +1622,7 @@ class Remote:
                                     f"last sync {self.synced[:12]}")
             cloned = time.monotonic()
             if patch:
-                inner._must("sh", ["-c", _VERIFY_CHECKOUT, "sh", self.synced, tree],
+                inner._must(VM_SH, ["-c", _VERIFY_CHECKOUT, "sh", self.synced, tree],
                             cwd=str(self.tree), input=patch)
             from . import repo_settings, worktree
             settings = repo_settings.load(worktree.main_checkout())
@@ -1696,7 +1700,7 @@ class Remote:
         nice, system, irq, softirq and steal, summed over its vCPUs. Waiting
         is left out, as Vercel leaves it out of active CPU. None if unread."""
         try:
-            done = self._call(self.sandbox.run_process, "sh", ["-c", CPU_READ], capture_output=True)
+            done = self._call(self.sandbox.run_process, VM_SH, ["-c", CPU_READ], capture_output=True)
             return float(done.stdout.strip()) if done.returncode == 0 else None
         except Exception:
             return None

@@ -265,8 +265,9 @@ class ToolCallTracker(_PiToolCallTracker):
 #
 # Where the snapshot lives: the part compared across launches (every host path; a VM's clone paths)
 # is written once to SNAPSHOT_HOME/<main checkout key>/<adw_id>.json, SHA-256 values only, never
-# rewritten. A VM's home part is held in memory per launch: a resume makes a new VM from the image, so
-# there is nothing of the first VM to compare it with. Under `sandbox: none` without agentsh an agent
+# rewritten. A VM's home part is read from the image's home right after the VM opens and before
+# `worktree_setup` (read_vm_home), compared after set-up (a difference stops the launch, first or
+# resumed), then held in memory for the launch. Under `sandbox: none` without agentsh an agent
 # can rewrite the file on disk before a relaunch; the ADW process's memory copy holds for a launch.
 SNAPSHOT_HOME = agentsh_guard.TOKEN_FILE.parent / "settings-watch"
 _SNAPSHOTS: dict[str, dict] = {}     # adw_id -> {"paths": {path: fingerprint}, "main": ..., "file": Path}
@@ -415,10 +416,23 @@ def _snapshot_file(main: Optional[str], cwd: str, adw_id: str) -> Path:
     return SNAPSHOT_HOME / key / f"{adw_id or 'run'}.json"
 
 
+def read_vm_home(cwd: str, tree, *, allowed=()) -> Optional[dict[str, str]]:
+    """The fingerprints of a VM's home sources, read before `worktree_setup` so that
+    `snapshot_settings` can compare them after it. None on the host."""
+    if tree is sandbox.LOCAL:
+        return None
+    env = child_env(allowed=allowed)
+    sources = [s for s in _plan(tree, cwd, None, "", env) if s[3] == "home"]
+    return _fingerprints(tree, sources, env)
+
+
 def snapshot_settings(adw_id: str, cwd: str, main, guard, data_root: str, tree, *,
-                      allowed=(), note: Optional[Callable[[str], None]] = None) -> None:
+                      allowed=(), note: Optional[Callable[[str], None]] = None,
+                      home_before: Optional[dict[str, str]] = None) -> None:
     """Take the run's settings snapshot: load the stored part if it exists, else read and write it
-    once. A VM's home part is read now and kept in memory only. Called by session.ensure.
+    once. A VM's home part is read now and kept in memory only; when `home_before` (read_vm_home,
+    before worktree_setup) is given, a home source that differs from it stops the launch before
+    anything is stored. Called by session.ensure.
     The paths are planned from the environment the agent's Claude Code gets (`child_env` with the
     repo's `agent_env` as `allowed`), never the operator's, so a `.env` key the agent doesn't get
     never moves the watched paths."""
@@ -426,6 +440,18 @@ def snapshot_settings(adw_id: str, cwd: str, main, guard, data_root: str, tree, 
     env = child_env(allowed=allowed)
     sources = _plan(tree, cwd, main, _claude_dir(guard, data_root, adw_id), env)
     current = _fingerprints(tree, sources, env)
+    if home_before is not None:
+        for name, path, _kind, part in sources:
+            if part != "home" or home_before.get(path) == current[path]:
+                continue
+            was = home_before.get(path)
+            what = ("appeared" if was == "absent" else "went away" if current[path] == "absent"
+                    else "changed")
+            raise SettingsChanged(
+                f"the {name} {path} {what} in the VM while worktree_setup ran. A set-up command "
+                "wrote it, running the run branch's code (on a resume that includes earlier agents' "
+                "commits). No agent was started. Take the write out of what worktree_setup runs, or "
+                "put the setting in the VM's image, before you run again.")
     file = _snapshot_file(main if tree is sandbox.LOCAL else None, cwd, adw_id)
     stored_paths = [s[1] for s in sources if s[3] == "stored"]
     stored: dict[str, str] = {}

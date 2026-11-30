@@ -434,8 +434,11 @@ def test_a_resumed_vm_run_whose_setup_writes_claude_settings_stops_before_any_ag
     git("commit", "-qm", "agent", cwd=Path(run.repo_root))
     os.chdir(repo)
     agent_cc._SNAPSHOTS.clear()                      # a new process
-    with pytest.raises(agent_cc.SettingsChanged, match=f"{name}.*while worktree_setup ran"):
+    with pytest.raises(agent_cc.SettingsChanged, match=f"{name}.*while worktree_setup ran") as stop:
         session.ensure(cfg, run.adw_id, sandbox_name="openshell")
+    tilde = "~/.claude/settings.json" if name == "settings.json" else "~/.claude.json"
+    assert tilde in str(stop.value) and "@config" not in str(stop.value) and "@home" not in str(stop.value)
+    assert "earlier agents' commits" in str(stop.value)
     assert len(vms) == 2 and vms[1].started == []
     os.chdir(repo)
 
@@ -456,8 +459,11 @@ def test_a_resumed_vm_run_whose_setup_writes_nothing_watched_starts(repo, monkey
 
 def test_a_first_vm_launch_whose_setup_writes_claude_settings_stops(repo, monkeypatch, tmp_path):
     vms, cfg = _vm_rig(repo, monkeypatch, tmp_path, _WRITES_SETTINGS[0][1])
-    with pytest.raises(agent_cc.SettingsChanged, match="settings.json.*while worktree_setup ran"):
+    with pytest.raises(agent_cc.SettingsChanged, match="settings.json.*while worktree_setup ran") as stop:
         session.ensure(cfg, None, use_worktree=True, sandbox_name="openshell")
+    text = str(stop.value)
+    assert "~/.claude/settings.json" in text and "@config" not in text and "@home" not in text
+    assert "resume" not in text and "earlier agents" not in text
     os.chdir(repo)
     assert vms[0].started == []
     assert not list(agent_cc.SNAPSHOT_HOME.rglob("*.json")) if agent_cc.SNAPSHOT_HOME.exists() else True

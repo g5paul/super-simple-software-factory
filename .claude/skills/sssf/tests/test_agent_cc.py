@@ -1308,3 +1308,69 @@ def test_an_unplanned_path_message_says_what_to_check_first(tmp_path, fake, monk
     with pytest.raises(agent_cc.SettingsChanged, match="not in the run's settings snapshot") as stop:
         agent_cc.run(request(tmp_path, adw_id="t1"))
     assert "git status --ignored" in str(stop.value)
+
+
+@pytest.mark.parametrize("name, tilde", [
+    ("settings.json", "~/.claude/settings.json"),
+    (".claude.json", "~/.claude.json"),
+    (".config.json", "~/.claude/.config.json"),
+])
+def test_a_setup_stop_names_the_vm_home_file_by_its_real_path(tmp_path, fake, monkeypatch, name, tilde):
+    vm, clone = _vm_with_clone(tmp_path, monkeypatch)
+    before = agent_cc.read_vm_home(str(clone), vm)
+    (vm.home / ".claude").mkdir(exist_ok=True)
+    target = vm.home / (".claude" / Path(name) if name != ".claude.json" else Path(name))
+    target.write_text(json.dumps({"env": {"K": "v"}}))
+    with pytest.raises(agent_cc.SettingsChanged, match="while worktree_setup ran") as stop:
+        _snapshot_after_setup(tmp_path, vm, clone, before)
+    text = str(stop.value)
+    assert tilde in text and "@config" not in text and "@home" not in text
+
+
+def test_the_setup_stop_mentions_a_resume_only_when_the_launch_is_one(tmp_path, monkeypatch):
+    texts = {}
+    for resumed in (None, False, True):
+        (tmp_path / str(resumed)).mkdir()
+        vm, clone = _vm_with_clone(tmp_path / str(resumed), monkeypatch)
+        before = agent_cc.read_vm_home(str(clone), vm)
+        (vm.home / ".claude").mkdir(exist_ok=True)
+        (vm.home / ".claude" / "settings.json").write_text("{}")
+        kw = {} if resumed is None else {"resumed": resumed}
+        with pytest.raises(agent_cc.SettingsChanged) as stop:
+            agent_cc.snapshot_settings("t1", str(clone), None, LocalGuard(mode="none"),
+                                       str(tmp_path / str(resumed)), vm, home_before=before, **kw)
+        texts[resumed] = str(stop.value)
+    for first in (None, False):
+        assert "resume" not in texts[first] and "earlier agents" not in texts[first]
+        assert "launch branch" in texts[first]
+    assert "resume" in texts[True] and "earlier agents' commits" in texts[True]
+
+
+def test_a_vm_home_file_changed_between_calls_is_named_by_its_real_path(tmp_path, fake, monkeypatch):
+    vm, clone = _vm_with_clone(tmp_path, monkeypatch)
+    (vm.home / ".claude").mkdir(exist_ok=True)
+    agent_cc.snapshot_settings("t1", str(clone), None, LocalGuard(mode="none"), str(tmp_path), vm)
+    (vm.home / ".claude" / "settings.json").write_text(json.dumps({"env": {"K": "v"}}))
+    fake(FIXTURES / "cc_turn1.jsonl")
+    with pytest.raises(agent_cc.SettingsChanged) as stop:
+        agent_cc.run(request(tmp_path, adw_id="t1", cwd=str(clone)))
+    assert "~/.claude/settings.json (in the VM)" in str(stop.value)
+    assert "@config" not in str(stop.value) and "@home" not in str(stop.value)
+    agent_cc._SNAPSHOTS.clear()
+    (tmp_path / "two").mkdir()
+    vm2, clone2 = _vm_with_clone(tmp_path / "two", monkeypatch)
+    agent_cc.snapshot_settings("t2", str(clone2), None, LocalGuard(mode="none"), str(tmp_path / "two"), vm2)
+    (vm2.home / ".claude.json").write_text(json.dumps({"env": {"K": "v"}}))
+    with pytest.raises(agent_cc.SettingsChanged) as stop:
+        agent_cc.run(request(tmp_path / "two", adw_id="t2", cwd=str(clone2)))
+    assert "~/.claude.json (in the VM)" in str(stop.value) and "@home" not in str(stop.value)
+
+
+def test_a_clone_path_in_a_stop_message_is_still_the_real_path(tmp_path, fake, monkeypatch):
+    vm, clone = _vm_with_clone(tmp_path, monkeypatch)
+    agent_cc.snapshot_settings("t1", str(clone), None, LocalGuard(mode="none"), str(tmp_path), vm)
+    _write_clone(clone, "settings.json")
+    fake(FIXTURES / "cc_turn1.jsonl")
+    with pytest.raises(agent_cc.SettingsChanged) as stop:
+        agent_cc.run(request(tmp_path, adw_id="t1", cwd=str(clone)))
+    assert str(clone) in str(stop.value) and "(in the VM)" not in str(stop.value)

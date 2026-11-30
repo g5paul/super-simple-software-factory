@@ -232,6 +232,16 @@ def ensure(cfg: SSSFConfig, adw_id: str | None = None, use_worktree: bool = Fals
                 raise
     run.local_guard = guard
     run.console.session_started(adw_id, run.engineer)
+
+    def _agent_env() -> list:
+        # The list agents.py gives each request, read from the run's tree. An invalid repo.yaml
+        # gives (): the first agent call reports it, and an empty list only makes the check stricter.
+        try:
+            return repo_settings.load(Path.cwd()).agent_env
+        except (ValueError, yaml.YAMLError, OSError):
+            return []
+
+    home_before = None
     if place:
         verb = "resuming in" if place["resumed"] else "working in"
         run.console.note(f"{verb} {place['worktree']} on {place['branch']}, from "
@@ -244,20 +254,24 @@ def ensure(cfg: SSSFConfig, adw_id: str | None = None, use_worktree: bool = Fals
         provider = place.get("sandbox")
         if provider:
             _open_sandbox(run, place, provider, sandbox_name)
+            if not agentless:
+                # The VM's home as the image has it, before set-up runs the branch's code.
+                try:
+                    home_before = agent_cc.read_vm_home(run.repo_root, sandbox.current(),
+                                                        allowed=_agent_env())
+                except agent_cc.SettingsChanged:
+                    tracer.session_finish(adw_id, ok=False)
+                    raise
         if not place["resumed"] or provider:
             worktree.set_up(run)
     if not agentless:
         # After the VM is open and set up, before any agent: the baseline for every Claude Code call.
-        try:
-            # The list agents.py gives each request, read from the run's tree. An invalid repo.yaml
-            # gives (): the first agent call reports it, and an empty list only makes the check stricter.
-            agent_env = repo_settings.load(Path.cwd()).agent_env
-        except (ValueError, yaml.YAMLError, OSError):
-            agent_env = []
+        # The VM's home was read before set-up; snapshot_settings compares it here.
         try:
             agent_cc.snapshot_settings(adw_id, run.repo_root, worktree.main_checkout(), run.local_guard,
-                                       cfg.defaults.data_root, sandbox.current(), allowed=agent_env,
-                                       note=run.console.note if place and place["resumed"] else None)
+                                       cfg.defaults.data_root, sandbox.current(), allowed=_agent_env(),
+                                       note=run.console.note if place and place["resumed"] else None,
+                                       home_before=home_before)
         except agent_cc.SettingsChanged:
             tracer.session_finish(adw_id, ok=False)
             raise

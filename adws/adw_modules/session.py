@@ -255,7 +255,8 @@ def ensure(cfg: SSSFConfig, adw_id: str | None = None, use_worktree: bool = Fals
         if provider:
             _open_sandbox(run, place, provider, sandbox_name)
             if not agentless:
-                # The VM's home as the image has it, before set-up runs the branch's code.
+                # The VM's settings files as the image and the branch's commits have them, before
+                # set-up runs the branch's code.
                 try:
                     home_before = agent_cc.read_vm_home(run.repo_root, sandbox.current(),
                                                         allowed=_agent_env())
@@ -266,7 +267,8 @@ def ensure(cfg: SSSFConfig, adw_id: str | None = None, use_worktree: bool = Fals
             worktree.set_up(run)
     if not agentless:
         # After the VM is open and set up, before any agent: the baseline for every Claude Code call.
-        # The VM's home was read before set-up; snapshot_settings compares it here.
+        # The VM's files, the clone's included, were read before set-up; snapshot_settings
+        # compares them here.
         try:
             agent_cc.snapshot_settings(adw_id, run.repo_root, worktree.main_checkout(), run.local_guard,
                                        cfg.defaults.data_root, sandbox.current(), allowed=_agent_env(),

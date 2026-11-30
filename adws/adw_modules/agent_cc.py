@@ -265,9 +265,10 @@ class ToolCallTracker(_PiToolCallTracker):
 #
 # Where the snapshot lives: the part compared across launches (every host path; a VM's clone paths)
 # is written once to SNAPSHOT_HOME/<main checkout key>/<adw_id>.json, SHA-256 values only, never
-# rewritten. A VM's home part is read from the image's home right after the VM opens and before
-# `worktree_setup` (read_vm_home), compared after set-up (a difference stops the launch, first or
-# resumed), then held in memory for the launch. Under `sandbox: none` without agentsh an agent
+# rewritten. A VM's every watched file (the clone's two and the home's) is read right after the VM
+# opens and before `worktree_setup` (read_vm_home), compared after set-up (a difference stops the
+# launch, first or resumed, before a snapshot file is written); the home part is then held in
+# memory for the launch. Under `sandbox: none` without agentsh an agent
 # can rewrite the file on disk before a relaunch; the ADW process's memory copy holds for a launch.
 SNAPSHOT_HOME = agentsh_guard.TOKEN_FILE.parent / "settings-watch"
 _SNAPSHOTS: dict[str, dict] = {}     # adw_id -> {"paths": {path: fingerprint}, "main": ..., "file": Path}
@@ -416,14 +417,27 @@ def _snapshot_file(main: Optional[str], cwd: str, adw_id: str) -> Path:
     return SNAPSHOT_HOME / key / f"{adw_id or 'run'}.json"
 
 
+def _look_first(tree) -> str:
+    """What to check before deleting the snapshot file, for the run's mode."""
+    if tree is sandbox.LOCAL:
+        return ("First look at each watched settings file as it is on disk now: .claude/settings.json "
+                "and .claude/settings.local.json in the run's tree and the main checkout, and the "
+                "config dir's settings.json (`git status` leaves out a gitignored one; "
+                "`git status --ignored` lists it). The next launch takes them all as they are. ")
+    return ("First read the run branch's commits since its base, including every script "
+            "worktree_setup runs; the tree on this machine doesn't show what set-up writes in a VM. "
+            "The next launch makes a new VM from that branch and takes the new snapshot there, and a "
+            "settings file the branch commits becomes the baseline. ")
+
+
 def read_vm_home(cwd: str, tree, *, allowed=()) -> Optional[dict[str, str]]:
-    """The fingerprints of a VM's home sources, read before `worktree_setup` so that
-    `snapshot_settings` can compare them after it. None on the host."""
+    """The fingerprints of every watched source in a VM (the home's, and the clone's two files),
+    read before `worktree_setup` so that `snapshot_settings` can compare them after it. None on
+    the host."""
     if tree is sandbox.LOCAL:
         return None
     env = child_env(allowed=allowed)
-    sources = [s for s in _plan(tree, cwd, None, "", env) if s[3] == "home"]
-    return _fingerprints(tree, sources, env)
+    return _fingerprints(tree, _plan(tree, cwd, None, "", env), env)
 
 
 def snapshot_settings(adw_id: str, cwd: str, main, guard, data_root: str, tree, *,
@@ -431,8 +445,8 @@ def snapshot_settings(adw_id: str, cwd: str, main, guard, data_root: str, tree, 
                       home_before: Optional[dict[str, str]] = None) -> None:
     """Take the run's settings snapshot: load the stored part if it exists, else read and write it
     once. A VM's home part is read now and kept in memory only; when `home_before` (read_vm_home,
-    before worktree_setup) is given, a home source that differs from it stops the launch before
-    anything is stored. Called by session.ensure.
+    before worktree_setup, the clone's two files included) is given, every source that differs
+    from it, home or clone, stops the launch before anything is stored. Called by session.ensure.
     The paths are planned from the environment the agent's Claude Code gets (`child_env` with the
     repo's `agent_env` as `allowed`), never the operator's, so a `.env` key the agent doesn't get
     never moves the watched paths."""
@@ -442,16 +456,19 @@ def snapshot_settings(adw_id: str, cwd: str, main, guard, data_root: str, tree, 
     current = _fingerprints(tree, sources, env)
     if home_before is not None:
         for name, path, _kind, part in sources:
-            if part != "home" or home_before.get(path) == current[path]:
+            if home_before.get(path) == current[path]:
                 continue
             was = home_before.get(path)
             what = ("appeared" if was == "absent" else "went away" if current[path] == "absent"
                     else "changed")
+            fix = ("Take the write out of what worktree_setup runs, or put the setting in the VM's "
+                   "image, before you run again." if part == "home" else
+                   "Take the write out of what worktree_setup runs before you run again; a setting "
+                   "the agents need belongs in a committed .claude/settings.json.")
             raise SettingsChanged(
                 f"the {name} {path} {what} in the VM while worktree_setup ran. A set-up command "
                 "wrote it, running the run branch's code (on a resume that includes earlier agents' "
-                "commits). No agent was started. Take the write out of what worktree_setup runs, or "
-                "put the setting in the VM's image, before you run again.")
+                f"commits). No agent was started. {fix}")
     file = _snapshot_file(main if tree is sandbox.LOCAL else None, cwd, adw_id)
     stored_paths = [s[1] for s in sources if s[3] == "stored"]
     stored: dict[str, str] = {}
@@ -459,8 +476,8 @@ def snapshot_settings(adw_id: str, cwd: str, main, guard, data_root: str, tree, 
         try:
             stored = dict(json.loads(file.read_text())["paths"])
         except (ValueError, KeyError, TypeError, OSError):
-            raise SettingsChanged(f"the settings snapshot {file} is unreadable; delete it and "
-                                  "relaunch to take a new one") from None
+            raise SettingsChanged(f"the settings snapshot {file} is unreadable. {_look_first(tree)}"
+                                  "Then delete it and relaunch to take a new one") from None
     else:
         stored = {p: current[p] for p in stored_paths}
         file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -499,13 +516,16 @@ def check_settings(request: AgentRequest, tree, env: dict[str, str]) -> None:
         if was is None:
             raise SettingsChanged(
                 f"the {name} {path} is not in the run's settings snapshot (the environment the "
-                f"agent gets differs from the one the snapshot was planned with). Delete {state['file']} "
-                "and relaunch to take a new snapshot.")
+                f"agent gets differs from the one the snapshot was planned with). {_look_first(tree)}"
+                f"Then delete {state['file']} and relaunch to take a new snapshot.")
         what =("appeared" if was == "absent" else "went away" if is_ == "absent" else "changed")
+        hint = ("`git status`, the run's trace" if tree is sandbox.LOCAL
+                else "the run's trace and the run branch's commits")
         raise SettingsChanged(
             f"the {name} {path} {what} since the run's first snapshot. An agent of this run may have "
-            "written it: look at what wrote it before running again (`git status`, the run's trace). "
-            "If you changed it yourself during the run, that stops the run the same way. Once the file "
+            f"written it: look at what wrote it before running again ({hint}). "
+            "If you changed it yourself during the run, that stops the run the same way. "
+            f"{_look_first(tree)}Once the file "
             f"is as you want it, delete {state['file']} and relaunch; the next launch takes a new snapshot.")
 
 

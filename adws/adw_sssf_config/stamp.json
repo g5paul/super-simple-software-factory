@@ -169,7 +169,7 @@
       "source": "adws/adw_modules/git_helper.py"
     },
     "adws/adw_modules/kill.py": {
-      "sha256": "418194808099f98ef633a144ade19da9c92603f551dfebd4323330b12dced449",
+      "sha256": "8925424bad2f1fafd06362c0129afa936c753603d47585a1546dde864cc924a7",
       "source": "adws/adw_modules/kill.py"
     },
     "adws/adw_modules/obs_relay.py": {
@@ -345,5 +345,5 @@
       "source": "justfile"
     }
   },
-  "skill": "794fd8e"
+  "skill": "1a40747"
 }

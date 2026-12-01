@@ -18,6 +18,7 @@ container session that mounts only the repo can still reach it.
 More than one can run at once, up to `max_worktree_runs` in repo.yaml. A
 lock in the git dir keeps two launches from both passing that count, and
 another keeps two merges, rebases, or discards from meeting in the checkout.
+Under `host_agents: false` a rebase is refused, because it runs the run's code on this machine.
 
 Design: docs/designs/branch-per-run.md and parallel-worktree-runs.md in the
 SSSF repo.
@@ -517,9 +518,70 @@ def rebase(cfg: SSSFConfig, adw_id: str) -> str:
     as it was. So do checks that fail on the rebased code, so the branch tip
     is always code that passed. The lock is held through the checks, so no
     merge can land the rebased tip before they pass.
+
+    Under `host_agents: false` it refuses before the lock, any git change, any
+    worktree_setup and any check: all three would run the run's code here.
     """
+    _rebase_on_host(adw_id)
     with locked("land", f"the rebase of {adw_id}"):
         return _rebase(cfg, adw_id)
+
+
+def _rebase_on_host(adw_id: str) -> None:
+    """Refuse a rebase under `host_agents: false`, whatever the run."""
+    root = main_checkout()
+    try:
+        allowed = repo_settings.load(root).host_agents
+    except Exception as failed:
+        raise WorktreeError(
+            f"{root / repo_settings.PATH} doesn't load, so nothing was rebased: {failed}\n"
+            f"Fix the file and run `{just(f'rebase {adw_id}')}` again.") from failed
+    if allowed:
+        return
+    path = repo_settings.PATH
+    raise WorktreeError(
+        f"host_agents: false in {path} keeps every agent in a VM, and a rebase runs worktree_setup "
+        f"and the repo's checks on this machine, on run {adw_id}'s code, which an agent wrote. "
+        f"Nothing was changed. Review the run's diff, then `{just(f'merge {adw_id}')}`; or "
+        f"`{just(f'discard {adw_id}')}` and run the request again from the launch branch as it is "
+        f"now. In a `merge: ff_only` repo whose launch branch has moved, only the second lands it "
+        f"through SSSF. Or set host_agents: true in {path} in a commit; that is the engineer's call.")
+
+
+def run_code(root: Path, cfg: SSSFConfig, db: str, adw_id: str | None) -> str:
+    """What here is a run's code, as a short phrase for a refusal, or "" when nothing is.
+    Pure reads. In order: `--adw-id` naming a worktree run, a run's worktree folder, a run's
+    branch (`sssf/...`), a detached HEAD at a commit only run branches hold."""
+    if adw_id and recorded(db, adw_id) is not None:
+        return f"run {adw_id}, a worktree run named by --adw-id"
+    here = Path.cwd().resolve()
+    folders = [(root / cfg.defaults.data_dir / "worktrees").resolve()]
+    for (payload,) in _query(db, "select payload_json from events where name='worktree'"):
+        try:
+            folder = json.loads(payload).get("worktree")
+        except (ValueError, AttributeError):
+            continue
+        if folder:
+            folders.append(Path(folder).resolve())
+    if any(here == f or f in here.parents for f in folders):
+        return f"a run's worktree ({here})"
+    if not in_repo():
+        return ""
+    head = git("symbolic-ref", "-q", "HEAD", check=False, env=git_location_env())
+    if head.returncode == 0:
+        name = head.stdout.strip().removeprefix("refs/heads/")
+        return f"{name}, a run's branch" if name.startswith(BRANCH_PREFIX) else ""
+    if head.returncode != 1:
+        return "a checkout whose branch git can't name"
+    held = git("for-each-ref", "--format=%(refname)", "--contains", "HEAD", "refs/heads",
+               check=False, env=git_location_env())
+    if held.returncode != 0:
+        return ""
+    names = [line.strip().removeprefix("refs/heads/") for line in held.stdout.splitlines() if line.strip()]
+    if names and all(n.startswith(BRANCH_PREFIX) for n in names):
+        return (f"a detached HEAD at a commit only {', '.join(names[:3])} "
+                f"hold{'s' if len(names) == 1 else ''}")
+    return ""
 
 
 def _rebase(cfg: SSSFConfig, adw_id: str) -> str:

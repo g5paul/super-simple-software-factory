@@ -99,6 +99,7 @@ document *ARGS:
     uv run adws/adw_document.py --config {{config}} "$@"
 
 # quality.py's checks, no agent: just quality "check after the SSSF update"
+# Under `host_agents: false` it refuses in a run's worktree, on a run's branch or with --adw-id of a worktree run.
 quality *ARGS:
     uv run adws/adw_quality.py --config {{config}} "$@"
 
@@ -132,6 +133,7 @@ merge ADW_ID *ARGS:
 
 # Only for a repo with `merge: ff_only`, and only when you ask: a conflict or a
 # failed check puts the branch back. `just merge` itself never rebases.
+# Under `host_agents: false` it is refused: it would run the run's code here.
 # move a run's branch onto its launch branch and recheck it: just rebase <adw_id>
 rebase ADW_ID:
     uv run adws/adw_worktree.py rebase {{ADW_ID}} --config {{config}}

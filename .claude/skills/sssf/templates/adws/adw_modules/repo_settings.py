@@ -133,7 +133,8 @@ class RepoSettings(BaseModel):
     # what uv picks for SSSF's own scripts. A quoted major.minor. None = what uv picks in the main checkout.
     sandbox_python: Optional[StrictStr] = None
     # Whether an agent may run on this machine. False refuses every launch that would
-    # put one here (session.host_agents). It needs a VM sandbox.
+    # put one here (session.host_agents). It needs a VM sandbox. It also refuses `just rebase`,
+    # and `just quality` on a run's code (session.host_checks).
     host_agents: StrictBool = True
     # Stop an agent that writes nothing for this many minutes: a hang spends
     # nothing, so the cost caps never see it (silence.py). None = off.

@@ -20,6 +20,7 @@ says how many uncommitted files went with them.
 rebase: only when the engineer asks, for a fast-forward-only repo. Moves a
 successful run's branch onto the launch branch's tip and reruns adw_quality in
 its worktree. A conflict or a failed check puts the branch back as it was.
+Refused under `host_agents: false` in repo.yaml: it would run the run's code on this machine.
 
 None of them pushes. Run them in the main checkout, on the run's launch branch.
 """

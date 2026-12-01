@@ -86,6 +86,32 @@ def test_a_wrapped_age_reads_as_just_started(monkeypatch):
     assert kill._live(1234) == (0, "python3 adw_fake.py")
 
 
+def test_a_narrow_ps_still_gives_the_whole_command_line(tmp_path, monkeypatch):
+    """Without -ww, ps cuts each row at COLUMNS, or at 80 in some contexts,
+    and the script name is lost from the end of the line."""
+    chain = spawn(tmp_path, "adw_fake.py")
+    monkeypatch.setenv("COLUMNS", "40")
+    try:
+        _, args = kill._live(chain.pid)
+        assert args.split()[-1] == str(tmp_path / "adw_fake.py")
+    finally:
+        chain.kill()
+        chain.wait()
+
+
+def test_a_run_is_stopped_when_ps_would_cut_its_command_line(tmp_path, trace, monkeypatch):
+    db, tracer = trace
+    chain = spawn(tmp_path, "adw_fake.py")
+    tracer.process_start("k1", "adw", "", chain.pid, "adw_fake.py do the thing")
+    monkeypatch.setenv("COLUMNS", "40")
+    try:
+        assert kill.kill(str(db), "k1") == [f"adw {chain.pid}: stopped"]
+        assert status(db) == "fail"
+    finally:
+        chain.kill()
+        chain.wait()
+
+
 def test_a_dead_run_is_closed_without_signalling_anything(tmp_path, trace):
     db, tracer = trace
     gone = spawn(tmp_path, "adw_fake.py")

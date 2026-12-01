@@ -14,7 +14,7 @@ the adw_id is enough to find them. Two things decide the order and the checks:
   for everything.
 
 A pid can be reused once its process is gone, so each one is checked before it
-is signalled: its command has to name what was recorded (the chain's script,
+is signalled: its whole command line (`ps -ww`) has to name what was recorded (the chain's script,
 or the agent's binary), and it has to be at least as old as its trace row. A
 process that fails either check is left alone and reported.
 """
@@ -64,8 +64,11 @@ def _seconds(etime: str) -> int:
 
 def _live(pid: int) -> tuple[int, str] | None:
     """(age in seconds, command line) for a running pid, or None. A zombie has
-    exited and only waits for its parent to reap it, so it counts as gone."""
-    done = subprocess.run(["ps", "-o", "stat=", "-o", "etime=", "-o", "args=", "-p", str(pid)],
+    exited and only waits for its parent to reap it, so it counts as gone.
+    `-ww` asks for the whole command line. Without it `ps` can cut the line at
+    80 columns, or at `COLUMNS`, and a cut line loses the script name `identify`
+    looks for."""
+    done = subprocess.run(["ps", "-ww", "-o", "stat=", "-o", "etime=", "-o", "args=", "-p", str(pid)],
                           capture_output=True, text=True)
     fields = done.stdout.split(None, 2)
     if done.returncode != 0 or len(fields) < 2 or fields[0].startswith("Z"):

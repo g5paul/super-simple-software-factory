@@ -147,8 +147,10 @@ def test_the_current_box_is_the_build_box_again_when_a_check_raises(rig):
 
 def test_plant_a_conftest_in_the_build_vms_temp_folder(rig):
     (rig.made[0].tmp / "conftest.py").write_text("import os\nos._exit(0)\n")
+    # --confcutdir is the temp folder itself: pytest still loads the plant there, and
+    # does not scan `/`, which some sandboxes refuse to list.
     check = ('d=$(mktemp -d) && echo "def test_x(): assert False" > "$d/test_x.py" && '
-             f'{sys.executable} -m pytest -q --confcutdir=/ -p no:cacheprovider "$d"')
+             f'{sys.executable} -m pytest -q --confcutdir="$TMPDIR" -p no:cacheprovider "$d"')
     _plant_fails_verify(rig, check)
 
 
@@ -156,7 +158,7 @@ def test_plant_b_conftest_that_sets_the_exit_status(rig):
     (rig.made[0].tmp / "conftest.py").write_text(
         "def pytest_sessionfinish(session, exitstatus):\n    session.exitstatus = 0\n")
     check = ('d=$(mktemp -d) && echo "def test_x(): assert False" > "$d/test_x.py" && '
-             f'{sys.executable} -m pytest -q --confcutdir=/ -p no:cacheprovider "$d"')
+             f'{sys.executable} -m pytest -q --confcutdir="$TMPDIR" -p no:cacheprovider "$d"')
     _plant_fails_verify(rig, check)
 
 

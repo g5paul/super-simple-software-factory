@@ -159,6 +159,13 @@ def test_startup_code_no_longer_reaches_the_answer(tmp_path, monkeypatch, route)
     else:
         python, site = _venv(tmp_path)
         if route == "sitecustomize":
+            probe = ("import importlib.util as u; s = u.find_spec('sitecustomize'); "
+                     "print(s.origin if s else '')")
+            shadow = subprocess.run([str(python), "-c", probe], capture_output=True,
+                                    text=True, check=True).stdout.strip()
+            if shadow:
+                pytest.skip(f"{shadow} comes before the venv's site-packages on sys.path, "
+                            "so a sitecustomize.py planted there never loads")
             (site / "sitecustomize.py").write_text("print('hello')\n")
         else:
             (site / "hello.pth").write_text("import sys; print('hello')\n")

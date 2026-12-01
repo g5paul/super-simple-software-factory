@@ -1146,17 +1146,44 @@ def test_a_failed_config_read_is_unlisted_not_a_crash(tmp_path, home, monkeypatc
     assert (home / ".gitconfig").read_bytes() == saved        # still put back
 
 
+def remove_chain(top: Path) -> None:
+    """Remove the chain of `d` folders under `top`, deepest first. pytest's own
+    cleanup uses shutil.rmtree, which before Python 3.13 recurses once per level
+    and raises RecursionError on a chain this deep."""
+    fd = os.open(top, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        depth = 0
+        while True:
+            try:
+                nxt = os.open("d", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            except FileNotFoundError:
+                break
+            os.close(fd)
+            fd = nxt
+            depth += 1
+        for _ in range(depth):
+            parent = os.open("..", os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
+            os.close(fd)
+            fd = parent
+            os.rmdir("d", dir_fd=fd)
+    finally:
+        os.close(fd)
+
+
 def test_a_very_deep_folder_chain_is_unread_not_a_crash(tmp_path):
     top = tmp_path / "d"
     top.mkdir()
-    fd = os.open(top, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        for _ in range(1500):
-            os.mkdir("d", dir_fd=fd)
-            nxt = os.open("d", os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
+        fd = os.open(top, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            for _ in range(1500):
+                os.mkdir("d", dir_fd=fd)
+                nxt = os.open("d", os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
+                os.close(fd)
+                fd = nxt
+        finally:
             os.close(fd)
-            fd = nxt
+        found = digest(tmp_path, "d")["d"]
+        assert found[1].startswith("d/d/")
     finally:
-        os.close(fd)
-    found = digest(tmp_path, "d")["d"]
-    assert found[1].startswith("d/d/")
+        remove_chain(top)

@@ -6,6 +6,10 @@ the path (or for any agent at all, since `.env` is in no `protected_files`). The
 the one SSSF ships. Commits are made with `git hash-object` and `commit-tree`, so no file
 named `.env` is ever written and the tests run under agentsh.
 
+The same goes for uv's host files: a commit that touches `uv.toml`, `.python-version`,
+`.python-versions` or a `.venv` path is refused for every agent (baseline `d316b49`, where
+the shipped builder was `permitted()` for all of them), unless `carried` holds the path.
+
 Run from the skill root:
     uv run --with pytest --with pydantic --with pyyaml --with python-dotenv --with rich pytest tests
 """
@@ -51,9 +55,11 @@ def repo(tmp_path, monkeypatch):
     return root
 
 
-def make_commit(root: Path, changes: dict[str, str | None], parent: str = "HEAD") -> str:
+def make_commit(root: Path, changes: dict[str, str | None], parent: str = "HEAD",
+                mode: str = "100644") -> str:
     """A commit on `parent` with `changes` (path -> text, None deletes), made in a scratch
-    index, so no file in the work tree is written and no ref moves."""
+    index, so no file in the work tree is written and no ref moves. `mode` is the tree
+    mode of every added path."""
     index = root / ".git" / "scratch-index"
     env = {**os.environ, "GIT_INDEX_FILE": str(index)}
     git(root, "read-tree", parent, env=env)
@@ -62,7 +68,7 @@ def make_commit(root: Path, changes: dict[str, str | None], parent: str = "HEAD"
             git(root, "update-index", "--force-remove", path, env=env)
         else:
             blob = git(root, "hash-object", "-w", "--stdin", stdin=text)
-            git(root, "update-index", "--add", "--cacheinfo", f"100644,{blob},{path}", env=env)
+            git(root, "update-index", "--add", "--cacheinfo", f"{mode},{blob},{path}", env=env)
     tree = git(root, "write-tree", env=env)
     index.unlink()
     return git(root, "commit-tree", tree, "-p", git(root, "rev-parse", parent), "-m", "agent")
@@ -179,3 +185,89 @@ def test_a_secret_in_a_merge_the_agent_made_is_still_named(repo, cfg):
     with pytest.raises(permissions.PermissionBreach) as breach:
         permissions.enforce(run, None, agent, tree, before)
     assert "committed secret file(s)" in str(breach.value) and ".env" in str(breach.value)
+
+
+UV_PATHS = ["uv.toml", "sub/uv.toml", ".python-version", "sub/.python-version",
+            ".python-versions", "sub/.python-versions", ".venv/pyvenv.cfg",
+            "sub/.venv/pyvenv.cfg", ".venv/bin/python3", "sub/.venv/bin/python3"]
+
+
+def changed(refused) -> list[str]:
+    return [p for _, ps in refused for p in ps]
+
+
+@pytest.mark.parametrize("path", UV_PATHS)
+def test_a_commit_adding_a_uv_host_file_is_refused(repo, cfg, path):
+    base = git(repo, "rev-parse", "HEAD")
+    tip = make_commit(repo, {path: "x\n", "src/app.py": "a = 2\n"})
+    refused = judge(repo, base, tip, cfg)
+    assert [paths for _, paths in refused] == [[path]]
+
+
+@pytest.mark.parametrize("path", ["UV.TOML", "sub/.Python-Version", ".VENV/pyvenv.cfg"])
+def test_a_case_insensitive_spelling_is_refused(repo, cfg, path):
+    base = git(repo, "rev-parse", "HEAD")
+    tip = make_commit(repo, {path: "x\n"})
+    assert changed(judge(repo, base, tip, cfg)) == [path]
+
+
+def test_a_venv_symlink_is_refused(repo, cfg):
+    base = git(repo, "rev-parse", "HEAD")
+    tip = make_commit(repo, {".venv": "/elsewhere"}, mode="120000")
+    assert changed(judge(repo, base, tip, cfg)) == [".venv"]
+
+
+def test_a_rename_to_a_uv_host_file_is_refused(repo, cfg):
+    base = git(repo, "rev-parse", "HEAD")
+    tip = make_commit(repo, {"src/app.py": None, "uv.toml": "a = 1\n"})
+    assert changed(judge(repo, base, tip, cfg)) == ["uv.toml"]
+
+
+def test_changing_deleting_and_remoding_a_tracked_python_version_are_refused(repo, cfg):
+    first = make_commit(repo, {".python-version": "3.12\n"})
+    git(repo, "update-ref", "HEAD", first)
+    for tip in (make_commit(repo, {".python-version": "3.13\n"}),
+                make_commit(repo, {".python-version": None}),
+                make_commit(repo, {".python-version": "3.12\n"}, mode="100755")):
+        assert changed(judge(repo, first, tip, cfg)) == [".python-version"]
+
+
+def test_a_carried_python_version_passes(repo, cfg):
+    base = git(repo, "rev-parse", "HEAD")
+    carried = make_commit(repo, {".python-version": "3.12\n"})
+    tip = make_commit(repo, {".python-version": "3.12\n"})
+    assert judge(repo, base, tip, cfg, carried=carried) == []
+    refused = judge(repo, base, tip, cfg, carried=carried, only=["src/"])
+    assert changed(refused) == [".python-version"]
+    other = make_commit(repo, {".python-version": "3.13\n"})
+    assert judge(repo, base, other, cfg, carried=carried) != []
+
+
+def test_no_grant_lifts_the_uv_rule(repo, cfg):
+    base = git(repo, "rev-parse", "HEAD")
+    paths = ["uv.toml", ".python-version", ".venv/pyvenv.cfg"]
+    tip = make_commit(repo, {p: "x\n" for p in paths})
+    builder = [a for a in cfg.agents if a.name == "builder"][0]
+    for writes in (["**"], paths[:2] + [".venv/"]):
+        agent = builder.model_copy(update={"writes": writes})
+        refused = permissions.judge_commits(repo, base, tip, cfg, [agent])
+        assert sorted(changed(refused)) == sorted(paths)
+    wrote = {p: git(repo, "rev-parse", f"{tip}:{p}") for p in paths}
+    refused = judge(repo, base, tip, cfg, wrote=wrote, session=".venv/")
+    assert sorted(changed(refused)) == sorted(paths)
+
+
+@pytest.mark.parametrize("path", ["pyproject.toml", "requirements.txt", "setup.cfg", "uv.lock",
+                                  "venv", ".venvrc", "src/venv/x.py", "uv.toml.bak",
+                                  "python-version"])
+def test_other_python_files_still_pass(repo, cfg, path):
+    base = git(repo, "rev-parse", "HEAD")
+    tip = make_commit(repo, {path: "x\n"})
+    assert judge(repo, base, tip, cfg) == []
+
+
+def test_the_refusal_says_uv_loads_the_file(repo):
+    text = permissions.refusal_text([("a" * 40, ["sub/uv.toml", "src/app.py"])])
+    first, second = text.splitlines()
+    assert "sub/uv.toml" in first and "uv loads this file on the host" in first
+    assert "uv loads" not in second

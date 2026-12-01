@@ -33,6 +33,19 @@ def test_finish_closes_a_phase_left_running_at_its_last_event(tmp_path):
     assert rows["done"] == ("success", None, "2026-11-11T03:45:00.000+00:00")
 
 
+def test_a_default_tracer_still_sets_and_ends_the_run(tmp_path):
+    tracer = Tracer(tmp_path / "sssf.db", tmp_path / "events.jsonl", data_root=tmp_path)
+    tracer.session_start("a1b2c3d4", "engineer")
+    tracer.session_finish("a1b2c3d4", ok=False)
+    tracer.process_start("a1b2c3d4", "adw", "", 1, "x")
+    tracer.process_start("a1b2c3d4", "agent", "b", 2, "y")
+    tracer.session_start("a1b2c3d4", "engineer")
+    assert tracer.conn.execute("SELECT status FROM sessions").fetchone() == ("running",)
+    tracer.session_finish("a1b2c3d4", ok=True)
+    assert tracer.conn.execute("SELECT status FROM sessions").fetchone() == ("success",)
+    assert tracer.conn.execute("SELECT count(*) FROM processes WHERE ended_at IS NULL").fetchone() == (0,)
+
+
 def test_finish_leaves_another_runs_open_phase_alone(tmp_path):
     tracer = Tracer(tmp_path / "sssf.db", tmp_path / "events.jsonl", data_root=tmp_path)
     tracer.session_start("a1b2c3d4", "engineer")

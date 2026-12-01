@@ -8,6 +8,8 @@ minted and printed so the next ADW can pick it up.
 `ensure` (and in trial.start), before any run row, worktree or agent exists. It reads the main checkout's repo.yaml, found
 without git's location variables (`worktree.main_checkout`). An agentless launch (adw_quality)
 gets `host_checks` instead: it refuses to run the repo's checks on a run's code.
+An agentless launch that names an existing run is a recheck: it is refused while `worktree.live_runs`
+lists the run, and its tracer never writes the run's status or ends the run's process rows.
 
 `ensure` calls `sandbox.prepare` (the SDK fetch and re-exec) before `worktree.enter`, for a
 resume without the flag too, so the re-exec runs from the launch folder, not a run's worktree.
@@ -76,10 +78,10 @@ def _report_stops_plainly(run: Run) -> None:
     sys.excepthook = hook
 
 
-def _start(cfg: SSSFConfig, adw_id: str, place: dict | None) -> tuple[Tracer, Run]:
+def _start(cfg: SSSFConfig, adw_id: str, place: dict | None, recheck: bool = False) -> tuple[Tracer, Run]:
     tracer = Tracer(cfg.observability.db,
                     f"{cfg.defaults.data_root}/sessions/{adw_id}/events.jsonl",
-                    data_root=cfg.defaults.data_root)
+                    data_root=cfg.defaults.data_root, recheck=recheck)
     run = Run(cfg=cfg, adw_id=adw_id, tracer=tracer, engineer=engineer_name())
     tracer.session_start(adw_id, run.engineer, adw_name=Path(sys.argv[0]).stem)
     # This process is the run. Record it before any phase opens, so a run that
@@ -124,6 +126,17 @@ def _db_path(db: str) -> str:
 
 class HostAgentsRefused(SystemExit):
     """host_agents: false, and this launch would put its agents on this machine."""
+
+
+class RecheckRefused(SystemExit):
+    """The run named by a recheck's --adw-id is still going."""
+
+
+def _refuse_live_recheck(db: str, adw_id: str) -> None:
+    if adw_id in worktree.live_runs(db):
+        raise RecheckRefused(
+            f"run {adw_id} is still going, so it can't be rechecked now. Wait for it, or stop it with "
+            f"`{just(f'kill {adw_id}')}`. No check ran and nothing of the run was changed.")
 
 
 def host_agents(db: str, adw_id: str | None, sandbox_name: str | None) -> None:
@@ -196,7 +209,9 @@ def ensure(cfg: SSSFConfig, adw_id: str | None = None, use_worktree: bool = Fals
     `sandbox_name` as the flag, `none` included, and fills a missing one from
     repo.yaml (see choose_sandbox). `agentless` is for a chain that never calls an agent
     (adw_quality); every other launch is checked first against `host_agents: false`, before
-    anything else here, and an agentless one gets `host_checks` at the same point."""
+    anything else here, and an agentless one gets `host_checks` at the same point. An agentless launch that names an existing
+    run is a recheck: refused while `live_runs` lists the run, and its tracer never writes the run's
+    status or ends the run's process rows."""
     try:
         if repo_sandbox:
             sandbox_name = choose_sandbox(sandbox_name, cfg.observability.db, adw_id)
@@ -204,6 +219,11 @@ def ensure(cfg: SSSFConfig, adw_id: str | None = None, use_worktree: bool = Fals
             host_agents(cfg.observability.db, adw_id, sandbox_name)   # before a VM check, a worktree or a run row
         else:
             host_checks(cfg, adw_id)                                  # same point: no agent, but maybe an agent's code
+        # An agentless launch naming an existing run is a recheck: refused while the run is going.
+        recheck = agentless and bool(adw_id) and bool(worktree._query(
+            _db_path(cfg.observability.db), "select 1 from sessions where adw_id=?", adw_id))
+        if recheck:
+            _refuse_live_recheck(_db_path(cfg.observability.db), adw_id)
     except worktree.WorktreeError as error:     # git can't find the main checkout
         raise SystemExit(f"WorktreeError: {error}") from None
     adw_id = adw_id or new_id(8)
@@ -230,11 +250,13 @@ def ensure(cfg: SSSFConfig, adw_id: str | None = None, use_worktree: bool = Fals
         # Held until this run's process and worktree rows are written, so two
         # launches at once can't both count the other runs before either counts.
         with worktree.launching():
+            if recheck:
+                _refuse_live_recheck(_db_path(cfg.observability.db), adw_id)
             budget.check_launch(cfg)
             place = worktree.enter(cfg, adw_id, use_worktree)
             if place and sandbox_name and not place["resumed"]:
                 place["sandbox"] = sandbox_name
-            tracer, run = _start(cfg, adw_id, place)
+            tracer, run = _start(cfg, adw_id, place, recheck=recheck)
     except (worktree.WorktreeError, budget.LiveBudgetStop, budget.DailyBudgetStop,
             budget.MachineBudgetStop) as error:
         raise SystemExit(f"{type(error).__name__}: {error}") from None
@@ -264,6 +286,9 @@ def ensure(cfg: SSSFConfig, adw_id: str | None = None, use_worktree: bool = Fals
                 raise
     run.local_guard = guard
     run.console.session_started(adw_id, run.engineer)
+    if recheck:
+        run.console.note(f"rechecking run {adw_id}: these checks report their own result, and the run's "
+                         f"status stays {worktree._status(_db_path(cfg.observability.db), adw_id)}")
 
     def _agent_env() -> list:
         # The list agents.py gives each request, read from the run's tree. An invalid repo.yaml

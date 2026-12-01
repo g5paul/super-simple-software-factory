@@ -12,7 +12,9 @@ Phases: engineer(request) -> code(quality)
 Under `host_agents: false` in repo.yaml it refuses in a run's worktree, on a run's branch
 (`sssf/...`, or a detached HEAD at a commit only run branches hold) and with `--adw-id` naming a
 worktree run that worked on this machine: the checks would run an agent's code on this machine
-(session.host_checks). `--adw-id` naming a VM run reruns the checks in a new VM of that run.
+(session.host_checks). `--adw-id` naming a VM run reruns the checks in a new VM of that run. That
+recheck records its own result (`quality_recheck` in the trace), leaves the run's status as it was,
+and is refused while the run is still going.
 
 Under a VM the verified-tree binding is not ended, so `close()` refuses any commit that isn't the verified tree.
 """
@@ -50,6 +52,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("prompt", help="inline text or a path to a prompt file")
     parser.add_argument("--config", default="adws/adw_sssf_config/sssf.config.yaml")
-    parser.add_argument("--adw-id", default=None, help="join or pin an existing session")
+    parser.add_argument("--adw-id", default=None, help="recheck an existing run (its status is left alone), or pin a new session's id")
     args = parser.parse_args()
     sys.exit(main(utils.resolve_prompt(args.prompt), args.config, args.adw_id))

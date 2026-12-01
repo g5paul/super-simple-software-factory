@@ -99,7 +99,7 @@ document *ARGS:
     uv run adws/adw_document.py --config {{config}} "$@"
 
 # quality.py's checks, no agent: just quality "check after the SSSF update"
-# Under `host_agents: false` it refuses in a run's worktree, on a run's branch or with --adw-id of a worktree run.
+# Under `host_agents: false` it refuses in a run's worktree, on a run's branch or with --adw-id of a run that worked on this machine; --adw-id of a VM run rechecks it in a new VM.
 quality *ARGS:
     uv run adws/adw_quality.py --config {{config}} "$@"
 

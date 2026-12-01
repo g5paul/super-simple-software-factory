@@ -1,4 +1,5 @@
-"""Under `host_agents: false`, `just rebase` is refused, and `just quality` on a run's code.
+"""Under `host_agents: false`, `just rebase` is refused, and `just quality` on a run's code
+(a VM run named by `--adw-id` is rechecked in its VM, not refused).
 
 Reuses the rig of test_host_agents.py (the shipped sssf.config.yaml, real chains, a faked
 agent and VM).
@@ -11,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -18,10 +20,68 @@ import pytest
 
 from test_host_agents import OFF, REPO_YAML, Rig, git, host_run, rig, set_repo_yaml    # noqa: F401
 from test_host_agents import ADWS, agents, quality, session, worktree    # noqa: F401
+from test_host_agents import sandbox_mod
 
 import adw_worktree
 
 from test_adw_commit_messages import suite
+
+REAL_RUN_QUALITY = quality.run_quality     # the rig's fixture stubs it later
+
+
+class Box:
+    """A VM double that records every command, by the box's name."""
+
+    vm = "fake"
+
+    def __init__(self, log: list, name: str):
+        self.log, self.name = log, name
+
+    def run(self, command, *, cwd=None, env=None, timeout=None, shell=False, text=True):
+        self.log.append((self.name, command))
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    def open_verify(self):
+        return Box(self.log, "verify")
+
+    def mark_green(self, *a, **k):
+        pass
+
+    def close(self, stop=False):
+        pass
+
+
+def use_vm_box(rig: Rig, monkeypatch) -> tuple[list, list]:
+    """Call after the test's runs are made: the next launch opens a recording VM and runs the
+    real checks through it. Returns (every command by box name, every command through Local)."""
+    log: list = []            # what the real checks ran, by box name
+    local: list = []          # what the real checks ran through Local
+    everything: list = []     # every command of either kind, SSSF's own git reads included
+    through_local: list = []
+    monkeypatch.setattr(sandbox_mod, "_current", sandbox_mod.LOCAL)
+
+    def open_box(run, place, provider, asked):
+        rig.vms.append((provider, asked))
+        sandbox_mod.use(Box(everything, "run"))
+
+    def run_quality(run):
+        before, before_local = len(everything), len(through_local)
+        try:
+            return REAL_RUN_QUALITY(run)
+        finally:
+            log.extend(everything[before:])
+            local.extend(through_local[before_local:])
+
+    monkeypatch.setattr(session, "_open_sandbox", open_box)
+    monkeypatch.setattr(quality, "run_quality", run_quality)
+    real_local_run = sandbox_mod.Local.run
+
+    def local_run(self, command, **k):
+        through_local.append(command)
+        return real_local_run(self, command, **k)
+
+    monkeypatch.setattr(sandbox_mod.Local, "run", local_run)
+    return log, local
 
 
 @pytest.fixture
@@ -175,13 +235,73 @@ def test_quality_refuses_on_a_runs_branch(rig, checks):
     refuse(rig, checks)
 
 
-def test_quality_refuses_with_adw_id_naming_a_worktree_run(rig, checks):
+def test_quality_refuses_with_adw_id_naming_a_host_worktree_run(rig, checks):
     host_run(rig, "cccc0003")
-    vm_run(rig, "cccc0004")
     set_repo_yaml(rig.root, OFF)
     checks.clear()
-    for adw in ("cccc0003", "cccc0004"):
-        assert adw in refuse(rig, checks, cwd=rig.root, adw_id=adw)
+    assert "cccc0003" in refuse(rig, checks, cwd=rig.root, adw_id="cccc0003")
+
+
+def test_quality_rechecks_a_vm_run_in_its_vm(rig, monkeypatch):
+    vm_run(rig, "cccc0020")
+    set_repo_yaml(rig.root, OFF)
+    log, local = use_vm_box(rig, monkeypatch)
+    for branch in (None, "feature/x"):
+        if branch:
+            git("switch", "-q", "-c", branch, cwd=rig.root)
+        opened, seen = len(rig.vms), len(log)
+        assert rig.launch("adw_quality", "check", cwd=rig.root, adw_id="cccc0020") == 0
+        assert rig.vms[opened:] == [("openshell", None)]
+        ran = log[seen:]
+        assert ran and all(name == "verify" for name, _ in ran)
+        assert local == []
+
+
+def test_quality_refuses_adw_id_of_a_vm_run_from_a_runs_worktree(rig, checks):
+    host_run(rig, "cccc0021")
+    vm_run(rig, "cccc0022")
+    set_repo_yaml(rig.root, OFF)
+    checks.clear()
+    for adw in ("cccc0021", "cccc0022"):
+        refuse(rig, checks, cwd=rig.root / "adws/adw_data/worktrees" / adw, adw_id="cccc0022")
+
+
+@pytest.mark.parametrize("switch", [("sssf/cccc0023",), ("--detach", "sssf/cccc0023")])
+def test_quality_refuses_adw_id_of_a_vm_run_on_a_runs_branch(rig, checks, switch):
+    host_run(rig, "cccc0023")
+    vm_run(rig, "cccc0024")
+    set_repo_yaml(rig.root, OFF)
+    checks.clear()
+    git("worktree", "remove", "--force", "adws/adw_data/worktrees/cccc0023", cwd=rig.root)
+    git("switch", "-q", *switch, cwd=rig.root)
+    message = refuse(rig, checks, cwd=rig.root, adw_id="cccc0024")
+    assert "sssf/cccc0023" in message
+
+
+def test_quality_refuses_an_unrecorded_adw_id_from_a_runs_worktree(rig, checks):
+    adw = host_run(rig, "cccc0025")
+    set_repo_yaml(rig.root, OFF)
+    checks.clear()
+    refuse(rig, checks, cwd=rig.root / "adws/adw_data/worktrees" / adw, adw_id="eeee0002")
+
+
+def test_a_worktrees_repo_yaml_cannot_make_a_host_run_a_vm_run(rig, checks):
+    adw = host_run(rig, "cccc0026")
+    tree = rig.root / "adws/adw_data/worktrees" / adw
+    (tree / REPO_YAML).write_text("sandbox: openshell\n# the run's own say-so\n")
+    git("commit", "-aqm", "say vm", cwd=tree)
+    set_repo_yaml(rig.root, OFF)
+    checks.clear()
+    assert adw in refuse(rig, checks, cwd=rig.root, adw_id=adw)
+
+
+def test_run_code_refuses_a_record_with_an_unknown_sandbox(rig, monkeypatch):
+    cfg = cfg_here(rig)
+    for record in ({"sandbox": "docker"}, {"sandbox": ""}, {}):
+        monkeypatch.setattr(worktree, "recorded", lambda db, adw_id, r=record: r)
+        assert "cccc0027" in worktree.run_code(rig.root, cfg, cfg.observability.db, "cccc0027")
+    monkeypatch.setattr(worktree, "recorded", lambda db, adw_id: {"sandbox": "openshell"})
+    assert worktree.run_code(rig.root, cfg, cfg.observability.db, "cccc0027") == ""
 
 
 def test_quality_refuses_a_detached_head_at_a_runs_commit(rig, checks):

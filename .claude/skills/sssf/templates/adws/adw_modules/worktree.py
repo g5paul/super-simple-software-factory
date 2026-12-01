@@ -550,10 +550,15 @@ def _rebase_on_host(adw_id: str) -> None:
 
 def run_code(root: Path, cfg: SSSFConfig, db: str, adw_id: str | None) -> str:
     """What here is a run's code, as a short phrase for a refusal, or "" when nothing is.
-    Pure reads. In order: `--adw-id` naming a worktree run, a run's worktree folder, a run's
-    branch (`sssf/...`), a detached HEAD at a commit only run branches hold."""
-    if adw_id and recorded(db, adw_id) is not None:
-        return f"run {adw_id}, a worktree run named by --adw-id"
+    Pure reads. In order: `--adw-id` naming a worktree run that worked on this machine (a VM
+    run's checks go to a new VM of its own, so it goes on to the other tests), a run's
+    worktree folder, a run's branch (`sssf/...`), a detached HEAD at a commit only run
+    branches hold."""
+    if adw_id:
+        from . import sandbox                      # lazy, as set_up does
+        record = recorded(db, adw_id)
+        if record is not None and record.get("sandbox") not in sandbox.PROVIDERS:
+            return f"run {adw_id}, a worktree run that worked on this machine, named by --adw-id"
     here = Path.cwd().resolve()
     folders = [(root / cfg.defaults.data_dir / "worktrees").resolve()]
     for (payload,) in _query(db, "select payload_json from events where name='worktree'"):

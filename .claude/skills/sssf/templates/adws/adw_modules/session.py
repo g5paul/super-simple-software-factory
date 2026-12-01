@@ -160,7 +160,8 @@ def host_checks(cfg: SSSFConfig, adw_id: str | None) -> None:
     """Refuse an agentless launch (adw_quality) that would run the repo's checks on this
     machine on a run's code, when repo.yaml says `host_agents: false`. No agent runs, but
     the code is an agent's. What counts as a run's code is worktree.run_code. Read from the
-    main checkout's repo.yaml, as host_agents reads it. A chain's own quality phase calls
+    main checkout's repo.yaml, as host_agents reads it. `--adw-id` naming a VM run is not
+    refused by itself: `ensure` sends its checks to a VM. A chain's own quality phase calls
     plan_checks.verify in its own process and never comes here."""
     root = budget._root()
     try:
@@ -173,10 +174,13 @@ def host_checks(cfg: SSSFConfig, adw_id: str | None) -> None:
     if not what:
         return
     path = repo_settings.PATH
+    recheck = just('quality "<why>" --adw-id <adw_id>')
     raise HostAgentsRefused(
         f"host_agents: false in {path} keeps every agent in a VM, and {Path(sys.argv[0]).stem} would "
         f"run the repo's checks on this machine on {what}: code an agent wrote. No check ran. The "
-        f"run's own chain checks it in its VM. To check it here, review the run's diff, land it with "
+        f"run's own chain checks it in its VM. A run that worked in a VM can be rechecked in a new "
+        f"VM with `{recheck}` from the main checkout on your own "
+        f"branch. To check it here, review the run's diff, land it with "
         f"`{just('merge <adw_id>')}`, then run the checks on your own branch. Or set host_agents: true "
         f"in {path} in a commit; that is the engineer's call.")
 

@@ -11,7 +11,8 @@ Phases: engineer(request) -> code(quality)
 
 Under `host_agents: false` in repo.yaml it refuses in a run's worktree, on a run's branch
 (`sssf/...`, or a detached HEAD at a commit only run branches hold) and with `--adw-id` naming a
-worktree run: the checks would run an agent's code on this machine (session.host_checks).
+worktree run that worked on this machine: the checks would run an agent's code on this machine
+(session.host_checks). `--adw-id` naming a VM run reruns the checks in a new VM of that run.
 
 Under a VM the verified-tree binding is not ended, so `close()` refuses any commit that isn't the verified tree.
 """

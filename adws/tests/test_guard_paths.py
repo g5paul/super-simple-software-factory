@@ -69,10 +69,21 @@ LISTED = [
     MODULES + "checkout.py",
     TESTS + "test_main_env.py",
     TESTS + "test_secret_commits.py",
+    SKILL + "scripts/install.py",
+    SKILL + "templates/githooks/pre-push",
+    SKILL + "pytest.ini",
+    SKILL + "pyproject.toml",
+    SKILL + "conftest.py",
+    SKILL + "**/conftest.py",
 ]
 
+# Listed so that creating one is refused; none exists in the hub.
+ABSENT = {SKILL + "pyproject.toml", SKILL + "conftest.py", SKILL + "**/conftest.py"}
+
 # A concrete path to try for each entry; each folder gets a file that exists and a new one.
-PATHS = [p for p in LISTED if not p.endswith("/")] + [FOLDER + "execve-denial-event.json",
+PATHS = [p for p in LISTED if not p.endswith("/") and "*" not in p] + [TESTS + "conftest.py",
+                                                       TESTS + "deep/new/conftest.py",
+FOLDER + "execve-denial-event.json",
                                                        FOLDER + "brand-new.json",
                                                        SUBAGENTS + "driver.mjs",
                                                        SUBAGENTS + "brand-new.mjs",
@@ -94,10 +105,10 @@ def ok(path: str, name: str) -> bool:
     return permissions.permitted(path, agent(name), CFG)
 
 
-def test_the_list_has_36_entries_and_each_exists_in_the_hub():
-    assert len(LISTED) == 41 and len(set(LISTED)) == 41
+def test_the_list_has_47_entries_and_each_exists_in_the_hub_unless_it_guards_a_new_file():
+    assert len(LISTED) == 47 and len(set(LISTED)) == 47
     for entry in LISTED:
-        assert (ROOT / entry).exists(), entry
+        assert (ROOT / entry).exists() == (entry not in ABSENT), entry
 
 
 def test_every_listed_entry_is_protected_and_the_guard_modules_are_listed():
@@ -131,7 +142,7 @@ def test_the_guard_builder_may_change_every_listed_path(path):
 @pytest.mark.parametrize("name", ["builder", "ticket_builder"])
 @pytest.mark.parametrize("path", [
     MODULES + "worktree.py", MODULES + "agents.py", TESTS + "test_worktree.py",
-    TESTS + "test_budget.py", TESTS + "conftest.py", TESTS + "fixtures/cc_turn3.jsonl",
+    TESTS + "test_budget.py", TESTS + "fixtures/cc_turn3.jsonl",
     SKILL + "SKILL.md", "docs/sssf.md", "README.md"])
 def test_a_feature_builder_still_changes_the_skill_off_the_list_and_docs(name, path):
     assert ok(path, name)
@@ -148,7 +159,7 @@ def test_the_planner_still_writes_specs_and_the_documenter_the_docs():
     "adws/adw_guard_change.py", "adws/adw_sssf_config/sssf.config.yaml",
     "adws/adw_modules/permissions.py", "adws/tests/test_guard_paths.py",
     ".claude/agents/bypass-reviewer.md", ".claude/settings.json", "CLAUDE.md", "specs/x.md",
-    "justfile", ".githooks/pre-push"])
+    "justfile", ".githooks/pre-push", "pytest.ini", "conftest.py", "pyproject.toml"])
 def test_the_rest_of_the_protected_paths_stay_refused(name, path):
     assert not ok(path, name)
 

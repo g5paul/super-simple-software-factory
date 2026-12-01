@@ -50,6 +50,12 @@ defaults:
     - GLOSSARY.md
     - GLOSSARY-MAP.md
     - docs/adr/
+    # pytest's config for the hub's own tests (chain_test runs `pytest adws/tests`
+    # from the root): a new conftest.py or plugin dependency could skip a guard
+    # test without touching it.
+    - pytest.ini
+    - conftest.py
+    - pyproject.toml
     # The guard code SSSF ships, the tests that pin it and the fixtures those tests read.
     # Only guard_builder names them, so only the guard-change chain changes them. A new guard
     # module, test or fixture is unprotected until it is added here and to guard_builder.
@@ -94,6 +100,19 @@ defaults:
     - .claude/skills/sssf/templates/adws/adw_modules/checkout.py
     - .claude/skills/sssf/tests/test_main_env.py
     - .claude/skills/sssf/tests/test_secret_commits.py
+    # Shipped files that can weaken the guard without being guard code: install.py copies
+    # every guard module into a project, the pre-push template is a project's last check,
+    # and the skill's pytest config and conftest.py files can skip a listed test (the
+    # absent ones are listed so a new one is refused). Left off, each changing with
+    # feature work: the chain scripts (templates/adws/adw_*.py), git_helper.py, the
+    # justfile template and templates/container/. They reach the guard only through a
+    # listed module or test, which this list still holds (2026-11-30).
+    - .claude/skills/sssf/scripts/install.py
+    - .claude/skills/sssf/templates/githooks/pre-push
+    - .claude/skills/sssf/pytest.ini
+    - .claude/skills/sssf/pyproject.toml
+    - .claude/skills/sssf/conftest.py
+    - .claude/skills/sssf/**/conftest.py
   rate_limit_stop: 0.8                 # stop before an agent starts once a usage window (5-hour, where the plan has one, or 7-day) is this full, and stop any call once the account moves onto usage credits; null = off for both
   # Hub: a guard run makes up to three Opus bypass reviews at up to $5 each, and from 2026-11-13
   # its planner is Fable at up to $4 a call, so the cap went from $20 to $30.
@@ -306,6 +325,12 @@ agents:
       - .claude/skills/sssf/templates/adws/adw_modules/checkout.py
       - .claude/skills/sssf/tests/test_main_env.py
       - .claude/skills/sssf/tests/test_secret_commits.py
+      - .claude/skills/sssf/scripts/install.py
+      - .claude/skills/sssf/templates/githooks/pre-push
+      - .claude/skills/sssf/pytest.ini
+      - .claude/skills/sssf/pyproject.toml
+      - .claude/skills/sssf/conftest.py
+      - .claude/skills/sssf/**/conftest.py
     tools:
       - read
       - grep

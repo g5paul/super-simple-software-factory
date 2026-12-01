@@ -1,57 +1,30 @@
-# `just kill` whole-command-line plan (session 668dab12)
+# Make `just kill` read the whole command line, and fix two tests on Python 3.12
 
-## Status: plan only
+Session `668dab12`. Spec: `specs/668dab12_kill-whole-command-line.md`.
 
-This change adds one file: `specs/668dab12_kill-whole-command-line.md` (179 lines, new). It is a plan for the fix, not the fix. The diff changes no source, test, config, or reference doc. Nothing below describes shipped behaviour yet.
+This write-up replaces the run's own. The run's documenter saw only the plan file, because the `changes` phase leaves out `adws/` and `.claude/skills/sssf/`, and in the hub that is the whole change (`docs/open.md` has the row).
 
-The original request asked for five code and doc changes. None of them is in this diff:
+## What was wrong
 
-1. `kill._live` passes `-ww` to `ps`.
-2. A new `test_kill.py` test pins it by setting `COLUMNS=40`.
-3. The `sitecustomize` case in `test_host_python.py` skips when the interpreter already imports a `sitecustomize` from outside the venv.
-4. The deep-chain test in `test_rollback_no_programs.py` removes its own 1500-level chain before pytest's cleanup.
-5. `references/observability.md` says `just kill` reads the whole command line.
+Under Ubuntu's `/usr/bin/python3.12`, six skill tests failed. Under uv's 3.13 they passed. There were three causes.
 
-## The problem the plan addresses
+1. **`kill._live` read a cut-off command line.** It ran `ps -o stat= -o etime= -o args= -p <pid>` with no width flag. Inside pytest under 3.12, `ps` cut each row at 80 columns. Why 3.12 and not 3.13 isn't known: same `ps`, same environment, no terminal on any stream. The cut line lost the script name, so `identify` refused to stop the process ("its command is now '.../bin/python /tmp/pyte', not adw_fake.py"). Three `test_kill.py` tests failed on it. The stand-ins `kill` left running then failed `conftest.py`'s leftover-process check, which reported at the session's last test (`test_worktree.py`, in the full suite). Outside the tests it failed safe, but `just kill` could refuse to stop a live run with a long command line.
+2. **Ubuntu ships its own `sitecustomize.py`** in `/usr/lib/python3.12/`, which comes before a venv's `site-packages` on `sys.path`. The `sitecustomize` case of `test_startup_code_no_longer_reaches_the_answer` planted one in a venv and its control step never saw it load.
+3. **pytest couldn't delete the deep-folder test's chain.** `test_a_very_deep_folder_chain_is_unread_not_a_crash` passed, then pytest's end-of-session temp cleanup removed its 1500-level chain with `shutil.rmtree`, which recurses once per level before 3.13. The `RecursionError` ended the session and hid pytest's summary.
 
-- `kill._live` runs `ps -o stat= -o etime= -o args= -p <pid>` with no width flag. Under some contexts procps-ng 4.0.4 cuts the row at 80 columns. The cut line loses the script name, so `kill` refuses to stop a live run with a long command line. Outside the tests this fails safe.
-- Under Ubuntu's `/usr/bin/python3.12`, three `test_kill.py` tests fail, two tests in `test_host_python.py` and `test_rollback_no_programs.py` fail or error, and the session ends with a leftover-process error from `conftest.py`.
-- Causes, as measured in the plan:
-  - `sitecustomize`: `/usr/lib/python3.12/sitecustomize.py` precedes the venv's `site-packages` on `sys.path`, so a planted file never loads.
-  - Deep chain: pytest's temp cleanup uses `shutil.rmtree`, which recurses per level before Python 3.13 and raises `RecursionError`.
+## What changed
 
-## Measurements recorded in the plan
+- `kill._live` passes `-ww` to `ps`, so it gets the whole line whatever width `ps` picks. The name check, the age check and the messages are as before.
+- `test_kill.py` has two new tests that set `COLUMNS=40`: one reads a stand-in's command line through `_live`, one stops a recorded run through `kill`. Both fail against the old `kill.py`.
+- The `sitecustomize` case asks the venv's Python where it finds `sitecustomize`. When it finds one outside the venv, the case skips and names the file. The `pythonpath` and `pth` cases are unchanged.
+- The deep-folder test removes its chain in a `finally`, deepest level first, through `dir_fd`, so nothing deep is left for pytest's cleanup.
+- `test_verify_fresh_vm.py`: two plant tests ran pytest with `--confcutdir=/`, which makes pytest list `/`. The OpenShell VM refuses that, so one failed there on an unchanged tree. They now pass `--confcutdir="$TMPDIR"`. pytest still loads a `conftest.py` in that folder itself, so the plant still loads in the build VM and the tests still mean what they did.
+- `references/observability.md` says `just kill` reads the whole command line.
 
-These were taken on the unchanged tree in the planner's VM. They are not re-run by this write-up.
+## Checked
 
-- procps honours `COLUMNS` without `-ww`. With `COLUMNS=40`, `ps -o args= -p <pid>` returned 41 of 244 bytes. `ps -ww` returned all 244.
-- With `COLUMNS=40`, `kill._live` on `main` returned a truncated args string under both 3.13 and 3.12. A `COLUMNS=40` test is therefore red on `main` under either Python.
-- A venv made from `/usr/bin/python3.12` finds `/usr/lib/python3.12/sitecustomize.py` before anything is planted. Under 3.13 `find_spec('sitecustomize')` returns `None`.
-- On `main`, the four-file run under 3.12 gave `3 failed, 183 passed, 6 deselected, 2 errors`.
+On the host, the five changed or affected test files (`test_kill.py`, `test_host_python.py`, `test_rollback_no_programs.py`, `test_worktree.py`, `test_verify_fresh_vm.py`):
+- Ubuntu's 3.12: 210 passed, 1 skipped (the `sitecustomize` case, naming `/usr/lib/python3.12/sitecustomize.py`), with pytest's summary and no leftover-process error.
+- uv's 3.13: 211 passed.
 
-## Files
-
-- In this diff: `specs/668dab12_kill-whole-command-line.md` only.
-- Named by the plan as future edits, not changed here:
-  - `.claude/skills/sssf/templates/adws/adw_modules/kill.py`
-  - `.claude/skills/sssf/tests/test_kill.py`
-  - `.claude/skills/sssf/tests/test_host_python.py`
-  - `.claude/skills/sssf/tests/test_rollback_no_programs.py`
-  - `.claude/skills/sssf/references/observability.md`
-- The plan says not to touch `adws/`, `app_docs/`, `specs/`, or `tests/conftest.py`. The hub's installed `adws/adw_modules/kill.py` is protected and keeps the old `ps` call until the hub's SSSF install is updated.
-
-## How to verify (once the code lands)
-
-The plan's commands, run from `.claude/skills/sssf` with `-m 'not pushes and not host_only'`:
-
-1. Before the fix, the two new `test_kill.py` tests (`-k "narrow_ps or would_cut"`) fail. After the fix they pass.
-2. Under `uv run --python /usr/bin/python3.12 ...`, the four files pass. The session ends with pytest's summary, with no leftover-process error and no `RecursionError`. If it fails in pytest's cleanup of an old temp folder, clear `/var/tmp/pytest-of-1000` and rerun.
-3. Under the default 3.13, the same files pass.
-4. The `sitecustomize` case is `host_only`, so runs 2 and 3 deselect it. Run it directly with `-rs`. Expected under 3.12: 2 passed, 1 skipped, with the reason naming `/usr/lib/python3.12/sitecustomize.py`. Under 3.13: 3 passed.
-5. `test_a_reused_pid_running_something_else_is_left_alone` and `test_a_process_younger_than_its_row_is_left_alone` still pass.
-
-## Notes for the next engineer
-
-- Nothing in this diff has been run. The verification above is the plan's, not a result.
-- Step 5 of the plan (the `observability.md` sentence) depends on whether `just procs` calls `kill._live`. The plan asks the builder to check this first.
-- I searched `app_docs/` for `just kill`, `_live`, and `ps -o`. No existing write-up matches, so none describes the old `ps` call.
+The run's own full suite passed in the VM on its third verify round.

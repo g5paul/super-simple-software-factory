@@ -17,6 +17,8 @@ A pid can be reused once its process is gone, so each one is checked before it
 is signalled: its whole command line (`ps -ww`) has to name what was recorded (the chain's script,
 or the agent's binary), and it has to be at least as old as its trace row. A
 process that fails either check is left alone and reported.
+
+A row whose process is already gone is ended, so a dead recheck's row doesn't linger.
 """
 
 from __future__ import annotations
@@ -128,6 +130,7 @@ def kill(db: str, adw_id: str) -> list[str]:
                 f"Run `{just('kill')}` there."]
     report: dict[int, str] = {}
     signalled: list[tuple[str, int]] = []
+    gone: list[int] = []
     for kind, name, pid, command, started_at, _ in rows:
         label = f"{kind} {name} {pid}".replace("  ", " ")
         if pid < 0:
@@ -138,6 +141,7 @@ def kill(db: str, adw_id: str) -> list[str]:
         live = _live(pid)
         if live is None:
             report[pid] = f"{label}: already gone"
+            gone.append(pid)
             continue
         why = identify(kind, command, started_at, live)
         if why:
@@ -157,4 +161,10 @@ def kill(db: str, adw_id: str) -> list[str]:
     # finalized. Close the run so the trace stops saying it is in flight.
     if not _closed(db, adw_id) and all(_live(r[2]) is None for r in rows if r[0] == "adw"):
         Tracer(db, os.devnull).session_finish(adw_id, ok=False)
+    if gone:
+        # A row whose process is gone (a recheck killed with SIGKILL) is ended, so it doesn't
+        # linger in the trace. The run's status is not touched.
+        ender = Tracer(db, os.devnull)
+        for pid in gone:
+            ender.process_end(adw_id, pid)
     return [report[row[2]] for row in rows]

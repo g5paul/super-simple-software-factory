@@ -79,7 +79,7 @@ CREATE TABLE IF NOT EXISTS processes (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
   adw_id        TEXT REFERENCES sessions,
   kind          TEXT,                -- 'adw' (the workflow process) | 'agent' (a coding-agent child)
-  name          TEXT,                -- '' for the adw, the agent name for a child
+  name          TEXT,                -- '' for a chain, 'agentless' for a launch with no agent (adw_quality), the agent name for a child
   pid           INTEGER,
   command       TEXT,                -- what the pid was, so a recycled pid is not killed by mistake
   started_at    TEXT, ended_at TEXT, -- ended_at NULL = believed alive

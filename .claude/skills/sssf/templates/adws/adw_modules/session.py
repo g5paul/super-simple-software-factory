@@ -8,8 +8,9 @@ minted and printed so the next ADW can pick it up.
 `ensure` (and in trial.start), before any run row, worktree or agent exists. It reads the main checkout's repo.yaml, found
 without git's location variables (`worktree.main_checkout`). An agentless launch (adw_quality)
 gets `host_checks` instead: it refuses to run the repo's checks on a run's code.
-An agentless launch that names an existing run is a recheck: it is refused while `worktree.live_runs`
-lists the run, and its tracer never writes the run's status or ends the run's process rows.
+An agentless launch that names an existing run is a recheck: it is refused while the run (worktree or not)
+or a recheck of it is live, and its tracer never writes the run's status or ends the run's process rows.
+That decision is made again under the launch lock (see `ensure`).
 
 `ensure` calls `sandbox.prepare` (the SDK fetch and re-exec) before `worktree.enter`, for a
 resume without the flag too, so the re-exec runs from the launch folder, not a run's worktree.
@@ -78,7 +79,8 @@ def _report_stops_plainly(run: Run) -> None:
     sys.excepthook = hook
 
 
-def _start(cfg: SSSFConfig, adw_id: str, place: dict | None, recheck: bool = False) -> tuple[Tracer, Run]:
+def _start(cfg: SSSFConfig, adw_id: str, place: dict | None, recheck: bool = False,
+           agentless: bool = False) -> tuple[Tracer, Run]:
     tracer = Tracer(cfg.observability.db,
                     f"{cfg.defaults.data_root}/sessions/{adw_id}/events.jsonl",
                     data_root=cfg.defaults.data_root, recheck=recheck)
@@ -86,7 +88,7 @@ def _start(cfg: SSSFConfig, adw_id: str, place: dict | None, recheck: bool = Fal
     tracer.session_start(adw_id, run.engineer, adw_name=Path(sys.argv[0]).stem)
     # This process is the run. Record it before any phase opens, so a run that
     # hangs in its first agent call is still killable by adw_id.
-    tracer.process_start(adw_id, "adw", "", os.getpid(),
+    tracer.process_start(adw_id, "adw", worktree.AGENTLESS if agentless else "", os.getpid(),
                          " ".join([Path(sys.argv[0]).name, *sys.argv[1:]]))
     if place and not place["resumed"]:
         tracer.event(EventRecord(adw_id=adw_id, phase_id="", type="log", name="worktree",
@@ -132,11 +134,35 @@ class RecheckRefused(SystemExit):
     """The run named by a recheck's --adw-id is still going."""
 
 
+class LiveRunRefused(SystemExit):
+    """A launch with agents named a run an agentless launch is working on."""
+
+
 def _refuse_live_recheck(db: str, adw_id: str) -> None:
-    if adw_id in worktree.live_runs(db):
+    if worktree.live_processes(db, adw_id):
         raise RecheckRefused(
-            f"run {adw_id} is still going, so it can't be rechecked now. Wait for it, or stop it with "
-            f"`{just(f'kill {adw_id}')}`. No check ran and nothing of the run was changed.")
+            f"run {adw_id}, or a recheck of it, is still going, so it can't be rechecked now. "
+            f"Wait for it, or stop it with `{just(f'kill {adw_id}')}`. "
+            "No check ran and nothing of the run was changed.")
+
+
+def _decide_under_lock(db: str, adw_id: str, named: bool, agentless: bool, recheck: bool) -> None:
+    """The recheck decision again, under the launch lock, where no other launch writes rows."""
+    if not named:
+        return
+    if agentless:
+        exists = bool(worktree._query(db, "select 1 from sessions where adw_id=?", adw_id))
+        if exists and not recheck:
+            raise RecheckRefused(
+                f"run {adw_id} started while this check was starting, so this is now a recheck of "
+                "it. Nothing was changed and no check ran; run the same command again to recheck it.")
+        if recheck:
+            _refuse_live_recheck(db, adw_id)
+    elif worktree.live_processes(db, adw_id, worktree.AGENTLESS):
+        raise LiveRunRefused(
+            f"a `just quality` run or recheck of {adw_id} is still going, so a run with agents can't "
+            f"use that id now. Wait for it, or stop it with `{just(f'kill {adw_id}')}`. "
+            "Nothing was changed.")
 
 
 def host_agents(db: str, adw_id: str | None, sandbox_name: str | None) -> None:
@@ -211,7 +237,9 @@ def ensure(cfg: SSSFConfig, adw_id: str | None = None, use_worktree: bool = Fals
     (adw_quality); every other launch is checked first against `host_agents: false`, before
     anything else here, and an agentless one gets `host_checks` at the same point. An agentless launch that names an existing
     run is a recheck: refused while `live_runs` lists the run, and its tracer never writes the run's
-    status or ends the run's process rows."""
+    status or ends the run's process rows. That decision is made again under the launch lock; a
+    recheck of any live run (worktree or not) is refused, a quality launch whose run appeared
+    meanwhile is refused, and a chain is refused while an agentless launch on its id is live."""
     try:
         if repo_sandbox:
             sandbox_name = choose_sandbox(sandbox_name, cfg.observability.db, adw_id)
@@ -226,6 +254,7 @@ def ensure(cfg: SSSFConfig, adw_id: str | None = None, use_worktree: bool = Fals
             _refuse_live_recheck(_db_path(cfg.observability.db), adw_id)
     except worktree.WorktreeError as error:     # git can't find the main checkout
         raise SystemExit(f"WorktreeError: {error}") from None
+    named = bool(adw_id)
     adw_id = adw_id or new_id(8)
     if sandbox_name:
         use_worktree = True
@@ -250,13 +279,12 @@ def ensure(cfg: SSSFConfig, adw_id: str | None = None, use_worktree: bool = Fals
         # Held until this run's process and worktree rows are written, so two
         # launches at once can't both count the other runs before either counts.
         with worktree.launching():
-            if recheck:
-                _refuse_live_recheck(_db_path(cfg.observability.db), adw_id)
+            _decide_under_lock(_db_path(cfg.observability.db), adw_id, named, agentless, recheck)
             budget.check_launch(cfg)
             place = worktree.enter(cfg, adw_id, use_worktree)
             if place and sandbox_name and not place["resumed"]:
                 place["sandbox"] = sandbox_name
-            tracer, run = _start(cfg, adw_id, place, recheck=recheck)
+            tracer, run = _start(cfg, adw_id, place, recheck=recheck, agentless=agentless)
     except (worktree.WorktreeError, budget.LiveBudgetStop, budget.DailyBudgetStop,
             budget.MachineBudgetStop) as error:
         raise SystemExit(f"{type(error).__name__}: {error}") from None

@@ -18,6 +18,7 @@ container session that mounts only the repo can still reach it.
 More than one can run at once, up to `max_worktree_runs` in repo.yaml. A
 lock in the git dir keeps two launches from both passing that count, and
 another keeps two merges, rebases, or discards from meeting in the checkout.
+Merge and rebase refuse while a recheck of the run (`just quality --adw-id`) is live.
 Under `host_agents: false` a rebase is refused, because it runs the run's code on this machine.
 
 Design: docs/designs/branch-per-run.md and parallel-worktree-runs.md in the
@@ -44,6 +45,7 @@ from .tracer import Tracer
 from .utils import GIT_NO_PROGRAMS, git_location_env, just, new_id
 
 BRANCH_PREFIX = "sssf/"
+AGENTLESS = "agentless"  # the `name` of an agentless launch's `adw` process row
 LOCK_SECONDS = 30
 LOCKED = {"launch": "launch", "land": "merge, rebase, or discard"}
 
@@ -223,7 +225,24 @@ def live_runs(db: str, exclude: str = "") -> list[str]:
                       "left join sessions s on s.adw_id = p.adw_id "
                       "where p.kind = 'adw' and p.ended_at is null and p.adw_id != ?", exclude)
     return sorted({adw_id for adw_id, pid, host, status in rows
-                   if (_alive(pid) if pid and (host or here) == here else status == "running")})
+                   if _row_alive(pid, host, status, here)})
+
+
+def _row_alive(pid: int, host: str | None, status: str | None, here: str) -> bool:
+    return _alive(pid) if pid and (host or here) == here else status == "running"
+
+
+def live_processes(db: str, adw_id: str, name: str | None = None) -> list[int]:
+    """Pids of the run's open `adw` process rows that are alive, as live_runs
+    counts alive, with no join on the `worktree` event: a plain run counts.
+    `name` narrows to rows of that name."""
+    here = socket.gethostname()
+    Tracer(db, os.devnull).conn.close()
+    rows = _query(db, "select p.pid, p.host, s.status, p.name from processes p "
+                      "left join sessions s on s.adw_id = p.adw_id "
+                      "where p.kind = 'adw' and p.ended_at is null and p.adw_id = ?", adw_id)
+    return sorted(pid for pid, host, status, pname in rows
+                  if (name is None or pname == name) and _row_alive(pid, host, status, here))
 
 
 def live_spend(db: str) -> dict[str, float]:
@@ -240,7 +259,7 @@ def live_spend(db: str) -> dict[str, float]:
                       "where p.kind = 'adw' and p.ended_at is null")
     spent: dict[str, float] = {}
     for adw_id, pid, host, status, cost in rows:
-        if _alive(pid) if pid and (host or here) == here else status == "running":
+        if _row_alive(pid, host, status, here):
             spent[adw_id] = max(spent.get(adw_id, 0.0), float(cost))
     return spent
 
@@ -414,8 +433,19 @@ def _status(db: str, adw_id: str) -> str | None:
 
 
 def merge(cfg: SSSFConfig, adw_id: str, ff_only: bool = False) -> str:
-    with locked("land", f"the merge of {adw_id}"):
+    # The launch lock is held for the whole merge, so a recheck can't start between
+    # the check and the worktree's removal. Order is land, then launch, everywhere.
+    with locked("land", f"the merge of {adw_id}"), locked("launch", f"the merge of {adw_id}"):
         return _merge(cfg, adw_id, ff_only)
+
+
+def _refuse_during_recheck(db: str, adw_id: str, doing: str) -> None:
+    pids = live_processes(db, adw_id)
+    if pids:
+        raise WorktreeError(
+            f"a recheck of run {adw_id} (`just quality --adw-id`) is still going "
+            f"(pid {', '.join(map(str, pids))}), so {doing} did not start and nothing was changed. "
+            f"Wait for it, or stop it with `{just(f'kill {adw_id}')}`.")
 
 
 def _merge(cfg: SSSFConfig, adw_id: str, ff_only: bool) -> str:
@@ -442,6 +472,7 @@ def _merge(cfg: SSSFConfig, adw_id: str, ff_only: bool) -> str:
         raise WorktreeError(
             f"run {adw_id} is {status}, and only a successful run merges through this recipe. "
             f"To take its work anyway, merge {branch} yourself with git.")
+    _refuse_during_recheck(db, adw_id, f"the merge of {adw_id}")
     current = git("rev-parse", "--abbrev-ref", "HEAD", cwd=root).stdout.strip()
     if current != launch:
         raise WorktreeError(f"run {adw_id} merges into {launch}, but {current} is checked out. "
@@ -603,6 +634,8 @@ def _rebase(cfg: SSSFConfig, adw_id: str) -> str:
     if status != "success":
         raise WorktreeError(f"run {adw_id} is {status}, and only a successful run is rebased "
                             "through this recipe.")
+    with locked("launch", f"the rebase of {adw_id}"):
+        _refuse_during_recheck(db, adw_id, f"the rebase of {adw_id}")
     if dirty(path):
         raise WorktreeError(f"{path} has uncommitted changes. Commit or remove them first.")
     old = git("rev-parse", "--short", "HEAD", cwd=path).stdout.strip()

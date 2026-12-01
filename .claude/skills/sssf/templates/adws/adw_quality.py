@@ -14,7 +14,9 @@ Under `host_agents: false` in repo.yaml it refuses in a run's worktree, on a run
 worktree run that worked on this machine: the checks would run an agent's code on this machine
 (session.host_checks). `--adw-id` naming a VM run reruns the checks in a new VM of that run. That
 recheck records its own result (`quality_recheck` in the trace), leaves the run's status as it was,
-and is refused while the run is still going.
+and is refused while the run (worktree or not) or another recheck of it is still going.
+`just merge` and `just rebase` refuse while the recheck runs. An `--adw-id` whose run starts
+while this launch is starting is refused: run it again.
 
 Under a VM the verified-tree binding is not ended, so `close()` refuses any commit that isn't the verified tree.
 """

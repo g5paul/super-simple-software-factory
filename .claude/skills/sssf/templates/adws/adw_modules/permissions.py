@@ -61,7 +61,9 @@ root, or a head that doesn't descend from the last sync is refused outright. An
 its entries, until the next full commit passes (`run.taken`); an agent that runs
 again does not get it back. A protected path is matched in every spelling a
 case-insensitive checkout takes for it (see `_folds_to`). A
-refused local commit is undone with the tree kept; a refused VM bundle lands
+refused local commit is undone with the tree kept (a commit of uv.toml,
+.python-version, .python-versions or a .venv path is refused too, as a secret is, because
+uv loads them on the host); a refused VM bundle lands
 nothing. A path with a `.git` component never passes, and neither does one with a
 component over 255 code points.
 
@@ -984,6 +986,26 @@ def _secret(path: str, patterns) -> bool:
     return secret_files.is_default(name) or secret_files._matches(name, path, list(patterns))
 
 
+# Files uv reads from the folder it runs in and every folder above it. Once an agent's
+# commit holds one, the host loads it: a recipe run in the worktree, `just rebase`, and
+# every recipe after `just merge`. A .python-version or a .venv names the interpreter.
+# Each name here equals its own `_fold_part`, so the lower-case spelling is the folded one.
+_UV_HOST_NAMES = frozenset({"uv.toml", ".python-version", ".python-versions"})
+_UV_HOST_FOLDER = ".venv"
+UV_HOST_WHY = ("uv loads this file on the host, so no agent's commit may hold it; "
+               "commit it yourself if it is yours")
+
+
+def _uv_host_file(path: str) -> bool:
+    """Whether uv on the host would load `path`: a file named uv.toml, .python-version
+    or .python-versions, or anything with a .venv component, at any depth, in any
+    spelling a case-insensitive checkout takes for it (`_fold`)."""
+    if _too_long(path):
+        return False
+    parts = _fold(path)
+    return bool(parts) and (parts[-1] in _UV_HOST_NAMES or _UV_HOST_FOLDER in parts)
+
+
 def _in_carried(repo, carried: str, path: str, status: str, mode: str, sha: str) -> bool:
     out = _host_read(repo, ["--literal-pathspecs", "ls-tree", "-z", carried, "--", path])
     entry = out.decode("utf-8", "surrogateescape").split("\0")[0]
@@ -1040,6 +1062,8 @@ def judge_commits(repo, base: str, tip: str, cfg: SSSFConfig, agents, *, only=No
                   taken=()) -> list[tuple[str, list[str]]]:
     """Judge every commit from `base` (exclusive) to `tip`, by host git alone.
     A `wrote` path (path -> blob id) passes only when the commit holds that blob there.
+    A secret-named path, and a uv host file (uv.toml, .python-version, .python-versions,
+    anything under .venv), is refused whatever the grants, unless `carried` holds it.
 
     Returns `(commit, refused paths or one shape reason)` pairs, `[]` when all pass.
     A git failure raises GitFailed, which callers treat as a refusal. A shape
@@ -1069,9 +1093,9 @@ def judge_commits(repo, base: str, tip: str, cfg: SSSFConfig, agents, *, only=No
         bad = []
         for path, status, mode, new in _diff_paths(repo, parent, commit):
             ok = not _in_git_dir(path) and not _too_long(path)
-            if ok and _secret(path, patterns):
+            if ok and (_secret(path, patterns) or _uv_host_file(path)):
                 # No agent's grant lifts this. Only a path the local checkout already
-                # held, byte for byte (`carried`), is excused from the secret rule.
+                # held, byte for byte (`carried`), is excused from these two rules.
                 ok = bool(carried and _in_carried(repo, carried, path, status, mode, new))
             if ok and only is not None:
                 ok = _inside(path, only)
@@ -1094,7 +1118,8 @@ def refusal_text(refused: list[tuple[str, list[str]]]) -> str:
     lines = []
     for sha, paths in refused[:REF_COMMITS_SHOWN]:
         for path in paths[:REF_PATHS_SHOWN]:
-            lines.append(f"  - {_said_line(f'{sha[:12]} {path}')}")
+            why = f" ({UV_HOST_WHY})" if _uv_host_file(path) else ""
+            lines.append(f"  - {_said_line(f'{sha[:12]} {path}')}{why}")
         if len(paths) > REF_PATHS_SHOWN:
             lines.append(f"  - {sha[:12]}: and {len(paths) - REF_PATHS_SHOWN} more")
     if len(refused) > REF_COMMITS_SHOWN:

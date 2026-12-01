@@ -17,6 +17,9 @@ Then it runs repo.yaml's export_checks in the export's own tree.
 It refuses when the tree has uncommitted changes to tracked files, or when
 export/<name> exists and --replace isn't given.
 
+Its git runs no hook, the engineer's own included, so a `pre-commit` formatter does
+not run on the export's commits.
+
 It builds export/<name> and changes nothing else: no push, no fetch, and the
 feature's own branch is untouched. Design: docs/designs/upstream-patches.md.
 """
@@ -54,9 +57,14 @@ def is_sssf_file(path: str) -> bool:
     return path.startswith(SSSF_FOLDERS) or path in SSSF_FILES or RECORD.fullmatch(path) is not None
 
 
+# An export replays an agent's commits, so under a relative core.hooksPath the replayed
+# tree would supply the hook and it would run on the host. No git here runs a hook.
+GIT = ("git", "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null")
+
+
 def _git(*args: str, cwd: Path | None = None, input: bytes | None = None,
          env: dict | None = None) -> str:
-    done = subprocess.run(["git", "-c", "core.fsmonitor=", *args], cwd=cwd, input=input,
+    done = subprocess.run([*GIT, *args], cwd=cwd, input=input,
                           capture_output=True, env=env)
     if done.returncode != 0:
         raise ExportError(f"git {' '.join(args)}: {done.stderr.decode(errors='replace').strip()}")
@@ -74,7 +82,7 @@ def _replay(sha: str, work: Path) -> bool:
     product = [p for p in _changed(sha) if not is_sssf_file(p)]
     if not product:
         return False
-    patch = subprocess.run(["git", "-c", "core.fsmonitor=", "diff-tree", "-p", "--binary", "--no-renames", f"{sha}^", sha,
+    patch = subprocess.run([*GIT, "diff-tree", "-p", "--binary", "--no-renames", f"{sha}^", sha,
                             "--", *product], capture_output=True, check=True).stdout
     try:
         _git("apply", "--3way", "--index", cwd=work, input=patch)

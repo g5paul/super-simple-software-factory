@@ -5,10 +5,14 @@
 ## Run it
 
 ```bash
-uv run .claude/skills/sssf/scripts/install.py
+sh .claude/skills/sssf/scripts/sssf_run.sh .claude/skills/sssf/scripts/install.py
 ```
 
-Run from the **target repo root** — the cwd is where everything lands. If the skill lives in your user scope, the path is `~/.claude/skills/sssf/scripts/install.py`.
+Run from the **target repo root** — the cwd is where everything lands. The skill's own `sssf_run.sh` launches the script without reading the folder's uv config; the repo has no `adws/sssf_run.sh` yet. If the skill lives in your user scope, use its path there:
+
+```bash
+sh ~/.claude/skills/sssf/scripts/sssf_run.sh ~/.claude/skills/sssf/scripts/install.py
+```
 
 If the repo's skill copy came from a git checkout, run the install with `SSSF_SOURCE=<that checkout's skill directory>` in front. The repo's own copy has no skill history, so without it `stamp.json` records no `skill` commit and the install prints `skill: unknown`.
 
@@ -41,7 +45,7 @@ The two `*_engineering` dirs mirror the two config keys of the same name: `promp
 
 Re-running is safe. `install.py` skips **every** file that already exists — your config, your prompts, and previously stamped code alike — and reports what it skipped, so a second run doubles as a drift check. `--force` overwrites ALL existing stamped files, including `sssf.config.yaml`, `quality.py`, and `prompt_engineering/`. To bring a repo up to a newer skill, use `--update` instead (next section).
 
-The stamped `justfile` loads the main checkout's `.env` with `set dotenv-command`, so it needs a `just` that knows that setting (1.59.0 is the version tested; the first version that has it is unconfirmed). An older `just` fails to parse the file ("unknown setting") and every recipe fails, `sssf-update` included: install a newer `just`, then run `uv run .claude/skills/sssf/scripts/install.py --update`. The command runs `adws/adw_modules/checkout.py` with the system `python3 -I` (3.9 or newer, no `uv`), from the justfile's folder, so from a run's worktree it still prints the main checkout's `.env`; in a bare repo with worktrees, or a linked worktree of a separate-git-dir repo, every recipe stops with a message naming the layout. When the command fails, `just kill`, `just discard` and every other recipe fail with `dotenv command ... failed`; `just --no-dotenv kill <adw_id>` (or `JUST_NO_DOTENV=true`) skips the step, and `kill` and `discard` need no key from `.env`.
+The stamped `justfile` loads the main checkout's `.env` with `set dotenv-command`, so it needs a `just` that knows that setting (1.59.0 is the version tested; the first version that has it is unconfirmed). An older `just` fails to parse the file ("unknown setting") and every recipe fails, `sssf-update` included: install a newer `just`, then run `sh .claude/skills/sssf/scripts/sssf_run.sh .claude/skills/sssf/scripts/install.py --update`. The command runs `adws/adw_modules/checkout.py` with the system `python3 -I` (3.9 or newer, no `uv`), from the justfile's folder, so from a run's worktree it still prints the main checkout's `.env`; in a bare repo with worktrees, or a linked worktree of a separate-git-dir repo, every recipe stops with a message naming the layout. When the command fails, `just kill`, `just discard` and every other recipe fail with `dotenv command ... failed`; `just --no-dotenv kill <adw_id>` (or `JUST_NO_DOTENV=true`) skips the step, and `kill` and `discard` need no key from `.env`.
 
 A repo's own `justfile`, `.env.sample` or `.githooks/pre-push`, there before SSSF, is skipped and recorded as kept, the same as `--update --keep` would record it. The first update leaves it alone, and it is only flagged again when the skill's template changes. A repo with its own justfile can load SSSF's recipes as a module instead: add `mod sssf 'sssf.just'` to it, then install or update. SSSF stamps its recipes into `sssf.just`, records it, and keeps it current on each update, like the rest of its code. Run them as `just sssf demo`, `just sssf sessions`, and so on. The repo's own recipes stay in its justfile, which SSSF never records or changes.
 
@@ -65,7 +69,7 @@ rsync -a --delete --exclude apps/visualizer/node_modules --exclude apps/visualiz
   /path/to/super-simple-software-factory/.claude/skills/sssf/ .claude/skills/sssf/
 
 # 2. update the stamped files
-uv run .claude/skills/sssf/scripts/install.py --update
+sh .claude/skills/sssf/scripts/sssf_run.sh .claude/skills/sssf/scripts/install.py --update
 ```
 
 `install.py` records a hash of every file it stamps in `adws/adw_sssf_config/stamp.json`. Commit that file with the install. `--update` uses it to decide:
@@ -84,9 +88,11 @@ A malformed `stamp.json` makes `--update` refuse before it writes anything, nami
 So a tuned roster, the real commands in `quality.py`, and edited prompts survive an update, and `!` appears only when the skill has something new for a file the repo changed. For each `!` file, choose one. Both are flags of `--update`, and both repeat:
 
 ```bash
-uv run .claude/skills/sssf/scripts/install.py --update --take <path>
-uv run .claude/skills/sssf/scripts/install.py --update --keep <path>
+just take <path>
+just keep <path>
 ```
+
+Under `mod sssf` the recipes are `just sssf take <path>` and `just sssf keep <path>`. With no `just`, use `sh adws/sssf_run.sh .claude/skills/sssf/scripts/install.py --update --take <path>` (or `--keep <path>`).
 
 
 - `--take <path>` replaces the repo's version with the skill's.
@@ -102,7 +108,7 @@ A repo installed before `stamp.json` existed has no record. Its first update rep
 
 Run the update the way the repo takes any change: on a short branch cut from the branch SSSF runs from, then fast-forward that branch to it and delete the short one. That branch is the one the last `Update SSSF` commit sits on (`git branch --contains $(git log --all --grep='Update SSSF' -1 --format=%h)`), which isn't always `main`: a repo may use `master`, or keep SSSF on a working branch ahead of its main. When it is a working branch, leave the repo's main alone. A repo whose own rules say otherwise follows its rules. Never run it while a chain is going: it refuses anyway.
 
-1. Resolve every `!` file with `--take` or `--keep`, then check with `uv run .claude/skills/sssf/scripts/install.py --update` until `to review` is 0. `just sssf-update` refuses here, since the files you resolved leave the tree dirty.
+1. Resolve every `!` file with `--take` or `--keep`, then check with `sh adws/sssf_run.sh .claude/skills/sssf/scripts/install.py --update` until `to review` is 0. `just sssf-update` refuses here, since the files you resolved leave the tree dirty.
 2. Read `git status` and `git diff`. Expect the files the update listed, `stamp.json`, and the skill copy under `.claude/skills/sssf/`. A file you did not expect is a question for the hub, not something to commit.
 3. If the update listed `repo.yaml`, bring in its new settings. For a `!` `repo.yaml`, copy in the skill's change first, keeping the repo's own values, then `--keep` it. Then decide each setting the repo's copy didn't have before, and give each a one-line comment saying why. These edits go into the update commit.
    - `max_worktree_runs`: how many worktree runs go at once. The default is 2. Is `quality.py` safe to run twice at the same moment? Two runs check in two folders at once, so a check that binds a fixed port, writes a fixed temp path, or uses one shared test database breaks the other run's checks. If it isn't safe, write 1.
@@ -143,7 +149,7 @@ Run the update the way the repo takes any change: on a short branch cut from the
 6. Run `sh adws/sssf_run.sh adws/adw_quality.py "check after the SSSF update"`. A block reported as `not configured` is still on its placeholder, and checks nothing until you wire it in `quality.py`.
    To run the skill's own tests too, such as the guard tests after a guard change, run this from `.claude/skills/sssf`: `uv run --python 3.13 --with pytest --with pydantic --with pyyaml --with python-dotenv --with rich pytest tests -q -p no:cacheprovider`. The tests import `adw_modules`, which needs every one of those packages. `--python 3.13` is the Python the hub tests the skill on. Without it, uv picks one from the repo's own pin or `requires-python`, and under 3.10 `test_openshell_gateway.py` can't import `tomllib`. The whole suite takes about 15 minutes, longer than a 10-minute tool call, so run it in the background, or run only the test files the update changed.
    Quality never starts an agent, so it cannot tell you the agents can still sign in. On a Claude Code roster, check that too, with the agents' own environment: `just login-check` (`just sssf login-check` with `mod sssf`). It runs the same check a chain runs before its first agent.
-7. If `repo.yaml` has `sandbox: openshell`, check the image: the first line of `uv run -q .claude/skills/sssf/scripts/openshell_image.py --print` is the tag this skill needs; the rest is the Containerfile. `podman image exists <tag>` says whether it's built. The tag hashes the Containerfile, so an update can change it. If the image isn't built, tell the engineer to run `just openshell-setup` before the next run; don't run it yourself.
+7. If `repo.yaml` has `sandbox: openshell`, check the image: the first line of `sh adws/sssf_run.sh .claude/skills/sssf/scripts/openshell_image.py --print` is the tag this skill needs; the rest is the Containerfile. `podman image exists <tag>` says whether it's built. The tag hashes the Containerfile, so an update can change it. If the image isn't built, tell the engineer to run `just openshell-setup` before the next run; don't run it yourself.
 8. Report the commit, the update's counts, the image check from step 7, the `max_worktree_runs` and `worktree_setup` you chose, anything flagged, the rule retest from step 4 if you ran one, and the quality result to the hub: the Claude session that works in the SSSF skill repo and sent the update ([onboard.md](onboard.md), "Two sessions"). With no hub session, report to the engineer.
 
 ## Run the operator session in a container
@@ -153,8 +159,8 @@ On the host, Claude Code's auto mode blocks the command that launches a chain, s
 It needs Podman. A pi roster also needs the host signed in to pi (`pi`, then `/login`, `openai`): the host keeps the sign-in, and each pi agent gets a one-hour token from it. A session needs Podman with pasta, the rootless default from Podman 5. Obs events from the container show on the host dashboard, because `127.0.0.1:43190` is forwarded. A pi extension must be inside the repo. If a run stops on a stored ChatGPT login, delete the `openai` entry from `~/.pi/agent/auth.json` inside the container.
 
 ```bash
-uv run .claude/skills/sssf/scripts/install.py --coding-agent claude_code --container   # new install
-uv run .claude/skills/sssf/scripts/install.py --container                              # add it to an installed repo
+sh .claude/skills/sssf/scripts/sssf_run.sh .claude/skills/sssf/scripts/install.py --coding-agent claude_code --container   # new install
+sh adws/sssf_run.sh .claude/skills/sssf/scripts/install.py --container                              # add it to an installed repo
 ```
 
 | File | What it does |

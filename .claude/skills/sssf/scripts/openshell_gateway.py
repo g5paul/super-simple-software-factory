@@ -5,8 +5,8 @@
 """Size the OpenShell gateway's VMs and restart it when that is safe.
 `just openshell-setup` runs both steps.
 
-    uv run <skill>/scripts/openshell_gateway.py size --config <gateway.toml>
-    uv run <skill>/scripts/openshell_gateway.py restart --config <gateway.toml>
+    sh adws/sssf_run.sh <skill>/scripts/openshell_gateway.py size --config <gateway.toml>
+    sh adws/sssf_run.sh <skill>/scripts/openshell_gateway.py restart --config <gateway.toml>
 
 `size` writes vcpus, mem_mib and overlay_disk_mib under [openshell.drivers.vm] and
 changes nothing else in the file. Each is the override if set, else the file's value

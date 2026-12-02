@@ -5,7 +5,7 @@
 """make_adw — generate a new one-shot ADW script from agents in the config.
 
 Usage:
-    uv run <skill>/scripts/make_adw.py --name review_docs --agents scout,builder
+    sh adws/sssf_run.sh <skill>/scripts/make_adw.py --name review_docs --agents scout,builder
 
 Each named agent becomes one agent phase, chained by envelope. Starter agents
 map to their concrete output types; unknown agents get GenericOutput (define a

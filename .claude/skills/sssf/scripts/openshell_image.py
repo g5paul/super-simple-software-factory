@@ -11,7 +11,7 @@ when repo.yaml sets it, else the Python uv picks in the repo), so the tag's hash
 covers both. `just openshell-setup` runs this. It refuses under a Python below its
 `requires-python`, naming the pin file that caused it.
 
-    uv run <skill>/scripts/openshell_image.py [--repo .] [--print]
+    sh adws/sssf_run.sh <skill>/scripts/openshell_image.py [--repo .] [--print]
 
 --print shows the tag and the Containerfile and runs no Podman. Without --print it
 refuses while SSSF_ADW_ID is set, as `just openshell-setup` does.

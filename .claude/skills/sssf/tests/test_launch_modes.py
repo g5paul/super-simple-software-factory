@@ -2,7 +2,7 @@
 
 Covers the modes of the template scripts, a new install's modes in git, a script run by
 its own path, `make_adw.py`'s output, the launcher's argument pass-through, and the docs
-(no bare `uv run adws/` launch left).
+(no bare `uv run adws/` launch left; the skill's own scripts are in `test_skill_script_launch.py`).
 
 Run from the skill root:
     uv run --with pytest --with pydantic --with pyyaml --with python-dotenv --with rich pytest tests/test_launch_modes.py

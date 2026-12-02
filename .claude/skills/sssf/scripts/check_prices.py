@@ -5,8 +5,8 @@ prices.json prices a Claude call SSSF killed mid-turn, and the dashboard's
 account panel prices transcripts with it. Nothing else notices when Anthropic
 changes a price, so run this now and then from the skill's source:
 
-    uv run .claude/skills/sssf/scripts/check_prices.py          # report
-    uv run .claude/skills/sssf/scripts/check_prices.py --write  # apply the page's prices
+    sh adws/sssf_run.sh .claude/skills/sssf/scripts/check_prices.py          # report
+    sh adws/sssf_run.sh .claude/skills/sssf/scripts/check_prices.py --write  # apply the page's prices
 
 It reads the page's text, not an API: each model's name is followed by its
 Read, Write, Input and Output prices, and Haiku's by a short and a long prompt

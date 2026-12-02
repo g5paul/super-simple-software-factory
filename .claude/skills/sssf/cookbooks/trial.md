@@ -15,7 +15,7 @@ A trial names its rosters. `main` is the repo's own `adws/adw_sssf_config/sssf.c
 A roster the repo doesn't have yet is added by the engineer's say-so:
 
 ```bash
-uv run .claude/skills/sssf/scripts/install.py --add-roster chatgpt    # or claude_code, or pi
+sh adws/sssf_run.sh .claude/skills/sssf/scripts/install.py --add-roster chatgpt    # or claude_code, or pi
 ```
 
 Then commit it. A Pi roster on ChatGPT needs `pi` signed in with `/login`, and `SSSF_PI_AUTH=subscription` in `.env`; the trial checks both and refuses without them. Ask the engineer to set either one; never set it yourself.

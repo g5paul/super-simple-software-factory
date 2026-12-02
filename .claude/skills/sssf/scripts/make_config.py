@@ -5,7 +5,7 @@
 """make_config — generate adws/adw_sssf_config/sssf.config.yaml with great defaults.
 
 Usage:
-    uv run <skill>/scripts/make_config.py [--force] [--coding-agent pi|claude_code] [--chatgpt]
+    sh adws/sssf_run.sh <skill>/scripts/make_config.py [--force] [--coding-agent pi|claude_code] [--chatgpt]
 """
 
 import argparse

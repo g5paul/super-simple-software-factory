@@ -5,9 +5,9 @@
 """/install — stamp the SSSF factory from the skill into the cwd. Idempotent.
 
 Usage:
-    uv run <skill>/scripts/install.py [--force] [--coding-agent pi|claude_code] [--chatgpt] [--container]
-    uv run <skill>/scripts/install.py --update [--take PATH ...] [--keep PATH ...]
-    uv run <skill>/scripts/install.py --add-roster chatgpt|claude_code|pi
+    sh <skill>/scripts/sssf_run.sh <skill>/scripts/install.py [--force] [--coding-agent pi|claude_code] [--chatgpt] [--container]
+    sh adws/sssf_run.sh <skill>/scripts/install.py --update [--take PATH ...] [--keep PATH ...]
+    sh adws/sssf_run.sh <skill>/scripts/install.py --add-roster chatgpt|claude_code|pi
 
 Stamps: adws/ (modules + starter ADWs), adws/adw_data/prompt_engineering/
 (the starter agents), adws/adw_sssf_config/sssf.config.yaml and repo.yaml, .env.sample,
@@ -40,6 +40,7 @@ import json
 import os
 import stat
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -205,6 +206,41 @@ def loads_module(root: Path) -> bool:
     """True when the repo's own justfile loads SSSF's recipes with `mod sssf`."""
     justfile = root / "justfile"
     return justfile.is_file() and MOD_LINE.search(justfile.read_text()) is not None
+
+
+REPO_SCRIPT = ".claude/skills/sssf/scripts/install.py"
+
+
+def _in_repo(root: Path) -> bool:
+    return Path(__file__).resolve() == (root / REPO_SCRIPT).resolve()
+
+
+def own_launch(root: Path) -> str:
+    """How to launch this install.py from `root` with no uv config read."""
+    here = Path(__file__).resolve()
+    in_repo = _in_repo(root)
+    script = REPO_SCRIPT if in_repo else shlex.quote(str(here))
+    if (root / "adws/sssf_run.sh").is_file():
+        launcher = "adws/sssf_run.sh"
+    elif in_repo:
+        launcher = ".claude/skills/sssf/scripts/sssf_run.sh"
+    else:
+        launcher = shlex.quote(str(here.parent / "sssf_run.sh"))
+    return f"sh {launcher} {script}"
+
+
+def review_commands(root: Path) -> tuple[str, str]:
+    """The take and keep lines the update prints for a file left to review."""
+    module = loads_module(root)
+    recipes = root / (MODULE if module else "justfile")
+    if _in_repo(root) and recipes.is_file():
+        text = recipes.read_text()
+        if (re.search(r"^take PATH:", text, re.MULTILINE)
+                and re.search(r"^keep PATH:", text, re.MULTILINE)):
+            j = "just sssf" if module else "just"
+            return f"{j} take <path>", f"{j} keep <path>"
+    launch = own_launch(root)
+    return f"{launch} --update --take <path>", f"{launch} --update --keep <path>"
 
 
 def sha256(path: Path) -> str:
@@ -528,7 +564,7 @@ def update(root: Path, default_roster: Path, take: set[str], keep: set[str]) -> 
         print("restore it from git, see who changed it, then run the update again:\n"
               f"  git checkout -- {STAMP}\n"
               f"  git log -- {STAMP}\n"
-              "  uv run .claude/skills/sssf/scripts/install.py --update", file=sys.stderr)
+              f"  {own_launch(root)} --update", file=sys.stderr)
         return 1
     files = record["files"]
     config = CONFIG
@@ -650,10 +686,9 @@ def update(root: Path, default_roster: Path, take: set[str], keep: set[str]) -> 
         print(f"        yours against the skill's: diff {src} {rel}")
     if review:
         print("  for each, one of:")
-        print("    uv run .claude/skills/sssf/scripts/install.py --update --take <path>"
-              "   # use the skill's version")
-        print("    uv run .claude/skills/sssf/scripts/install.py --update --keep <path>"
-              "   # keep yours, after copying in any skill change you want")
+        take_cmd, keep_cmd = review_commands(root)
+        print(f"    {take_cmd}   # use the skill's version")
+        print(f"    {keep_cmd}   # keep yours, after copying in any skill change you want")
     for line in gitignore:
         print(f"  + {line}")
     if removed:

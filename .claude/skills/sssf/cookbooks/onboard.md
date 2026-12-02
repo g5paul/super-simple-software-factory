@@ -35,7 +35,7 @@ It fits badly for exploratory work, for UI changes with no automated check, and 
 mkdir -p .claude/skills
 rsync -a --exclude apps/visualizer/node_modules --exclude apps/visualizer/dist \
   <skill source>/ .claude/skills/sssf/
-uv run .claude/skills/sssf/scripts/install.py --coding-agent claude_code
+sh .claude/skills/sssf/scripts/sssf_run.sh .claude/skills/sssf/scripts/install.py --coding-agent claude_code
 claude auth status            # must show a logged-in subscription account
 ```
 

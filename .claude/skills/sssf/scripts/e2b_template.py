@@ -17,7 +17,7 @@ root (`tar --no-same-owner`), and the build fails unless root owns every folder 
 each build, so rebuild the template to update it.
 
 Run from a repo whose .env has E2B_API_KEY:
-    uv run <skill>/scripts/e2b_template.py [--name sssf]
+    sh adws/sssf_run.sh <skill>/scripts/e2b_template.py [--name sssf]
 
 It refuses under a Python below its `requires-python`, naming the pin file that caused it.
 """

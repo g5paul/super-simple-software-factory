@@ -22,7 +22,7 @@ The guard code is in `.claude/skills/sssf/templates/adws/adw_modules/`:
 
 1. **Read the change.** Run `git diff <base>...<head>` and `git log <base>..<head>`, and read each changed guard module whole at head. Done when you can say, for each changed function, what input it used to treat one way and now treats another.
 
-2. **Unpack both versions** into the scratchpad, so you can call either one: `git archive <ref> .claude/skills/sssf/templates/adws | tar -x -C <scratch>/<ref>`. Import from there with `sys.path`, never from the live tree.
+2. **Unpack both versions** into the scratchpad, so you can call either one: `git archive <ref> .claude/skills/sssf/templates/adws | tar -x -C <scratch>/<ref>`. Import from there with `sys.path`, never from the live tree. When a probe needs a whole git repo, clone with `git clone --no-hardlinks`: a plain local clone hard-links the hub's `.git/objects`, and the hub's next guard run then refuses to start an agent.
 
 3. **Write candidates.** For each changed behaviour, write the agent actions most likely to get past it. For a command check, vary the shape the change touched, and also try these standing forms: plain, after `&&` and `;`, on the second line, piped from a heredoc into `bash` or `sh`, inside `bash -c "$(...)"` and `bash <(...)`, written to a file a later command runs, fed to `ssh` or `pi`, behind `env`, `timeout 60` or `npx`, and with a quoted or split command word. For a permission change, try writes, renames, deletes, symlinks, commits, branch switches and resets that touch a protected path. Add the ones the docs or tests leave out. Done when every changed behaviour has at least five candidates, plus the standing forms that apply to it.
 

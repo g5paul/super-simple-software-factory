@@ -1,11 +1,11 @@
-#!/usr/bin/env -S uv run
+#!/usr/bin/env -S sh -c 'exec sh "${0%/*}/sssf_run.sh" "$0" "$@"'
 # /// script
 # dependencies = ["pydantic", "python-dotenv", "pyyaml", "rich"]
 # ///
 """What remote VM runs have used of Vercel's and E2B's free allowances.
 
 Usage:
-    uv run adws/adw_sandbox_usage.py [other repos' traces ...] [--config adws/adw_sssf_config/sssf.config.yaml]
+    sh adws/sssf_run.sh adws/adw_sandbox_usage.py [other repos' traces ...] [--config adws/adw_sssf_config/sssf.config.yaml]
 
 Reads this repo's trace, plus any other trace named, since an allowance is
 shared by every repo using the same Vercel or E2B team. See

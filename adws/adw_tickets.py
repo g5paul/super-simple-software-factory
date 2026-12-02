@@ -1,11 +1,11 @@
-#!/usr/bin/env -S uv run
+#!/usr/bin/env -S sh -c 'exec sh "${0%/*}/sssf_run.sh" "$0" "$@"'
 # /// script
 # dependencies = ["pydantic", "python-dotenv", "pyyaml", "rich"]
 # ///
 """ADW Tickets — build an approved feature one ticket at a time, test-first.
 
 Usage:
-    uv run adws/adw_tickets.py .scratch/<feature>/ [--config adws/adw_sssf_config/sssf.config.yaml] [--adw-id a1b2c3d4] [--worktree] [--sandbox vercel|e2b|openshell|none]
+    sh adws/sssf_run.sh adws/adw_tickets.py .scratch/<feature>/ [--config adws/adw_sssf_config/sssf.config.yaml] [--adw-id a1b2c3d4] [--worktree] [--sandbox vercel|e2b|openshell|none]
 
 The engineer's half runs first, interactively, with mattpocock/skills:
 `grill-with-docs`, then `to-spec`, then `to-tickets` on the local markdown

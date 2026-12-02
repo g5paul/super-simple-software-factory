@@ -1,11 +1,11 @@
-#!/usr/bin/env -S uv run
+#!/usr/bin/env -S sh -c 'exec sh "${0%/*}/sssf_run.sh" "$0" "$@"'
 # /// script
 # dependencies = ["pydantic", "python-dotenv", "pyyaml", "rich"]
 # ///
 """Stop a run by adw_id: the chain first, then its coding agents.
 
 Usage:
-    uv run adws/adw_kill.py <adw_id> [--config adws/adw_sssf_config/sssf.config.yaml]
+    sh adws/sssf_run.sh adws/adw_kill.py <adw_id> [--config adws/adw_sssf_config/sssf.config.yaml]
 
 Each pid is checked against what the trace recorded before it is signalled,
 because pids get reused. The run ends `fail`. A worktree run keeps its branch

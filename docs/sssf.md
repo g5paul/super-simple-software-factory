@@ -79,7 +79,7 @@ Run a change to guard code through `adws/adw_guard_change.py`, on its own branch
 
 ```bash
 git checkout -b guard-<slug> main
-just guard-change specs/tasks/<task>.md      # uv run adws/adw_guard_change.py ...
+just guard-change specs/tasks/<task>.md      # adws/adw_guard_change.py ..., through the launcher
 ```
 
 The run goes through these steps:
@@ -162,7 +162,7 @@ The board names every repo. Before a screenshot or an export, tick "listed only"
 After the hub asks each project session to update, check their reports:
 
 ```bash
-just projects      # uv run adws/check_projects.py
+just projects      # adws/check_projects.py, through the launcher
 ```
 
 The script reads every project in the install registry except the hub. It fails a project in any of these cases:
@@ -184,7 +184,7 @@ The script and its tests are hub-only, like the guard-change chain.
 
 ## The four levers
 
-`just levers` (`uv run adws/levers.py`) prints one row per ISO week, across every repo in the install registry. It counts the levers `docs/research/thinking-in-threads.md` describes:
+`just levers` (`adws/levers.py` through the launcher) prints one row per ISO week, across every repo in the install registry. It counts the levers `docs/research/thinking-in-threads.md` describes:
 
 - runs, and the most at once;
 - minutes and agent tool calls per agent run;
@@ -202,7 +202,7 @@ The script only reads, and it's hub-only.
 
 ## What each feature cost
 
-`just features` (`uv run adws/features.py`) joins each repo's agent runs to the commits that reached its main line. The main line is the current branch, unless `--branch REPO=BRANCH` names another.
+`just features` (`adws/features.py` through the launcher) joins each repo's agent runs to the commits that reached its main line. The main line is the current branch, unless `--branch REPO=BRANCH` names another.
 
 - Runs that landed at one point are one feature, with its cost, run count and lead time. The script matches a rebased commit by patch-id, then by subject.
 - Runs that never landed are pending while a branch still holds them, and gone otherwise.
@@ -212,7 +212,7 @@ The script only reads, and it's hub-only.
 
 ## Phase times
 
-`just phase-times` (`uv run adws/phase_times.py`) reads every repo's trace and prints, per chain, the median and 90th percentile of each phase, of the whole run and of its cost, from the chain's last 50 successful runs. Numbered phases share a row, so `bypass_review_N` covers every round. Phases under a minute are left out unless you pass `--all`.
+`just phase-times` (`adws/phase_times.py` through the launcher) reads every repo's trace and prints, per chain, the median and 90th percentile of each phase, of the whole run and of its cost, from the chain's last 50 successful runs. Numbered phases share a row, so `bypass_review_N` covers every round. Phases under a minute are left out unless you pass `--all`.
 
 It then lists everything in the last 14 days that took more than twice its 90th percentile: a phase, a phase still running, a whole run, or a run's cost. A chain needs 10 successful runs before anything is judged, and nothing under a minute counts as slow. `--days`, `--factor`, `--history` and `--min-runs` change those numbers, and `--listed` works as in `levers.py`. `--json` prints the rows in seconds and each slow item with its ratio to the p90, for the factory page.
 

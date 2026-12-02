@@ -8,6 +8,7 @@ WAL mode so the UI can read while ADW processes write.
 from __future__ import annotations
 
 import json
+import os
 import socket
 import sqlite3
 from pathlib import Path
@@ -78,7 +79,7 @@ CREATE TABLE IF NOT EXISTS processes (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
   adw_id        TEXT REFERENCES sessions,
   kind          TEXT,                -- 'adw' (the workflow process) | 'agent' (a coding-agent child)
-  name          TEXT,                -- '' for the adw, the agent name for a child
+  name          TEXT,                -- '' for a chain, 'agentless' for a launch with no agent (adw_quality), the agent name for a child
   pid           INTEGER,
   command       TEXT,                -- what the pid was, so a recycled pid is not killed by mistake
   started_at    TEXT, ended_at TEXT, -- ended_at NULL = believed alive
@@ -108,10 +109,15 @@ MIGRATIONS = [("agent_sessions", "color", "TEXT"),
 
 
 class Tracer:
-    """Events to JSONL and SQLite. `event()` needs `data_root`: the jsonl append never follows a link."""
+    """Events to JSONL and SQLite. `event()` needs `data_root`: the jsonl append never follows a link.
 
-    def __init__(self, db_path: str | Path, events_jsonl: str | Path, data_root: str | Path | None = None):
+    `recheck` is for an agentless launch that rejoins an existing run: the tracer never writes the
+    run's `sessions` row, and records its result as a `quality_recheck` event instead."""
+
+    def __init__(self, db_path: str | Path, events_jsonl: str | Path, data_root: str | Path | None = None,
+                 recheck: bool = False):
         self.data_root = data_root
+        self.recheck = recheck
         ensure_dir(Path(db_path).parent)
         self.db_path = str(db_path)
         self.events_jsonl = Path(events_jsonl)
@@ -155,6 +161,8 @@ class Tracer:
 
     # ── sessions ────────────────────────────────────────────────────────────
     def session_start(self, adw_id: str, engineer: str, adw_name: str | None = None) -> None:
+        if self.recheck:
+            return   # the run's row exists, and a recheck leaves it alone
         self.conn.execute(
             "INSERT INTO sessions (adw_id, status, engineer, started_at) VALUES (?,?,?,?) "
             "ON CONFLICT(adw_id) DO UPDATE SET status='running'",
@@ -172,10 +180,19 @@ class Tracer:
                               (" + ".join(names), adw_id))
 
     def session_request(self, adw_id: str, request: str) -> None:
+        if self.recheck:
+            return
         self.conn.execute("UPDATE sessions SET request=? WHERE adw_id=?",
                           (request[:500], adw_id))
 
     def session_finish(self, adw_id: str, ok: bool) -> None:
+        """End the run. A recheck tracer instead records its result (`quality_recheck`) and ends
+        only its own process row; the run's status, phases and other process rows stay as they were."""
+        if self.recheck:
+            self.event(EventRecord(adw_id=adw_id, phase_id="", type="log", name="quality_recheck",
+                                   payload={"passed": ok}))
+            self.process_end(adw_id, os.getpid())
+            return
         self.conn.execute(
             "UPDATE sessions SET status=?, ended_at=? WHERE adw_id=?",
             ("success" if ok else "fail", now_iso(), adw_id),

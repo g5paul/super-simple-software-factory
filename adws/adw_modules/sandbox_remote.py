@@ -398,8 +398,9 @@ def require_sdk(provider: str, module: str, requirement: str) -> None:
     The chains don't declare it, so a run without --sandbox never fetches it.
     A sandbox run without it starts again once, under `uv run --with`. The start again
     happens in session.ensure's `sandbox.prepare`, before `worktree.enter`, so the working
-    folder is the launch folder. From inside a worktree it refuses: uv would read that
-    folder's uv.toml, .python-version and .env, which a VM run's agent can commit."""
+    folder is the launch folder. The start again passes --no-config and an absolute --python
+    (utils.own_uv_run), so uv reads no uv.toml, pin file or .venv. From inside a worktree it
+    still refuses: that folder's .env and sys.argv[0] are a VM run's agent's to commit."""
     try:
         importlib.import_module(module)
     except ImportError:
@@ -417,8 +418,10 @@ def require_sdk(provider: str, module: str, requirement: str) -> None:
             raise SystemExit(f"SSSF won't fetch {requirement} from inside the worktree {Path.cwd()}, "
                              "because uv would read that folder's config. Launch from the main "
                              f"checkout, {worktree.main_checkout()}.")
-        os.environ["SSSF_SANDBOX_SDK"] = "1"
-        os.execvp("uv", ["uv", "run", "--quiet", "--with", requirement, sys.argv[0], *sys.argv[1:]])
+        from .utils import own_uv_run
+        argv = own_uv_run("--quiet", "--with", requirement, sys.argv[0], *sys.argv[1:])
+        os.environ["SSSF_SANDBOX_SDK"] = "1"     # after the lookup, which can refuse
+        os.execvp("uv", argv)
 
 
 def _token() -> str:
@@ -489,16 +492,16 @@ def _bundle_head(data: bytes, synced: str) -> str:
 
 
 def _host_python(tree: Path, problems: list[str] | None = None) -> str:
-    """The Python, as major.minor, that the host's uv picks in the tree.
+    """The Python, as major.minor, that the host's first Python (no floor) gives.
     The VM's Python is `vm_python`, which prefers repo.yaml's `sandbox_python`.
 
-    Always called with the main checkout, never a run's worktree: an agent's commit can set
-    every file uv reads to pick a Python (`.python-version`, `.python-versions`, `.venv/`,
-    `uv.toml`, `pyproject.toml`), and `.python-version` can name a program. From the
-    main checkout those files and their parents are the engineer's; so are
-    `~/.config/uv/`, `/etc/uv/` and the environment (UV_PYTHON, UV_PYTHON_PREFERENCE,
-    UV_CONFIG_FILE, VIRTUAL_ENV, PATH ...), except UV_PROJECT_ENVIRONMENT, which a host
-    `just rebase` sets per run and which is dropped for this call.
+    No file in the checkout picks the interpreter: uv runs with `--no-config --no-project
+    --system`, so `.python-version`, `.python-versions`, `.venv/`, `uv.toml` and
+    `pyproject.toml` are not read, and PATH is cleaned of relative and empty entries
+    (utils.lookup_env), so no `python3` in the checkout runs. `tree` is only the working
+    folder. The environment (UV_PYTHON, UV_PYTHON_PREFERENCE, UV_CONFIG_FILE ...) is the
+    engineer's, except UV_PROJECT_ENVIRONMENT, which a host `just rebase` sets per run and
+    which is dropped for this call.
 
     The VM's uv would pick its own: a `.python-version` is often untracked,
     so the clone doesn't have it, and the VM's image has another Python. A
@@ -508,14 +511,19 @@ def _host_python(tree: Path, problems: list[str] | None = None) -> str:
     `problems`, when the answer isn't a major.minor."""
     problem = ""
     try:
-        extra = {}
-        if any(name in os.environ for name in UV_DROPPED):   # else the call is as it always was
-            extra["env"] = {k: v for k, v in os.environ.items() if k not in UV_DROPPED}
-        found = subprocess.run(["uv", "python", "find"], cwd=tree, capture_output=True,
-                               text=True, timeout=60, **extra)
+        from . import utils
+        env = utils.lookup_env({k: v for k, v in os.environ.items() if k not in UV_DROPPED})
+        if not env["PATH"]:
+            return ""
+        found = subprocess.run(list(utils.HOST_PYTHON_FIND), cwd=tree, capture_output=True,
+                               text=True, timeout=60, env=env)
         if found.returncode != 0:
             return ""
         interpreter = found.stdout.strip()
+        if not interpreter:
+            return ""
+        if not os.path.isabs(interpreter):
+            raise ValueError(f"not an absolute path: {interpreter[:ANSWER_MAX]!r}")
         version = subprocess.run([interpreter, "-I", "-S", "-c",
                                   "import sys; print('%d.%d' % sys.version_info[:2])"],
                                  capture_output=True, text=True, errors="replace", timeout=60)
@@ -536,8 +544,33 @@ def _host_python(tree: Path, problems: list[str] | None = None) -> str:
     return ""
 
 
-def vm_python(main: Path, problems: list[str] | None = None) -> str:
-    """repo.yaml's sandbox_python in the main checkout when set, else _host_python(main, problems).
+PIN_LINE = re.compile(r"(?:cpython-?|python)?(\d+)\.(\d+)(?:\.\d+)?", re.ASCII)
+
+
+def pinned_python(main: Path) -> tuple[str, str]:
+    """(major.minor, why) from the main checkout's `.python-version`, read as text only.
+    The first line that is neither blank nor a `#` comment counts. ("", "") when the file is
+    missing or has no such line; ("", reason) when the line is not a plain version. The
+    file's text is never passed to a program, and never put in the reason."""
+    try:
+        with open(main / ".python-version", "rb") as handle:
+            text = handle.read(4096).decode("utf-8", errors="replace")
+    except OSError:
+        return "", ""
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        found = PIN_LINE.fullmatch(line)
+        if found:
+            return f"{found.group(1)}.{found.group(2)}", ""
+        return "", ".python-version holds a line that is not a plain version like 3.12"
+    return "", ""
+
+
+def vm_python(main: Path, problems: list[str] | None = None, notes: list[str] | None = None) -> str:
+    """repo.yaml's sandbox_python in the main checkout when set, else a plain `.python-version`
+    there, else _host_python(main, problems).
 
     Always called with the main checkout, never a run's worktree: an agent's commit can
     change the worktree's repo.yaml. Fails closed: a repo.yaml that can't be read or
@@ -550,6 +583,11 @@ def vm_python(main: Path, problems: list[str] | None = None) -> str:
         raise ValueError(f"{main / repo_settings.PATH}: {error}") from None
     if setting is not None:
         return setting
+    pinned, why = pinned_python(main)
+    if pinned:
+        return pinned
+    if why and notes is not None:
+        notes.append(f"{why}, so the VM gets the host Python's version")
     return _host_python(main, problems)
 
 
@@ -913,6 +951,7 @@ class Remote:
         if harnesses(getattr(self.run_, "cfg", None)) != {"pi"}:
             self._token = _token()
         problems: list[str] = []
+        notes: list[str] = []
         from . import worktree
         try:
             main = worktree.main_checkout()
@@ -921,7 +960,7 @@ class Remote:
                 raise SandboxFailed(f"cannot find the main checkout for the Python lookup: {error}") from None
             main = self.tree                    # not a repo at all: nothing of a run's to read
         try:
-            self.python = vm_python(main, problems)
+            self.python = vm_python(main, problems, notes)
         except (ValueError, OSError) as error:
             raise SandboxFailed(f"cannot read sandbox_python for the VM's Python: {error}") from None
         self.python_problem = problems[0] if problems else ""
@@ -931,7 +970,8 @@ class Remote:
             self._created = self._session = time.monotonic()
             self._cpu_base = self._cpu_now()
             self._log("sandbox", {"provider": self.name, "vm": self.vm,
-                                  "session_minutes": self.limit / 60, "python": self.python})
+                                  "session_minutes": self.limit / 60, "python": self.python,
+                                  **({"python_note": notes[0]} if notes else {})})
             self._clone()
             self.handoff_in()
             self._check_tools()

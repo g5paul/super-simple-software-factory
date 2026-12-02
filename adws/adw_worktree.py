@@ -1,13 +1,13 @@
-#!/usr/bin/env -S uv run
+#!/usr/bin/env -S sh -c 'exec sh "${0%/*}/sssf_run.sh" "$0" "$@"'
 # /// script
 # dependencies = ["pydantic", "python-dotenv", "pyyaml", "rich"]
 # ///
 """Land or drop a worktree run: the merge step for chains started with --worktree.
 
 Usage:
-    uv run adws/adw_worktree.py merge <adw_id> [--ff-only] [--config adws/adw_sssf_config/sssf.config.yaml]
-    uv run adws/adw_worktree.py discard <adw_id> [--config ...]
-    uv run adws/adw_worktree.py rebase <adw_id> [--config ...]
+    sh adws/sssf_run.sh adws/adw_worktree.py merge <adw_id> [--ff-only] [--config adws/adw_sssf_config/sssf.config.yaml]
+    sh adws/sssf_run.sh adws/adw_worktree.py discard <adw_id> [--config ...]
+    sh adws/sssf_run.sh adws/adw_worktree.py rebase <adw_id> [--config ...]
 
 merge: only a successful run. Fast-forward when it can, a merge commit when the
 launch branch moved on, never a rebase. A conflict aborts and keeps the branch.
@@ -20,6 +20,7 @@ says how many uncommitted files went with them.
 rebase: only when the engineer asks, for a fast-forward-only repo. Moves a
 successful run's branch onto the launch branch's tip and reruns adw_quality in
 its worktree. A conflict or a failed check puts the branch back as it was.
+Refused under `host_agents: false` in repo.yaml: it would run the run's code on this machine.
 
 None of them pushes. Run them in the main checkout, on the run's launch branch.
 """

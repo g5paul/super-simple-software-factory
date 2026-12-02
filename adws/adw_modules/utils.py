@@ -133,6 +133,55 @@ def _uv_run_env(entry: str, cache: Path) -> bool:
     return folder.is_relative_to(cache) and (folder / "pyvenv.cfg").is_file()
 
 
+# SSSF's own host `uv` calls read no project files. Two flags, for two reasons:
+#   --no-config stops uv.toml, [tool.uv], .python-version and .python-versions;
+#   an absolute --python stops .venv, which nothing else does (an empty value falls
+#   back to .venv, so host_python never returns one).
+# They are flags, not UV_NO_CONFIG / UV_PYTHON, because an environment variable would
+# reach the repo's own checks (`uv run pytest`), which must read the repo's config.
+# The lookup also cleans PATH: a relative or empty entry would make uv run a `python3`
+# from the checkout. SSSF's scripts need HOST_PYTHON_FLOOR or later (the same floor is in
+# sssf_run.sh and the justfile's uv_run).
+HOST_PYTHON_FIND = ("uv", "python", "find", "--no-config", "--no-project", "--system")
+HOST_PYTHON_FLOOR = "3.11"
+
+
+def lookup_path(path: str | None = None) -> str:
+    """PATH (or `path`) with only the entries that start with `/`, in order."""
+    raw = os.environ.get("PATH", "") if path is None else path
+    return os.pathsep.join(e for e in raw.split(os.pathsep) if e.startswith("/"))
+
+
+def lookup_env(env: dict | None = None) -> dict:
+    """A copy of the environment whose PATH holds absolute entries only."""
+    out = dict(os.environ if env is None else env)
+    out["PATH"] = lookup_path(out.get("PATH", ""))
+    return out
+
+
+def host_python() -> str:
+    """Absolute path of a Python outside the repo that meets the floor. Never cached, never empty."""
+    why = (f"SSSF's own uv calls need Python {HOST_PYTHON_FLOOR} or later outside the repo, and "
+           f"`uv python find --system` gave none. Install one with `uv python install 3.12`.")
+    env = lookup_env()
+    if not env["PATH"]:
+        raise SystemExit(why + " PATH has no absolute folder.")
+    try:
+        done = subprocess.run([*HOST_PYTHON_FIND, f">={HOST_PYTHON_FLOOR}"], capture_output=True,
+                              text=True, timeout=60, env=env)
+        found = done.stdout.strip() if done.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError):
+        found = ""
+    if not found or "\n" in found or not os.path.isabs(found):
+        raise SystemExit(why)
+    return found
+
+
+def own_uv_run(*args: str, python: str | None = None) -> list[str]:
+    """argv of a host `uv run` that reads no uv.toml, pin file or .venv."""
+    return ["uv", "run", "--no-config", "--python", python or host_python(), *args]
+
+
 # Install from a cache by copying, never by hardlink, so a tree SSSF builds shares no file with a cache.
 #   UV_LINK_MODE=copy: uv, docs.astral.sh/uv/reference/environment/#uv_link_mode
 #     (values clone, copy, hardlink, symlink; hardlink is the default on Linux).

@@ -123,4 +123,4 @@ Reusable gates live in `gates.py`; genuine one-offs can be defined inline at the
 
 A repo with `sandbox: openshell` runs `just openshell-setup` after an update that changes a module's refusal files (`sssf_refuse.py`, `sssf_rules.ts`), because the sandbox image holds them, and the launcher that runs `sssf_refuse.py`, and its tag follows their bytes. One `just openshell-setup` covers the refusal-files change, the launcher change and the root-owned binaries change (spec fe7d1dba) together; an E2B template is rebuilt once for all three.
 
-Run the smoke ADW — `uv run adws/adw_prompt.py "ping"` — since every module change rides the same path a real run does.
+Run the smoke ADW — `sh adws/sssf_run.sh adws/adw_prompt.py "ping"` — since every module change rides the same path a real run does.

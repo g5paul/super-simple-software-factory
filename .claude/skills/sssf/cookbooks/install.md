@@ -140,7 +140,7 @@ Run the update the way the repo takes any change: on a short branch cut from the
 
    `rules.breach` is the check on every agent's stream, and `refusal` is the one that refuses a command before it runs. On a pi roster, the extension `sssf_rules.ts` compiles the same patterns with the `m` flag; run the cases through it under `bun` too if the update changed it. Every line must say `ok`. If a command the repo's rules refused before the update now passes, the update weakened a rule: don't commit. Put the tree back (`git checkout -- .`, and remove any file the update added, by name), and send the hub the failing commands. A rule that was already weak before the update, such as a pattern anchored with `^` that misses the second line, is the repo's to fix in `repo.yaml`, in the update commit; say so in your report.
 5. Commit the update on its own: `git add -A && git commit -m "Update SSSF to skill <sha>"`, with the sha the update printed. A file the update just added (`+`) that you edit straight away, such as `repo.yaml`, can go into this commit with your edit, since it never existed without it.
-6. Run `uv run adws/adw_quality.py "check after the SSSF update"`. A block reported as `not configured` is still on its placeholder, and checks nothing until you wire it in `quality.py`.
+6. Run `sh adws/sssf_run.sh adws/adw_quality.py "check after the SSSF update"`. A block reported as `not configured` is still on its placeholder, and checks nothing until you wire it in `quality.py`.
    To run the skill's own tests too, such as the guard tests after a guard change, run this from `.claude/skills/sssf`: `uv run --python 3.13 --with pytest --with pydantic --with pyyaml --with python-dotenv --with rich pytest tests -q -p no:cacheprovider`. The tests import `adw_modules`, which needs every one of those packages. `--python 3.13` is the Python the hub tests the skill on. Without it, uv picks one from the repo's own pin or `requires-python`, and under 3.10 `test_openshell_gateway.py` can't import `tomllib`. The whole suite takes about 15 minutes, longer than a 10-minute tool call, so run it in the background, or run only the test files the update changed.
    Quality never starts an agent, so it cannot tell you the agents can still sign in. On a Claude Code roster, check that too, with the agents' own environment: `just login-check` (`just sssf login-check` with `mod sssf`). It runs the same check a chain runs before its first agent.
 7. If `repo.yaml` has `sandbox: openshell`, check the image: the first line of `uv run -q .claude/skills/sssf/scripts/openshell_image.py --print` is the tag this skill needs; the rest is the Containerfile. `podman image exists <tag>` says whether it's built. The tag hashes the Containerfile, so an update can change it. If the image isn't built, tell the engineer to run `just openshell-setup` before the next run; don't run it yourself.
@@ -193,7 +193,7 @@ SSSF belongs on `main` ([onboard.md](onboard.md), step 1). A repo that installed
 2. Pick the SSSF commits: the install, every "Update SSSF" commit, and every commit the install needs to pass on its own. That last group is easy to miss. `quality.py` runs the repo's own commands, and they can depend on files SSSF did not stamp: in pi-agent-observability, the typecheck block needed the repo's `tsconfig.json`, `package.json`, `bun.lock`, and the type fixes that made it pass.
 3. Ask the engineer about every other commit on the branch, such as features built there. They decide whether those go to `main` too.
 4. If `main` is an ancestor of the branch and every commit goes, fast-forward `main` to it. Otherwise cherry-pick the chosen commits onto `main`, oldest first.
-5. On `main`, check that `.claude/skills/sssf/SKILL.md` and `adws/adw_sssf_config/stamp.json` exist, that a `mod sssf` justfile still has its `mod` line, and run `uv run adws/adw_quality.py "check SSSF on main"`. Every block that passed on the branch must pass on `main`.
+5. On `main`, check that `.claude/skills/sssf/SKILL.md` and `adws/adw_sssf_config/stamp.json` exist, that a `mod sssf` justfile still has its `mod` line, and run `sh adws/sssf_run.sh adws/adw_quality.py "check SSSF on main"`. Every block that passed on the branch must pass on `main`.
 6. Fix the repo's own docs that say SSSF lives on the branch. Whether to delete the branch is the engineer's call.
 
 A session that already has `/sssf` keeps it through the switch. New sessions get it on `main` and on every branch cut from it.
@@ -244,7 +244,7 @@ A session that already has `/sssf` keeps it through the switch. New sessions get
 
 ```bash
 just demo                                                    # both, end to end
-uv run adws/adw_prompt.py "reply with a one-line summary of this repo"   # the raw form
+sh adws/sssf_run.sh adws/adw_prompt.py "reply with a one-line summary of this repo"   # the raw form
 ```
 
 Green means the whole path works: config validated, session minted, Pi ran, envelope parsed, events landed in `adws/adw_data/sssf.db`. Verify the trace exists before trusting anything larger:

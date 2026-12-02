@@ -20,7 +20,7 @@ A step whose command you already know stays code. Running `pytest` or `bun test`
 
 ## The operator session
 
-You ask for work in a Claude Code session in the repo, such as `/sssf add a /health endpoint, on its own branch`. That session is the **operator session**. The `sssf` skill sends the request to a cookbook. The session then writes the ADW's prompt, launches the ADW with `uv run adws/adw_<chain>.py`, follows the trace, and reports the `adw_id`, status, cost and commits. The cookbooks forbid it to read into the app or edit it. Researching and changing the app is the planner's and the builder's job, inside the ADW.
+You ask for work in a Claude Code session in the repo, such as `/sssf add a /health endpoint, on its own branch`. That session is the **operator session**. The `sssf` skill sends the request to a cookbook. The session then writes the ADW's prompt, launches the ADW with `sh adws/sssf_run.sh adws/adw_<chain>.py`, follows the trace, and reports the `adw_id`, status, cost and commits. The cookbooks forbid it to read into the app or edit it. Researching and changing the app is the planner's and the builder's job, inside the ADW.
 
 The agents in an ADW are separate processes, each with its own system prompt, tools and session. The operator session sees only the trace, never their context. On these pages, "operator session" always means your session, and "agent" means one of the ADW's agents.
 

@@ -5,9 +5,9 @@
 """Land or drop a worktree run: the merge step for chains started with --worktree.
 
 Usage:
-    uv run adws/adw_worktree.py merge <adw_id> [--ff-only] [--config adws/adw_sssf_config/sssf.config.yaml]
-    uv run adws/adw_worktree.py discard <adw_id> [--config ...]
-    uv run adws/adw_worktree.py rebase <adw_id> [--config ...]
+    sh adws/sssf_run.sh adws/adw_worktree.py merge <adw_id> [--ff-only] [--config adws/adw_sssf_config/sssf.config.yaml]
+    sh adws/sssf_run.sh adws/adw_worktree.py discard <adw_id> [--config ...]
+    sh adws/sssf_run.sh adws/adw_worktree.py rebase <adw_id> [--config ...]
 
 merge: only a successful run. Fast-forward when it can, a merge commit when the
 launch branch moved on, never a rebase. A conflict aborts and keeps the branch.

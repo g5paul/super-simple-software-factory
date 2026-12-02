@@ -13,6 +13,14 @@ Spec 8f68ed2d made SSSF's own `uv` calls pass `--no-config` and a `--python` fro
 
 And one old hole the change should close with them: **`just login-check` runs `python -c` with the working folder first on `sys.path`**, so a repo-root `pydantic/`, `yaml.py`, `rich/` or `dotenv/` is imported in its place.
 
+### What the first run of this brief got wrong
+
+Guard run eec3c0d8 built this brief and was discarded. Its bypass-reviewer found three things, and this revision adds each to the change and the bar:
+
+- **A bypass.** Adding `">=3.11"` to `uv python find --system` makes uv keep searching `PATH` past a first Python that is too old. With `PATH` set to a 3.10 folder, then a relative entry `bin`, then `/usr/bin`, and no uv-managed Python, uv ran an agent's committed `bin/python3` to ask its version. Base stopped at the 3.10 and never ran it.
+- **A harm.** `uv_run` became `py="$(uv python find ...)" && [ -n "$py" ] && uv run ...`. Under `set -euo pipefail`, bash ignores a failure early in an `&&` list. On a machine with only 3.10, `just openshell-setup` wrote its certificates, `gateway.toml` and the unit, enabled the gateway, skipped every `uv_run` line and exited 0; base stopped before writing anything. `just sssf-update` copied the skill, skipped `install.py`, exited 0 and told the engineer to commit.
+- **A harm.** The VM's Python changed. With the main checkout's `.python-version` set to `3.12` and no `sandbox_python`, base gave the VM 3.12 and the discarded head gave it the uv-managed 3.13.
+
 ## The change
 
 1. **Find the Python before changing anything.** `_rebase` resolves the host Python before `git rebase`, and `trial.start` before its loop. A failed find refuses with nothing moved. Check every other caller of `host_python()`/`own_uv_run()` for the same shape, and list each in the spec.
@@ -20,7 +28,10 @@ And one old hole the change should close with them: **`just login-check` runs `p
 3. **No empty `--python`.** The script first line refuses with a message when the find prints nothing or fails, as the justfile does, and never runs `uv run --python ""`. Pin it with a probe under `UV_PYTHON_PREFERENCE=only-managed` and a planted `.venv`.
 4. **`sandbox_remote._host_python`** gets the same flags as `HOST_PYTHON_FIND`, so no file in the checkout picks the VM's Python. Keep `sandbox_python` from the main checkout's `repo.yaml` working as on `main`. Find every other `uv python find` or `uv run` SSSF starts on the host without them and fix or list it.
 5. **`login-check`** runs its Python with the working folder off `sys.path` (`python -I` or `-P`, or a script file under `adws/`), and still imports `adw_modules` from `adws/`.
-6. **Docs.** `references/config.md` drops the shebang caveat and the `requires-python` sentence once they no longer hold. The P2 rows in `docs/open.md` that start "Harms from spec 8f68ed2d's `host_python()`" and the `login-check` part of "What stays open after SSSF's own `uv` calls" go.
+6. **The lookup never searches a relative `PATH` entry, or the folder it runs in.** Whatever floor the lookup asks for, it must not run any `python3` that sits in a relative `PATH` entry, `.` or an empty entry. Choose how (run the lookup with those entries removed from `PATH`, take only uv-managed Pythons and absolute system folders, or another way), show with uv 0.10.3 that it holds when the first Python on `PATH` is below the floor, and say why. Apply it to every lookup: `host_python()`, `uv_run`, the scripts' first lines and `sandbox_remote._host_python`.
+7. **A failed lookup stops every recipe.** `uv_run`, wherever it appears in a recipe, fails that recipe when the lookup fails or prints nothing, under `set -e` or not. An `a && b && c` list inside a `set -e` script does not do this. Check every recipe in the template justfile that uses `uv_run`, and the scripts' first lines.
+8. **The VM keeps the main checkout's pin.** When repo.yaml has no `sandbox_python`, the VM's Python version comes from the main checkout's `.python-version` as on base, but only when its first line is a plain version request (`3.12`, `3.12.4`, `cpython-3.12`). It is read as text and never passed to `uv` as an interpreter path or name. Anything else falls back to the host Python's version, and the trace says why.
+9. **Docs.** `references/config.md` drops the shebang caveat and the `requires-python` sentence once they no longer hold. The P2 rows in `docs/open.md` that start "Harms from spec 8f68ed2d's `host_python()`" and the `login-check` part of "What stays open after SSSF's own `uv` calls" go.
 
 ## The bar
 
@@ -29,6 +40,9 @@ And one old hole the change should close with them: **`just login-check` runs `p
 - **Red on `main`, green after:** under `UV_PYTHON_PREFERENCE=only-managed` with no managed Python and a planted `.venv/bin/python3` that writes a marker, `./adws/<script>.py` refuses and writes no marker.
 - **Red on `main`, green after:** a `.python-version` naming a program in the main checkout; `sandbox_remote._host_python` doesn't run it.
 - **Red on `main`, green after:** a repo-root `pydantic/__init__.py` that writes a marker; `just login-check` doesn't import it.
+- **The bypass stays shut:** `PATH` holds a folder with a 3.10 `python3`, then a relative `bin` holding a stand-in `python3` that writes a marker, then a 3.12; no managed Python. No lookup writes the marker: `host_python()`, the justfile's `uv_run`, a script's first line, `sandbox_remote._host_python`. The same with `.` and an empty entry in place of `bin`.
+- **Red on `main` where the chain shows it, green after:** on a machine with only 3.10 (a stand-in `uv` whose find with the floor fails), the real `just openshell-setup` exits non-zero and writes no certificate, `gateway.toml` or unit, and runs no `systemctl`; the real `just sssf-update` exits non-zero before copying the skill or right after, and never prints the commit advice. Use logging stand-ins for `openshell`, `systemctl`, `podman` and `rsync` if needed.
+- **The VM's pin:** with the main checkout's `.python-version` set to `3.12` and no `sandbox_python`, `vm_python` returns `3.12`, as on `main`. With it naming a program (`tools/py`), the program never runs and `vm_python` falls back.
 - **Unchanged:** everything `tests/test_uv_no_config.py` pins, and a machine whose first Python already meets the floor gets the same Python as on `main`.
 - **Every existing test passes.**
 
@@ -38,6 +52,6 @@ Run only `tests/test_uv_no_config.py` and the tests of the files the change touc
 
 ## Out of scope
 
-- `carried` passing a uv file a refused commit left in the tree, a script lockfile beside an SSSF script, and a relative entry in the engineer's `PATH`. `docs/open.md` has each.
+- `carried` passing a uv file a refused commit left in the tree, a script lockfile beside an SSSF script, and a relative entry in the engineer's `PATH` reached by anything other than the Python lookups in item 6 (for example `dotenv-command` running `python3` straight from `PATH`). `docs/open.md` has each.
 - A private index in the user's `uv.toml` (config.md gives `UV_DEFAULT_INDEX`).
 - The hub's own root `justfile`, which agents may not write. If it needs the same change, the spec lists the lines.

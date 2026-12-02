@@ -5,9 +5,9 @@
 """Export a feature for upstream: its product changes, on a branch based on upstream, no SSSF files.
 
 Usage:
-    uv run adws/adw_export.py <branch> [--base main]   # a branch's commits since it left main
-    uv run adws/adw_export.py --run <adw_id>           # the commits a run's trace records
-    uv run adws/adw_export.py --feature <slug>         # the commits with SSSF-Feature: <slug>
+    sh adws/sssf_run.sh adws/adw_export.py <branch> [--base main]   # a branch's commits since it left main
+    sh adws/sssf_run.sh adws/adw_export.py --run <adw_id>           # the commits a run's trace records
+    sh adws/sssf_run.sh adws/adw_export.py --feature <slug>         # the commits with SSSF-Feature: <slug>
     options: [--onto upstream/main] [--replace]
 
 It replays each commit's product changes onto --onto, drops what's left empty,

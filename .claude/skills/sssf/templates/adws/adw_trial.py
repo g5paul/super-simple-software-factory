@@ -5,11 +5,11 @@
 """ADW Trial — one request, several rosters, the best one merged.
 
 Usage:
-    uv run adws/adw_trial.py start [--sandbox vercel|e2b|openshell|none] "<prompt or path/to/prompt.md>" <roster> <roster> [...]
-    uv run adws/adw_trial.py review <trial>
-    uv run adws/adw_trial.py show <trial>
-    uv run adws/adw_trial.py merge <trial> <adw_id> [--ff-only]
-    uv run adws/adw_trial.py discard <trial>
+    sh adws/sssf_run.sh adws/adw_trial.py start [--sandbox vercel|e2b|openshell|none] "<prompt or path/to/prompt.md>" <roster> <roster> [...]
+    sh adws/sssf_run.sh adws/adw_trial.py review <trial>
+    sh adws/sssf_run.sh adws/adw_trial.py show <trial>
+    sh adws/sssf_run.sh adws/adw_trial.py merge <trial> <adw_id> [--ff-only]
+    sh adws/sssf_run.sh adws/adw_trial.py discard <trial>
 
 start: one adw_simple_sdlc worktree run per roster, from the same commit. A
 roster is `main` (adws/adw_sssf_config/sssf.config.yaml) or the <name> of

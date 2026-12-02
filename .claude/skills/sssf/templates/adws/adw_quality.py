@@ -5,7 +5,7 @@
 """ADW Quality — lint, typecheck, and build the project.
 
 Usage:
-    uv run adws/adw_quality.py "<reason for the quality run>" [--config adws/adw_sssf_config/sssf.config.yaml] [--adw-id a1b2c3d4]
+    sh adws/sssf_run.sh adws/adw_quality.py "<reason for the quality run>" [--config adws/adw_sssf_config/sssf.config.yaml] [--adw-id a1b2c3d4]
 
 Phases: engineer(request) -> code(quality)
 

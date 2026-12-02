@@ -17,11 +17,13 @@ The ADW is the worker. Your job is to launch it, watch the trace, and tell the e
 Which chain to launch is decided in `how_to_prompt_for_the_eng.md`, and the short version is: **the ADW the engineer named, or else the most complete composed chain the work justifies — never a single-agent one.** Read `ls adws/adw_*.py` and the `Phases:` line in each docstring to see what this repo has; the names below are shape, not a menu.
 
 ```bash
-uv run adws/<end-to-end-chain>.py "add a /health endpoint"
-uv run adws/<plan-build-verify-chain>.py requests/health.md
-uv run adws/<build-first-chain>.py "implement the plan" --adw-id a1b2c3d4
-uv run adws/<recon-chain>.py "where is auth handled" --config path/to/other.config.yaml
+sh adws/sssf_run.sh adws/<end-to-end-chain>.py "add a /health endpoint"
+sh adws/sssf_run.sh adws/<plan-build-verify-chain>.py requests/health.md
+sh adws/sssf_run.sh adws/<build-first-chain>.py "implement the plan" --adw-id a1b2c3d4
+sh adws/sssf_run.sh adws/<recon-chain>.py "where is auth handled" --config path/to/other.config.yaml
 ```
+
+Launch every chain this way, or with its `just` recipe, which does the same. `adws/sssf_run.sh` runs the script with `uv run --no-config` and a Python of 3.11 or later from outside the repo, so the launch reads no `uv.toml`, no `[tool.uv]`, no `.python-version` and no `.venv`. `./adws/<chain>.py` goes through the same launcher. Don't type a bare `uv run` of an `adws/` script: it reads the folder's uv config, in the main checkout too.
 
 The prompt is inline text or a file path. Launch in the background so you can poll while it works; the `adw_id` is printed on startup — capture it, everything else keys off it.
 
@@ -59,7 +61,7 @@ They will rarely say `--config`. Treat any of these as naming a roster, then res
 `--config` takes the path directly; the justfile recipes read `SSSF_CONFIG` instead:
 
 ```bash
-uv run adws/<chain>.py "<prompt>" --config adws/adw_sssf_config/sssf.frontier.config.yaml
+sh adws/sssf_run.sh adws/<chain>.py "<prompt>" --config adws/adw_sssf_config/sssf.frontier.config.yaml
 SSSF_CONFIG=adws/adw_sssf_config/sssf.frontier.config.yaml just <recipe> "<prompt>"
 ```
 
@@ -88,7 +90,7 @@ Without it, a chain works and commits on the branch that is checked out, in the 
 - If `repo.yaml` has `worktree_setup`, the run's first phase is `setup`, which installs what a fresh checkout lacks. When it fails, no agent has started: report its message, and the log it names, to the engineer. A resume on the host skips it. A resume of a VM run makes a new VM and runs it again, so a set-up failure or a set-up stop shows up on the resume too. `just rebase` runs it again.
 
 ```bash
-uv run adws/<chain>.py "<prompt>" --worktree
+sh adws/sssf_run.sh adws/<chain>.py "<prompt>" --worktree
 just merge <adw_id>      # only a successful run: fast-forward, or a merge commit if the branch moved on
 just discard <adw_id>    # drop the run's branch and folder, whatever state it is in
 just rebase <adw_id>     # ff_only repos, only on the engineer's word: onto the launch branch, then recheck
@@ -124,7 +126,7 @@ The VM's Python is `sandbox_python` in `repo.yaml` when it is set, otherwise wha
 Switching back is the same in reverse: `sandbox: none`, and `local_guard: agentsh` if the repo had it.
 
 ```bash
-uv run adws/<chain>.py "<prompt>" --sandbox vercel    # or e2b, openshell, or none for this machine
+sh adws/sssf_run.sh adws/<chain>.py "<prompt>" --sandbox vercel    # or e2b, openshell, or none for this machine
 ```
 
 - It implies `--worktree`, so merge, discard, rebase and `max_worktree_runs` work as for any worktree run. The chain stays on this machine, and its agents, checks, git and `worktree_setup` run in a VM made for the run and deleted at its end.

@@ -38,7 +38,7 @@ git clone https://github.com/g5paul/super-simple-software-factory ~/github/super
 export SSSF_SOURCE=~/github/super-simple-software-factory/.claude/skills/sssf
 
 mkdir -p .claude/skills && cp -r "$SSSF_SOURCE" .claude/skills/
-uv run .claude/skills/sssf/scripts/install.py --coding-agent claude_code
+sh .claude/skills/sssf/scripts/sssf_run.sh .claude/skills/sssf/scripts/install.py --coding-agent claude_code
 cp .env.sample .env
 git add -A && git commit -m "Install SSSF"
 

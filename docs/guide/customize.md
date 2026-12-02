@@ -80,7 +80,7 @@ That's the reviewer from the starter Claude roster. It has `bash` and `write` bu
 
 `just rosters` lists each roster and the model each agent runs. The skill's [config reference](../../.claude/skills/sssf/references/config.md) documents every key.
 
-SSSF prices each call from `adws/adw_modules/prices.json`, and a run warns about a model that file doesn't list. To compare `prices.json` with Claude's published prices, run `uv run .claude/skills/sssf/scripts/check_prices.py`.
+SSSF prices each call from `adws/adw_modules/prices.json`, and a run warns about a model that file doesn't list. To compare `prices.json` with Claude's published prices, run `sh adws/sssf_run.sh .claude/skills/sssf/scripts/check_prices.py`.
 
 ## The repo's rules
 
@@ -121,7 +121,7 @@ The justfile is the skill's, and an update replaces it. Put your own recipes in 
 An ADW (AI developer workflow) is a short Python script in `adws/`. To make one, copy the closest ADW and edit its phase list. To start from agents in your roster instead, run:
 
 ```bash
-uv run .claude/skills/sssf/scripts/make_adw.py --name review_docs --agents scout,builder
+sh adws/sssf_run.sh .claude/skills/sssf/scripts/make_adw.py --name review_docs --agents scout,builder
 ```
 
 Each named agent becomes one phase, and each phase's report feeds the next. A phase needs a `description` that says what it does and why. SSSF refuses a description that only repeats the name. The [create_adw cookbook](../../.claude/skills/sssf/cookbooks/create_adw.md) covers the rest, and [Phases](../concepts.md#phases) explains how phases work.

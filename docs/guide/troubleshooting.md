@@ -115,7 +115,7 @@ The message names the file and what's missing. [tickets.md](../../.claude/skills
 
 **A VM run stops with "VM … has no python3 at /usr/bin/python3 or /usr/local/bin/python3".** SSSF's launcher runs the refusal check on one of those two interpreters and the VM has neither, so no agent starts. Install a `python3` at one of them in the VM's image or template. A Claude Code command that prints "SSSF can't check this command" is the launcher failing the same way at run time: it ran nothing.
 
-**The run stops in its `sandbox` phase.** The message comes from the provider or from SSSF. It may name a tool in the VM that's missing or too old, a VM refused past Vercel's Hobby allowance or E2B's credit, or, on E2B, a template that doesn't exist. Nothing in the VM had run yet. If the template is missing, run `uv run .claude/skills/sssf/scripts/e2b_template.py`.
+**The run stops in its `sandbox` phase.** The message comes from the provider or from SSSF. It may name a tool in the VM that's missing or too old, a VM refused past Vercel's Hobby allowance or E2B's credit, or, on E2B, a template that doesn't exist. Nothing in the VM had run yet. If the template is missing, run `sh adws/sssf_run.sh .claude/skills/sssf/scripts/e2b_template.py`.
 
 **A VM run stopped with work in it.** SSSF saves the run's uncommitted work in `adws/adw_data/sessions/<adw_id>/sandbox-uncommitted.patch` and doesn't apply it. Read the patch. If you want the work, `git apply` the patch in the run's worktree.
 

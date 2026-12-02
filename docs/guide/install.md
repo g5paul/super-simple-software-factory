@@ -76,13 +76,13 @@ If you clone SSSF from a checkout on this machine, use `git clone --no-local`. A
 
 ## 2. Run the installer
 
-Run one of the three blocks below from the repo root. Everything lands in the current folder. The installer prints what it stamped, and the line that turns on the secret scan.
+Run one of the three blocks below from the repo root. Everything lands in the current folder. The skill's own `sssf_run.sh` launches the installer without reading the folder's uv config, `.python-version` or `.venv`, and builds no project there. The installer prints what it stamped, and the line that turns on the secret scan.
 
 ### Claude subscription
 
 ```bash
 export SSSF_SOURCE=~/github/super-simple-software-factory/.claude/skills/sssf
-uv run .claude/skills/sssf/scripts/install.py --coding-agent claude_code
+sh .claude/skills/sssf/scripts/sssf_run.sh .claude/skills/sssf/scripts/install.py --coding-agent claude_code
 cp .env.sample .env
 ```
 
@@ -94,7 +94,7 @@ Sign pi in to ChatGPT once. Run `pi`, type `/login`, and pick `openai`. Then run
 
 ```bash
 export SSSF_SOURCE=~/github/super-simple-software-factory/.claude/skills/sssf
-uv run .claude/skills/sssf/scripts/install.py --chatgpt
+sh .claude/skills/sssf/scripts/sssf_run.sh .claude/skills/sssf/scripts/install.py --chatgpt
 cp .env.sample .env
 echo "SSSF_PI_AUTH=subscription" >> .env
 ```
@@ -105,7 +105,7 @@ echo "SSSF_PI_AUTH=subscription" >> .env
 
 ```bash
 export SSSF_SOURCE=~/github/super-simple-software-factory/.claude/skills/sssf
-uv run .claude/skills/sssf/scripts/install.py
+sh .claude/skills/sssf/scripts/sssf_run.sh .claude/skills/sssf/scripts/install.py
 cp .env.sample .env
 ```
 
@@ -188,7 +188,7 @@ The setting stops git reading `.git/hooks`, so first move any hook you keep ther
 To race two rosters with a trial, stamp the second beside the first. For the ChatGPT roster on a Claude install, run:
 
 ```bash
-uv run .claude/skills/sssf/scripts/install.py --add-roster chatgpt
+sh adws/sssf_run.sh .claude/skills/sssf/scripts/install.py --add-roster chatgpt
 echo "SSSF_PI_AUTH=subscription" >> .env
 git add adws/adw_sssf_config/sssf.config.chatgpt.yaml && git commit -m "Add the ChatGPT roster"
 ```
@@ -210,7 +210,7 @@ The container needs rootless Podman with pasta installed. `run.sh` asks for past
 1. Stamp the container. At install, add `--container` to your sign-in flag, for example `install.py --coding-agent claude_code --container`. On its own, `--container` stamps the default pi roster. In a repo that's already installed, run it alone:
 
    ```bash
-   uv run .claude/skills/sssf/scripts/install.py --container
+   sh adws/sssf_run.sh .claude/skills/sssf/scripts/install.py --container
    ```
 
 2. Make a token once. Every repo shares it, and it lasts about a year. `claude setup-token` opens a browser sign-in and prints a token that starts `sk-ant-oat`. Save the token without echoing it:

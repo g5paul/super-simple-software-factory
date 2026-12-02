@@ -40,7 +40,7 @@ Don't run it in a repo that already has commits.
 
    ```bash
    export SSSF_SOURCE=~/github/super-simple-software-factory/.claude/skills/sssf
-   uv run .claude/skills/sssf/scripts/install.py --coding-agent claude_code
+   sh .claude/skills/sssf/scripts/sssf_run.sh .claude/skills/sssf/scripts/install.py --coding-agent claude_code
    cp .env.sample .env
    ```
 

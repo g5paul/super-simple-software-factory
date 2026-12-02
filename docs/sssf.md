@@ -31,7 +31,7 @@ Most of `adws/` is the install, the same files every repo gets. A few parts exis
 ## Install
 
 ```bash
-uv run .claude/skills/sssf/scripts/install.py --coding-agent claude_code
+sh .claude/skills/sssf/scripts/sssf_run.sh .claude/skills/sssf/scripts/install.py --coding-agent claude_code
 ```
 
 The hub's roster is the Claude Code starter ([config.md](../.claude/skills/sssf/references/config.md#starter-rosters) lists each starter's seats), with these changes:
@@ -115,7 +115,7 @@ The chain, its prompts, its three roster agents and its tests are hub-only (`gua
 just hub-update
 ```
 
-`just hub-update` runs `git -C ~/github/sssf-install pull --ff-only`, then `SSSF_SOURCE=~/github/sssf-install/.claude/skills/sssf uv run .claude/skills/sssf/scripts/install.py --update`. To use another clone, name it in `SSSF_INSTALL_CLONE` in `.env`.
+`just hub-update` runs `git -C ~/github/sssf-install pull --ff-only`, then runs `.claude/skills/sssf/scripts/install.py --update` through the launcher with `SSSF_SOURCE=~/github/sssf-install/.claude/skills/sssf` exported. To use another clone, name it in `SSSF_INSTALL_CLONE` in `.env`.
 
 Then run `just take` or `just keep` on each flagged file, as in the install cookbook, and fast-forward `main`. The stamp records the clone's `skill` commit, which the agentsh install checks.
 

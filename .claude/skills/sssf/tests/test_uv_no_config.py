@@ -170,7 +170,7 @@ def test_host_python_never_returns_empty(tmp_path, monkeypatch, body):
 
 def test_every_host_call_uses_the_helper(tmp_path, monkeypatch):
     monkeypatch.setattr(utils, "host_python", lambda: "/host/python")
-    head = ["uv", "run", "--no-config", "--python", "/host/python"]
+    head = ["uv", "run", "--no-config", "--no-project", "--python", "/host/python"]
     seen = []
 
     class Done:
@@ -178,7 +178,7 @@ def test_every_host_call_uses_the_helper(tmp_path, monkeypatch):
 
     monkeypatch.setattr(worktree.subprocess, "run", lambda argv, **kw: seen.append(argv) or Done())
     worktree._recheck(tmp_path, tmp_path, {}, "a1b2c3d4", "checks")
-    assert seen[0][:5] == head and seen[0][5] == str(tmp_path / "adws" / "adw_quality.py")
+    assert seen[0][:6] == head and seen[0][6] == str(tmp_path / "adws" / "adw_quality.py")
 
     def fake_import(name):
         raise ImportError(name)
@@ -189,7 +189,7 @@ def test_every_host_call_uses_the_helper(tmp_path, monkeypatch):
     monkeypatch.setattr(sandbox_remote.os, "execvp", lambda file, argv: seen.append(argv))
     monkeypatch.setattr(sys, "argv", ["adws/adw_plan.py", "a prompt"])
     sandbox_remote.require_sdk("vercel", "vercel.sandbox.sync", "vercel-sandbox==0.10.0")
-    assert seen[1][:5] == head and seen[1][5:7] == ["--quiet", "--with"]
+    assert seen[1][:6] == head and seen[1][6:8] == ["--quiet", "--with"]
 
     source = (SKILL / "templates" / "adws" / "adw_modules" / "trial.py").read_text()
     popen = source[source.index("subprocess.Popen("):][:200]
@@ -202,7 +202,7 @@ def test_no_bare_uv_run_in_the_templates():
             assert line.startswith("uv_run :="), line
     launcher = (SKILL / "templates" / "adws" / "sssf_run.sh").read_text().splitlines()
     assert [l for l in launcher if "uv run" in l and not l.lstrip().startswith("#")] == [
-        'exec uv run --no-config --python "$py" "$@"']
+        'exec uv run --no-config --no-project --python "$py" "$@"']
     import make_adw
     assert make_adw.HEADER.startswith(SHEBANG)
     for path in [*(SKILL / "templates" / "adws").glob("adw_*.py"), *(SKILL / "scripts").glob("*.py")]:

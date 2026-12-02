@@ -134,7 +134,7 @@ def test_an_older_python_first_does_not_win(lab, monkeypatch):
     assert python_flag(lab.uv_calls()[-1]) == f"{new}/python3"
     lab.log.unlink()
     monkeypatch.setenv("PATH", path)
-    assert utils.own_uv_run("x.py")[4] == f"{new}/python3"
+    assert utils.own_uv_run("x.py")[5] == f"{new}/python3"
 
 
 # ---- planted tools in a relative entry, in the four lookups ---------------------------------

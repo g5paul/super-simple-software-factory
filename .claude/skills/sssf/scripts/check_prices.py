@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.11"
+# dependencies = []
+# ///
 """Compare adws/adw_modules/prices.json with claude.com/pricing.
 
 prices.json prices a Claude call SSSF killed mid-turn, and the dashboard's

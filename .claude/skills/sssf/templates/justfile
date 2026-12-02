@@ -32,14 +32,15 @@ just   := if source_file() == justfile() { "just" } else { "just sssf" }
 # worktree. `--no-config` stops the first three; only an absolute `--python` (from
 # `uv python find --system`, which skips .venv) stops the fourth. The `&&` matters:
 # with an empty `--python`, uv falls back to .venv. Flags, not UV_NO_CONFIG or
-# UV_PYTHON, because variables would reach the repo's own checks too.
+# UV_PYTHON, because variables would reach the repo's own checks too. `--no-project`
+# stops uv from syncing and building the repo's project for a script with no inline metadata.
 # The lookup asks for 3.11 or later (SSSF's one floor; keep it in step with
 # adws/sssf_run.sh and utils.HOST_PYTHON_FLOOR). PATH is cleaned first, to absolute
 # entries, with shell builtins only (set, for, case, printf): a relative or empty entry
 # would let uv run a `python3` from the checkout, and a `tr` or `grep` there would run
 # too. The cleaning sits in a subshell so set -f and IFS never reach the recipe. It ends
 # in `|| { ...; exit 1; }`, not a bare `&&` list, so the shell stops even without set -e.
-uv_run := 'sssf_path="$(set -f; IFS=:; c=; for e in $PATH; do case "$e" in /*) c="${c:+$c:}$e";; esac; done; printf %s "$c")" && [ -n "$sssf_path" ] && py="$(PATH="$sssf_path" uv python find --no-config --no-project --system ">=3.11")" && [ -n "$py" ] || { echo "SSSF found no Python 3.11 or later outside the repo. Install one: uv python install 3.12" >&2; exit 1; }; uv run --no-config --python "$py"'
+uv_run := 'sssf_path="$(set -f; IFS=:; c=; for e in $PATH; do case "$e" in /*) c="${c:+$c:}$e";; esac; done; printf %s "$c")" && [ -n "$sssf_path" ] && py="$(PATH="$sssf_path" uv python find --no-config --no-project --system ">=3.11")" && [ -n "$py" ] || { echo "SSSF found no Python 3.11 or later outside the repo. Install one: uv python install 3.12" >&2; exit 1; }; uv run --no-config --no-project --python "$py"'
 
 # list every recipe
 default:
@@ -127,7 +128,7 @@ tickets *ARGS:
 rosters:
     #!/usr/bin/env bash
     set -euo pipefail
-    {{uv_run}} --no-project -q --with pyyaml python -I - <<'PY'
+    {{uv_run}} -q --with pyyaml python -I - <<'PY'
     import glob, yaml
     for path in sorted(glob.glob("adws/adw_sssf_config/sssf*.yaml")):
         cfg = yaml.safe_load(open(path)) or {}
@@ -330,7 +331,7 @@ agentsh-install HUB="":
 
 # check that Claude Code agents can sign in, with the agents' own environment
 login-check:
-    @{{uv_run}} --no-project -q --with pydantic --with pyyaml --with python-dotenv --with rich \
+    @{{uv_run}} -q --with pydantic --with pyyaml --with python-dotenv --with rich \
       python -I -c "import sys; sys.path.insert(0, 'adws'); from adw_modules import agent_cc; agent_cc.check_login(); print('login ok: Claude Code agents can sign in')"
 
 # update SSSF from the skill source in SSSF_SOURCE

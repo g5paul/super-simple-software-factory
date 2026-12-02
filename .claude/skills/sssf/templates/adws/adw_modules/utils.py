@@ -133,10 +133,12 @@ def _uv_run_env(entry: str, cache: Path) -> bool:
     return folder.is_relative_to(cache) and (folder / "pyvenv.cfg").is_file()
 
 
-# SSSF's own host `uv` calls read no project files. Two flags, for two reasons:
+# SSSF's own host `uv` calls read no project files. Three flags, for three reasons:
 #   --no-config stops uv.toml, [tool.uv], .python-version and .python-versions;
 #   an absolute --python stops .venv, which nothing else does (an empty value falls
-#   back to .venv, so host_python never returns one).
+#   back to .venv, so host_python never returns one);
+#   --no-project stops the sync and build of the folder's project for a script with
+#   no inline metadata.
 # They are flags, not UV_NO_CONFIG / UV_PYTHON, because an environment variable would
 # reach the repo's own checks (`uv run pytest`), which must read the repo's config.
 # The lookup also cleans PATH: a relative or empty entry would make uv run a `python3`
@@ -178,8 +180,8 @@ def host_python() -> str:
 
 
 def own_uv_run(*args: str, python: str | None = None) -> list[str]:
-    """argv of a host `uv run` that reads no uv.toml, pin file or .venv."""
-    return ["uv", "run", "--no-config", "--python", python or host_python(), *args]
+    """argv of a host `uv run` that reads no uv.toml, pin file or .venv, and builds no project."""
+    return ["uv", "run", "--no-config", "--no-project", "--python", python or host_python(), *args]
 
 
 # Install from a cache by copying, never by hardlink, so a tree SSSF builds shares no file with a cache.

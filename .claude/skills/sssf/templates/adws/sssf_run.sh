@@ -14,4 +14,6 @@ py=$(PATH="$clean" uv python find --no-config --no-project --system ">=$floor") 
 case "$py" in /*) ;; *) refuse "uv printed no Python path.";; esac
 case "$py" in *"
 "*) refuse "uv printed more than one line.";; esac
-exec uv run --no-config --python "$py" "$@"
+# --no-project: a script with no `# /// script` block would otherwise make uv sync and build
+# the project in the folder (.venv, uv.lock, its build backend).
+exec uv run --no-config --no-project --python "$py" "$@"

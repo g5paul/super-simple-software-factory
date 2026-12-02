@@ -123,7 +123,7 @@ def test_recipe_gets_past_the_check_without_the_variable(tmp_path, module):
     assert "Refusing" not in done.stderr
     log = calls(tmp_path)
     assert "systemctl --user enable --now openshell-gateway" in log
-    assert "uv run --no-config --python /stand-in/python .claude/skills/sssf/scripts/openshell_image.py --repo ." in log
+    assert "uv run --no-config --no-project --python /stand-in/python .claude/skills/sssf/scripts/openshell_image.py --repo ." in log
     assert "openshell status" in log
     home = tmp_path / "home"
     assert (home / ".config/systemd/user/openshell-gateway.service").exists()

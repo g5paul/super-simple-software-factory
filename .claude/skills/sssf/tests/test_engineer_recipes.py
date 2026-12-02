@@ -107,7 +107,7 @@ def test_e2b_template_runs_the_script(tmp_path):
     repo = repo_with_justfile(tmp_path)
     done = run(tmp_path, repo, "e2b-template", "--name", "x")
     assert done.returncode == 0, done.stderr
-    assert calls(tmp_path) == ["uv run --no-config --python /stand-in/python .claude/skills/sssf/scripts/e2b_template.py --name x"]
+    assert calls(tmp_path) == ["uv run --no-config --no-project --python /stand-in/python .claude/skills/sssf/scripts/e2b_template.py --name x"]
 
 
 # host_only, the error names the sandbox: runs a just recipe that writes where agentsh denies.
@@ -119,7 +119,7 @@ def test_agentsh_install_finds_the_hub_and_the_main_checkout(tmp_path):
     assert done.returncode == 0, done.stderr
     hub, main = (tmp_path / "hub").resolve(), repo.resolve()
     assert calls(tmp_path) == [
-        f"uv run --no-config --python /stand-in/python --directory {hub} .claude/skills/sssf/scripts/agentsh_install.py --repo {main}"]
+        f"uv run --no-config --no-project --python /stand-in/python --directory {hub} .claude/skills/sssf/scripts/agentsh_install.py --repo {main}"]
 
 
 def test_local_just_is_loaded_when_it_exists(tmp_path):
@@ -136,4 +136,4 @@ def test_export_passes_its_arguments_through(tmp_path):
     done = run(tmp_path, repo, "export", "--run", "a1b2c3d4", "--replace")
     assert done.returncode == 0, done.stderr
     assert calls(tmp_path) == [
-        "uv run --no-config --python /stand-in/python adws/adw_export.py --config adws/adw_sssf_config/sssf.config.yaml --run a1b2c3d4 --replace"]
+        "uv run --no-config --no-project --python /stand-in/python adws/adw_export.py --config adws/adw_sssf_config/sssf.config.yaml --run a1b2c3d4 --replace"]

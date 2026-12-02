@@ -230,15 +230,20 @@ def own_launch(root: Path) -> str:
 
 
 def review_commands(root: Path) -> tuple[str, str]:
-    """The take and keep lines the update prints for a file left to review."""
+    """The take and keep lines the update prints for a file left to review.
+
+    Never raises on the recipe file: one it can't read or decode gets the launcher
+    form, as when the recipes are missing. Only this function reads leniently."""
     module = loads_module(root)
     recipes = root / (MODULE if module else "justfile")
-    if _in_repo(root) and recipes.is_file():
-        text = recipes.read_text()
-        if (re.search(r"^take PATH:", text, re.MULTILINE)
-                and re.search(r"^keep PATH:", text, re.MULTILINE)):
-            j = "just sssf" if module else "just"
-            return f"{j} take <path>", f"{j} keep <path>"
+    try:
+        text = recipes.read_text() if _in_repo(root) and recipes.is_file() else ""
+    except (OSError, UnicodeError):
+        text = ""
+    if (re.search(r"^take PATH:", text, re.MULTILINE)
+            and re.search(r"^keep PATH:", text, re.MULTILINE)):
+        j = "just sssf" if module else "just"
+        return f"{j} take <path>", f"{j} keep <path>"
     launch = own_launch(root)
     return f"{launch} --update --take <path>", f"{launch} --update --keep <path>"
 

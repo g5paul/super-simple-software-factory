@@ -167,7 +167,7 @@ def test_resume_re_execs_before_the_worktree(rig, sdk, monkeypatch):
     assert entered == []
     (folder, file, argv), = calls
     assert folder == rig.root.resolve()
-    assert file == "uv" and argv == ["uv", "run", "--no-config", "--python", "/host/python", "--quiet", "--with", "vercel-sandbox==0.10.0",
+    assert file == "uv" and argv == ["uv", "run", "--no-config", "--no-project", "--python", "/host/python", "--quiet", "--with", "vercel-sandbox==0.10.0",
                                      "adws/adw_plan.py", "a prompt"]
 
 
@@ -199,7 +199,7 @@ def test_a_new_run_asks_execvp_what_it_always_did(rig, sdk, monkeypatch):
         session.ensure(cfg, "cccc0002", use_worktree=True, sandbox_name="vercel")
     (folder, file, argv), = calls
     assert folder == rig.root.resolve() and file == "uv"
-    assert argv == ["uv", "run", "--no-config", "--python", "/host/python", "--quiet", "--with", "vercel-sandbox==0.10.0",
+    assert argv == ["uv", "run", "--no-config", "--no-project", "--python", "/host/python", "--quiet", "--with", "vercel-sandbox==0.10.0",
                     "adws/adw_plan.py", "a prompt"]
 
 

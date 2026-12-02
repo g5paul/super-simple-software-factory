@@ -459,11 +459,27 @@ def register(root: Path) -> None:
         print(f"  could not record this repo in {path}: {err}")
 
 
+def keep_executable(root: Path, pairs) -> int:
+    """Every adws/adw_*.py runs by its first line, so it must be executable. copy2 keeps
+    the template's mode, but an update never copies a file that is already current or
+    that the repo changed, so a copy installed at 100644 would stay that way. A mode is
+    not content: the stamp's hashes are of the bytes. Returns how many it changed."""
+    changed = 0
+    for _, dest in pairs:
+        if dest.parent == root / "adws" and dest.name.startswith("adw_") \
+                and dest.suffix == ".py" and dest.is_file() and not dest.is_symlink():
+            mode = dest.stat().st_mode
+            if mode & 0o111 != 0o111:
+                dest.chmod(mode | 0o111)
+                changed += 1
+    return changed
+
+
 def install(root: Path, roster: Path, force: bool, container: bool = False) -> int:
     record = load_stamp(root)
     stamped, skipped = [], []
-    for src, dest in targets(root, roster, container or has_container(record),
-                             added_rosters(record)):
+    pairs = targets(root, roster, container or has_container(record), added_rosters(record))
+    for src, dest in pairs:
         rel = dest.relative_to(root).as_posix()
         entry = {"source": src.relative_to(TEMPLATES).as_posix(), "sha256": sha256(src)}
         if dest.exists() and not force:
@@ -481,6 +497,7 @@ def install(root: Path, roster: Path, force: bool, container: bool = False) -> i
         copy(src, dest)
         record["files"][rel] = entry
         stamped.append(str(dest))
+    keep_executable(root, pairs)
     version = skill_version(root)
     if version:
         record["skill"] = version
@@ -567,6 +584,7 @@ def update(root: Path, default_roster: Path, take: set[str], keep: set[str]) -> 
             review.append((rel, src, skill_change(root, src, base["sha256"]) if base else None))
             continue
         files[rel] = entry
+    made_executable = keep_executable(root, pairs)
     version = skill_version(root)
     if version:
         record["skill"] = version
@@ -590,6 +608,8 @@ def update(root: Path, default_roster: Path, take: set[str], keep: set[str]) -> 
 
     print(f"sssf updated in {root}")
     register(root)
+    if made_executable:
+        print(f"  made executable: {made_executable}")
     if version:
         print(f"  skill: {version}")
     elif record.get("skill"):
@@ -737,7 +757,7 @@ def main() -> int:
         print("     a pi roster also needs the host signed in to pi: run `pi`, then /login (openai)")
         print("     container/run.sh          # builds the image on first use, then starts claude")
     print("\n  no just? the raw form of step 2 is:")
-    print("     uv run adws/adw_prompt.py \"say hello\" --agent scout")
+    print("     sh adws/sssf_run.sh adws/adw_prompt.py \"say hello\" --agent scout")
     return code
 
 

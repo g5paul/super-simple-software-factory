@@ -126,11 +126,40 @@ def test_the_docs_launch_through_the_launcher():
             continue
         if path.name.endswith(".test.ts") or path.suffix in BINARY or path.stat().st_size > 2_000_000:
             continue
-        # This skip goes when the engineer changes install.py's closing hint (its line 740).
-        if rel == Path("scripts/install.py"):
-            continue
         for n, line in enumerate(path.read_text(errors="ignore").splitlines(), 1):
             if BARE in line:
                 hits.append((rel, n, line))
     assert [(r, n) for r, n, _ in hits] == [(Path("references/config.md"), hits[0][1])] if hits else False
     assert LAUNCHER in hits[0][2]
+
+
+def update_in(root: Path) -> subprocess.CompletedProcess:
+    out = run([sys.executable, str(SKILL / "scripts" / "install.py"), "--update"], root)
+    assert out.returncode == 0, out.stdout + out.stderr
+    return out
+
+
+def test_update_makes_a_current_script_executable_again(tmp_path):
+    """A copy installed at 100644 whose bytes equal the template: the update's
+    'up to date' branch never copies it, so only the installer's own chmod fixes it."""
+    install_into(tmp_path)
+    scripts = sorted((tmp_path / "adws").glob("adw_*.py"))
+    for script in scripts:
+        script.chmod(0o644)
+    update_in(tmp_path)
+    run(["git", "-c", "core.fileMode=true", "add", "-A"], tmp_path)
+    lines = [line for line in run(["git", "ls-files", "-s", "--", "adws/"], tmp_path).stdout.splitlines()
+             if line.split("\t")[1].count("/") == 1 and line.split("\t")[1].startswith("adws/adw_")
+             and line.endswith(".py")]
+    assert len(lines) >= 18 and all(line.startswith("100755") for line in lines)
+
+
+def test_update_makes_a_script_the_repo_changed_executable(tmp_path):
+    """A customized script is kept, bytes and all, and still gets the bit."""
+    install_into(tmp_path)
+    script = tmp_path / "adws" / "adw_scout.py"
+    script.write_text(script.read_text() + "\n# ours\n")
+    script.chmod(0o644)
+    update_in(tmp_path)
+    assert script.stat().st_mode & 0o111 == 0o111
+    assert script.read_text().endswith("# ours\n")

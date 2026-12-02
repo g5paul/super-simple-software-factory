@@ -133,6 +133,33 @@ def _uv_run_env(entry: str, cache: Path) -> bool:
     return folder.is_relative_to(cache) and (folder / "pyvenv.cfg").is_file()
 
 
+# SSSF's own host `uv` calls read no project files. Two flags, for two reasons:
+#   --no-config stops uv.toml, [tool.uv], .python-version and .python-versions;
+#   an absolute --python stops .venv, which nothing else does (an empty value falls
+#   back to .venv, so host_python never returns one).
+# They are flags, not UV_NO_CONFIG / UV_PYTHON, because an environment variable would
+# reach the repo's own checks (`uv run pytest`), which must read the repo's config.
+HOST_PYTHON_FIND = ("uv", "python", "find", "--no-config", "--no-project", "--system")
+
+
+def host_python() -> str:
+    """Absolute path of a Python outside the repo. Never cached, never empty."""
+    try:
+        done = subprocess.run(list(HOST_PYTHON_FIND), capture_output=True, text=True, timeout=60)
+        found = done.stdout.strip() if done.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError):
+        found = ""
+    if not found or "\n" in found or not os.path.isabs(found):
+        raise SystemExit("SSSF's own uv calls need a Python outside the repo, and "
+                         "`uv python find --system` gave none. Install one with `uv python install`.")
+    return found
+
+
+def own_uv_run(*args: str) -> list[str]:
+    """argv of a host `uv run` that reads no uv.toml, pin file or .venv."""
+    return ["uv", "run", "--no-config", "--python", host_python(), *args]
+
+
 # Install from a cache by copying, never by hardlink, so a tree SSSF builds shares no file with a cache.
 #   UV_LINK_MODE=copy: uv, docs.astral.sh/uv/reference/environment/#uv_link_mode
 #     (values clone, copy, hardlink, symlink; hardlink is the default on Linux).

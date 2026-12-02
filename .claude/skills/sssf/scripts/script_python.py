@@ -1,7 +1,9 @@
 """The check three scripts run first: refuse a Python below their own `requires-python`.
 
 uv honours a `.python-version` below a script's `requires-python` with only a warning,
-so the script then dies on a missing module. This runs under that too-old interpreter,
+so the script then dies on a missing module. SSSF's own calls (recipes, shebangs) pass
+`--python` from `uv python find --system`, so on a machine whose only Python is older the
+script refuses here; a hand-typed `uv run` still reads pin files. This runs under that too-old interpreter,
 so it is stdlib-only, written in syntax Python 3.8 parses, and starts no program.
 It reads at most 4096 bytes of a pin file and never prints any of its text.
 """
@@ -75,7 +77,8 @@ def check(script: Path) -> None:
         why = ", which %s pins. A pin there also sets the Python of SSSF's own scripts." % pin
     else:
         why = (". No .python-version or .python-versions in %s or a parent folder pins it, "
-               "so it comes from a .venv/, uv.toml or UV_PYTHON." % cwd)
+               "so it is the Python `uv python find --system` gives: install a newer one "
+               "with `uv python install %s`." % (cwd, "%d.%d" % floor))
     print("%s needs Python %s or later, and uv gave it %s%s Remove it, and to give the VM %s set "
           'sandbox_python: "%s" in adws/adw_sssf_config/repo.yaml.' % (name, want, have, why, have, have),
           file=sys.stderr)

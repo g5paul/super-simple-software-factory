@@ -310,9 +310,10 @@ def test_the_header_matches_the_imports():
 # --- through the recipe ----------------------------------------------------------
 
 UV = """#!/bin/sh
+if [ "$1 $2" = "python find" ]; then echo /stand-in/python; exit 0; fi
 echo "uv $*" >> "$STANDIN_LOG"
-if [ "$1 $2" = "run .claude/skills/sssf/scripts/openshell_gateway.py" ]; then
-  shift 2; exec "$REAL_PYTHON" -I "$SCRIPT_PATH" "$@"
+if [ "$1 $2 $3 $4 $5" = "run --no-config --python /stand-in/python .claude/skills/sssf/scripts/openshell_gateway.py" ]; then
+  shift 5; exec "$REAL_PYTHON" -I "$SCRIPT_PATH" "$@"
 fi
 exit 0
 """

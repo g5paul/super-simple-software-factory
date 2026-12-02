@@ -986,9 +986,10 @@ def _secret(path: str, patterns) -> bool:
     return secret_files.is_default(name) or secret_files._matches(name, path, list(patterns))
 
 
-# Files uv reads from the folder it runs in and every folder above it. Once an agent's
-# commit holds one, the host loads it: a recipe run in the worktree, `just rebase`, and
-# every recipe after `just merge`. A .python-version or a .venv names the interpreter.
+# Files uv reads from the folder it runs in and every folder above it. SSSF's own uv
+# calls no longer load them (--no-config and an absolute --python, utils.own_uv_run);
+# the rule stays for a bare `uv run`, the repo's own checks and the branch after
+# `just merge`. A .python-version or a .venv names the interpreter.
 # Each name here equals its own `_fold_part`, so the lower-case spelling is the folded one.
 _UV_HOST_NAMES = frozenset({"uv.toml", ".python-version", ".python-versions"})
 _UV_HOST_FOLDER = ".venv"
@@ -2476,6 +2477,11 @@ def ref_moves(run, agent: AgentConfig, before: dict[str, str] | None) -> str:
     `writes=None`. Replace refs count whatever they point at. Any failure to
     compare is itself reported, never passed; this function never raises.
 
+    A commit that touches a file uv loads on the host (`_uv_host_file`) is also
+    barred, unless `run.carried` holds that path byte for byte (`_in_carried`, as
+    `check_local_commit` reads it). The `carried` exception is for this rule only,
+    never for secret files.
+
     A spec file (a regular `.md` directly in `REF_SPECS`, not dotted, not in
     `REF_SPEC_NOT`) isn't judged; a `specs` entry in place of the folder is
     judged as the folder. A new commit is read as on `main` (`diff-tree -m
@@ -2547,6 +2553,7 @@ def ref_moves(run, agent: AgentConfig, before: dict[str, str] | None) -> str:
                 parents[words[0]] = words[1:]
             open_ = agent.model_copy(update={"writes": None})
             patterns = _secret_patterns(run.repo_root)
+            carried = getattr(run, "carried", "")
 
             def run_script(script: str, words: list[str]):
                 done = sandbox.current().run(["sh", "-c", script, "sh", *words],
@@ -2603,8 +2610,8 @@ def ref_moves(run, agent: AgentConfig, before: dict[str, str] | None) -> str:
                 fields = _fields(text)
                 if fields.count("") != len(chunk):
                     return cannot()
-                lists: list[list[tuple[str, str]]] = []
-                current: list[tuple[str, str]] = []
+                lists: list[list[tuple[str, str, str, str, str]]] = []
+                current: list[tuple[str, str, str, str, str]] = []
                 at = 0
                 while at < len(fields):
                     if fields[at] == "":
@@ -2612,26 +2619,30 @@ def ref_moves(run, agent: AgentConfig, before: dict[str, str] | None) -> str:
                         current = []
                         at += 1
                         continue
-                    meta = re.fullmatch(r":([0-7]{6}) ([0-7]{6}) [0-9a-f]+ [0-9a-f]+ [A-Z]", fields[at])
+                    meta = re.fullmatch(r":([0-7]{6}) ([0-7]{6}) ([0-9a-f]+) ([0-9a-f]+) ([A-Z])", fields[at])
                     if not meta or at + 1 >= len(fields) or fields[at + 1] == "":
                         return cannot("a raw diff record was not `:<modes> <shas> <status>` and a path")
                     shown = fields[at + 1]
                     path = judged(shown, meta.group(1), meta.group(2))
                     if path is not None:
-                        current.append((path, shown))
+                        current.append((path, shown, meta.group(5), meta.group(2), meta.group(4)))
                     at += 2
                 for sha, records in zip(chunk, lists):
-                    barred = sorted({shown for path, shown in records
+                    barred = sorted({shown for path, shown, status, new_mode, new_id in records
                                      if _secret(path, patterns)
                                      or (not permitted(path, agent, run.cfg)
-                                         and not permitted(path, open_, run.cfg))})
+                                         and not permitted(path, open_, run.cfg))
+                                     or (_uv_host_file(shown)
+                                         and not (carried and _in_carried(
+                                             run.repo_root, carried, shown, status,
+                                             new_mode, new_id)))})
                     if barred:
                         offenders[sha] = barred
         if not offenders and not replaced:
             return ""
 
         lines = [f"Refs other than the run's own branch gained commits that change protected "
-                 f"paths or secret files while {agent.name} ran, or a replace ref changed. Nothing was moved "
+                 f"paths, secret files or files uv loads on the host while {agent.name} ran, or a replace ref changed. Nothing was moved "
                  "back, deleted or rewritten:"]
         for name in sorted(tips):
             code, out, _err = git("rev-list", tips[name], "--not", *old)
@@ -2641,7 +2652,8 @@ def ref_moves(run, agent: AgentConfig, before: dict[str, str] | None) -> str:
             lines.append(f"  - {_said_line(name)}: {then.get(name, '(new)')} -> {tips[name]}"
                          + ("" if code == 0 else " (could not list its commits)"))
             for sha in mine[:REF_COMMITS_SHOWN]:
-                paths = [_said_line(p) for p in offenders[sha]]
+                paths = [_said_line(p) + (f" ({UV_HOST_WHY})" if _uv_host_file(p) else "")
+                         for p in offenders[sha]]
                 more = len(paths) - REF_PATHS_SHOWN
                 lines.append(f"      {sha} changes: {', '.join(paths[:REF_PATHS_SHOWN])}"
                              + (f" (+{more} more)" if more > 0 else ""))

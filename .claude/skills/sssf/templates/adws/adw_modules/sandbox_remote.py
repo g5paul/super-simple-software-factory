@@ -398,8 +398,9 @@ def require_sdk(provider: str, module: str, requirement: str) -> None:
     The chains don't declare it, so a run without --sandbox never fetches it.
     A sandbox run without it starts again once, under `uv run --with`. The start again
     happens in session.ensure's `sandbox.prepare`, before `worktree.enter`, so the working
-    folder is the launch folder. From inside a worktree it refuses: uv would read that
-    folder's uv.toml, .python-version and .env, which a VM run's agent can commit."""
+    folder is the launch folder. The start again passes --no-config and an absolute --python
+    (utils.own_uv_run), so uv reads no uv.toml, pin file or .venv. From inside a worktree it
+    still refuses: that folder's .env and sys.argv[0] are a VM run's agent's to commit."""
     try:
         importlib.import_module(module)
     except ImportError:
@@ -418,7 +419,9 @@ def require_sdk(provider: str, module: str, requirement: str) -> None:
                              "because uv would read that folder's config. Launch from the main "
                              f"checkout, {worktree.main_checkout()}.")
         os.environ["SSSF_SANDBOX_SDK"] = "1"
-        os.execvp("uv", ["uv", "run", "--quiet", "--with", requirement, sys.argv[0], *sys.argv[1:]])
+        from .utils import own_uv_run
+        argv = own_uv_run("--quiet", "--with", requirement, sys.argv[0], *sys.argv[1:])
+        os.execvp("uv", argv)
 
 
 def _token() -> str:

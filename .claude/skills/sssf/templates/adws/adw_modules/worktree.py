@@ -42,7 +42,7 @@ from pathlib import Path
 from . import checkout, repo_settings, session_files
 from .data_types import EventRecord, SSSFConfig
 from .tracer import Tracer
-from .utils import GIT_NO_PROGRAMS, git_location_env, just, new_id
+from .utils import GIT_NO_PROGRAMS, git_location_env, just, new_id, own_uv_run
 
 BRANCH_PREFIX = "sssf/"
 AGENTLESS = "agentless"  # the `name` of an agentless launch's `adw` process row
@@ -705,8 +705,9 @@ def _recheck(root: Path, path: Path, record: dict, adw_id: str, checks: str) -> 
     env = os.environ.copy()
     if record.get("environment"):
         env["UV_PROJECT_ENVIRONMENT"] = record["environment"]
+    argv = own_uv_run(str(root / "adws" / "adw_quality.py"))
     done = subprocess.run(
-        ["uv", "run", str(root / "adws" / "adw_quality.py"),
+        [*argv,
          f"recheck {adw_id} after `just rebase`", "--adw-id", checks],
         cwd=path, env=env, stdout=sys.stderr)
     return done.returncode == 0

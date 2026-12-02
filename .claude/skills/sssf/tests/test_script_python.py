@@ -78,7 +78,7 @@ def test_no_pin_file_names_none(tmp_path):
 def test_no_pin_file_says_where_else_it_comes_from(tmp_path, monkeypatch, capsys, name):
     h = host(tmp_path, monkeypatch)
     err = refused(name, h.repo, monkeypatch, capsys)
-    assert ".venv/" in err and "uv.toml" in err and "UV_PYTHON" in err
+    assert "uv python find --system" in err and "uv python install 3.11" in err
 
 
 def test_a_linked_worktree_names_its_own_file_and_a_parent_is_found(tmp_path, monkeypatch, capsys):

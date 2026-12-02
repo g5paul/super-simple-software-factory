@@ -1,4 +1,4 @@
-#!/usr/bin/env -S uv run
+#!/usr/bin/env -S sh -c 'exec uv run --no-config --python "$(uv python find --no-config --no-project --system)" "$0" "$@"'
 # /// script
 # dependencies = []
 # ///

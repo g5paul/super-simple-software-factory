@@ -26,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_host_python import host, open_box, script                       # noqa: E402,F401
 from test_main_checkout_lookup import RUN, git, rig                       # noqa: E402,F401
 
-from adw_modules import agent_pi, agents, sandbox, sandbox_remote, session, worktree  # noqa: E402
+from adw_modules import agent_pi, agents, sandbox, sandbox_remote, session, utils, worktree  # noqa: E402
 
 REAL_UV = shutil.which("uv")
 SKILL = Path(__file__).resolve().parent.parent
@@ -145,6 +145,7 @@ def sdk(rig, monkeypatch):
     for var in [v for v in os.environ if v.startswith("GIT_")]:
         monkeypatch.delenv(var)
     monkeypatch.setattr(sandbox_remote.os, "execvp", fake_exec)
+    monkeypatch.setattr(utils, "host_python", lambda: "/host/python")
     monkeypatch.setattr(sandbox, "check_roster", lambda provider, cfg: None)
     monkeypatch.setattr(agent_pi, "vm_token", lambda *a, **k: "t")
     monkeypatch.setattr(sys, "argv", ["adws/adw_plan.py", "a prompt"])
@@ -166,7 +167,7 @@ def test_resume_re_execs_before_the_worktree(rig, sdk, monkeypatch):
     assert entered == []
     (folder, file, argv), = calls
     assert folder == rig.root.resolve()
-    assert file == "uv" and argv == ["uv", "run", "--quiet", "--with", "vercel-sandbox==0.10.0",
+    assert file == "uv" and argv == ["uv", "run", "--no-config", "--python", "/host/python", "--quiet", "--with", "vercel-sandbox==0.10.0",
                                      "adws/adw_plan.py", "a prompt"]
 
 
@@ -198,7 +199,7 @@ def test_a_new_run_asks_execvp_what_it_always_did(rig, sdk, monkeypatch):
         session.ensure(cfg, "cccc0002", use_worktree=True, sandbox_name="vercel")
     (folder, file, argv), = calls
     assert folder == rig.root.resolve() and file == "uv"
-    assert argv == ["uv", "run", "--quiet", "--with", "vercel-sandbox==0.10.0",
+    assert argv == ["uv", "run", "--no-config", "--python", "/host/python", "--quiet", "--with", "vercel-sandbox==0.10.0",
                     "adws/adw_plan.py", "a prompt"]
 
 

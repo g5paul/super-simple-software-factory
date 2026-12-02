@@ -32,6 +32,12 @@ def stand_in(path: Path) -> None:
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
 
 
+def uv_stand_in(path: Path) -> None:
+    """Answers `uv python find` with a path (not logged) and logs every other call."""
+    stand_in(path)
+    path.write_text('#!/bin/sh\nif [ "$1" = python ] && [ "$2" = find ]; then echo /stand-in/python; exit 0; fi\necho "$(basename "$0") $*" >> "$STANDIN_LOG"\n')
+
+
 def repo_with_justfile(tmp_path: Path) -> Path:
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -43,7 +49,7 @@ def repo_with_justfile(tmp_path: Path) -> Path:
 
 def run(tmp_path: Path, repo: Path, *argv: str, adw_id: str | None = None):
     bin_dir = tmp_path / "bin"
-    stand_in(bin_dir / "uv")
+    uv_stand_in(bin_dir / "uv")
     env = dict(os.environ)
     env.pop("SSSF_ADW_ID", None)
     env.pop("SSSF_AGENT", None)
@@ -101,7 +107,7 @@ def test_e2b_template_runs_the_script(tmp_path):
     repo = repo_with_justfile(tmp_path)
     done = run(tmp_path, repo, "e2b-template", "--name", "x")
     assert done.returncode == 0, done.stderr
-    assert calls(tmp_path) == ["uv run .claude/skills/sssf/scripts/e2b_template.py --name x"]
+    assert calls(tmp_path) == ["uv run --no-config --python /stand-in/python .claude/skills/sssf/scripts/e2b_template.py --name x"]
 
 
 # host_only, the error names the sandbox: runs a just recipe that writes where agentsh denies.
@@ -113,7 +119,7 @@ def test_agentsh_install_finds_the_hub_and_the_main_checkout(tmp_path):
     assert done.returncode == 0, done.stderr
     hub, main = (tmp_path / "hub").resolve(), repo.resolve()
     assert calls(tmp_path) == [
-        f"uv run --directory {hub} .claude/skills/sssf/scripts/agentsh_install.py --repo {main}"]
+        f"uv run --no-config --python /stand-in/python --directory {hub} .claude/skills/sssf/scripts/agentsh_install.py --repo {main}"]
 
 
 def test_local_just_is_loaded_when_it_exists(tmp_path):
@@ -130,4 +136,4 @@ def test_export_passes_its_arguments_through(tmp_path):
     done = run(tmp_path, repo, "export", "--run", "a1b2c3d4", "--replace")
     assert done.returncode == 0, done.stderr
     assert calls(tmp_path) == [
-        "uv run adws/adw_export.py --config adws/adw_sssf_config/sssf.config.yaml --run a1b2c3d4 --replace"]
+        "uv run --no-config --python /stand-in/python adws/adw_export.py --config adws/adw_sssf_config/sssf.config.yaml --run a1b2c3d4 --replace"]

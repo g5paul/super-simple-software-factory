@@ -38,6 +38,10 @@ def standins(tmp_path: Path, names: list[str]) -> Path:
     for name in names:
         path = folder / name
         path.write_text('#!/bin/sh\necho "$(basename "$0") $*" >> "$STANDIN_LOG"\n')
+        if name == "uv":    # `uv python find` is answered, not logged
+            path.write_text('#!/bin/sh\nif [ "$1" = python ] && [ "$2" = find ]; then '
+                            'echo /stand-in/python; exit 0; fi\n'
+                            'echo "$(basename "$0") $*" >> "$STANDIN_LOG"\n')
         path.chmod(path.stat().st_mode | stat.S_IXUSR)
     return folder
 
@@ -119,7 +123,7 @@ def test_recipe_gets_past_the_check_without_the_variable(tmp_path, module):
     assert "Refusing" not in done.stderr
     log = calls(tmp_path)
     assert "systemctl --user enable --now openshell-gateway" in log
-    assert "uv run .claude/skills/sssf/scripts/openshell_image.py --repo ." in log
+    assert "uv run --no-config --python /stand-in/python .claude/skills/sssf/scripts/openshell_image.py --repo ." in log
     assert "openshell status" in log
     home = tmp_path / "home"
     assert (home / ".config/systemd/user/openshell-gateway.service").exists()

@@ -10,9 +10,9 @@
 
 # The main checkout's `.env` reaches every ADW through this, so keys work without
 # exporting them. From a run's worktree it still prints the main checkout's file and
-# never the worktree's own. It runs the system `python3` directly, with no `uv`: uv
-# would find a worktree's `.venv` (or `.python-version`, `uv.toml`) and run the
-# interpreter a committed file names, before every recipe. `-I` keeps PYTHON* variables
+# never the worktree's own. It runs the system `python3` directly, with no `uv`: it
+# needs no packages, and the recipes' own `uv` calls (`uv_run` below) read no
+# `.venv`, `.python-version` or `uv.toml` either. `-I` keeps PYTHON* variables
 # and the working folder off the import path. Needs a `just` that knows
 # `dotenv-command` (1.59.0 is the version tested) and a `python3` (3.9 or newer) on PATH.
 set dotenv-command := "python3 -I adws/adw_modules/checkout.py --dotenv"
@@ -27,6 +27,13 @@ db     := "adws/adw_data/sssf.db"
 # How to call these recipes: `just` when this is the repo's justfile, `just sssf`
 # when a repo with its own justfile loads it with `mod sssf 'sssf.just'`.
 just   := if source_file() == justfile() { "just" } else { "just sssf" }
+# Every `uv` call a recipe makes goes through this, so it reads no uv.toml, no
+# [tool.uv], no .python-version and no .venv, which a run's agent can write into a
+# worktree. `--no-config` stops the first three; only an absolute `--python` (from
+# `uv python find --system`, which skips .venv) stops the fourth. The `&&` matters:
+# with an empty `--python`, uv falls back to .venv. Flags, not UV_NO_CONFIG or
+# UV_PYTHON, because variables would reach the repo's own checks too.
+uv_run := 'py="$(uv python find --no-config --no-project --system)" && uv run --no-config --python "$py"'
 
 # list every recipe
 default:
@@ -43,9 +50,9 @@ default:
 # start here: two cheap read-only runs, end to end
 demo:
     @echo "1/2  adw_prompt: one agent, one prompt"
-    uv run adws/adw_prompt.py --config {{config}} --agent scout "reply with a one-line summary of this repo"
+    {{uv_run}} adws/adw_prompt.py --config {{config}} --agent scout "reply with a one-line summary of this repo"
     @echo "\n2/2  adw_scout: read-only recon"
-    uv run adws/adw_scout.py --config {{config}} "list the top-level directories in this repo and what each is for. change nothing."
+    {{uv_run}} adws/adw_scout.py --config {{config}} "list the top-level directories in this repo and what each is for. change nothing."
     @echo "\nboth done. now run:  {{just}} sessions    (or: {{just}} obs)"
 
 # ── run a workflow ──────────────────────────────────────────────────────────
@@ -53,66 +60,68 @@ demo:
 
 # one agent, one prompt: just prompt "summarize this repo"
 prompt *ARGS:
-    uv run adws/adw_prompt.py --config {{config}} "$@"
+    {{uv_run}} adws/adw_prompt.py --config {{config}} "$@"
 
 # read-only recon: just scout "where is auth handled"
 scout *ARGS:
-    uv run adws/adw_scout.py --config {{config}} "$@"
+    {{uv_run}} adws/adw_scout.py --config {{config}} "$@"
 
 # plan only: just plan "add a /health endpoint"
 plan *ARGS:
-    uv run adws/adw_plan.py --config {{config}} "$@"
+    {{uv_run}} adws/adw_plan.py --config {{config}} "$@"
 
 # planner, builder, commit: just plan-build "add a /health endpoint"
 plan-build *ARGS:
-    uv run adws/adw_plan_build.py --config {{config}} "$@"
+    {{uv_run}} adws/adw_plan_build.py --config {{config}} "$@"
 
 # plan, build, test, commit: just sdlc "add a /health endpoint"
 sdlc *ARGS:
-    uv run adws/adw_plan_build_test.py --config {{config}} "$@"
+    {{uv_run}} adws/adw_plan_build_test.py --config {{config}} "$@"
 
 # the full chain, plus review and docs: just simple-sdlc "add a /health endpoint"
 simple-sdlc *ARGS:
-    uv run adws/adw_simple_sdlc.py --config {{config}} "$@"
+    {{uv_run}} adws/adw_simple_sdlc.py --config {{config}} "$@"
 
 # The chains below take the same arguments, and most join an earlier run with
 # --adw-id, which is how two runs chain by hand.
 
 # builder only, on a plan that exists: just build "implement the plan" --adw-id <id>
 build *ARGS:
-    uv run adws/adw_build.py --config {{config}} "$@"
+    {{uv_run}} adws/adw_build.py --config {{config}} "$@"
 
 # builder, tests, fix loop: just build-test "implement the plan" --adw-id <id>
 build-test *ARGS:
-    uv run adws/adw_build_test.py --config {{config}} "$@"
+    {{uv_run}} adws/adw_build_test.py --config {{config}} "$@"
 
 # builder, reviewer, revise loop: just build-review "add a /health endpoint"
 build-review *ARGS:
-    uv run adws/adw_build_review.py --config {{config}} "$@"
+    {{uv_run}} adws/adw_build_review.py --config {{config}} "$@"
 
 # plan, build, test and every quality.py check, then commit: just sdlc-quality "..."
 sdlc-quality *ARGS:
-    uv run adws/adw_plan_build_test_quality.py --config {{config}} "$@"
+    {{uv_run}} adws/adw_plan_build_test_quality.py --config {{config}} "$@"
 
 # a write-up of what shipped, from the diff: just document "the /health endpoint"
 document *ARGS:
-    uv run adws/adw_document.py --config {{config}} "$@"
+    {{uv_run}} adws/adw_document.py --config {{config}} "$@"
 
 # quality.py's checks, no agent: just quality "check after the SSSF update"
 # Under `host_agents: false` it refuses in a run's worktree, on a run's branch or with --adw-id of a run that worked on this machine; --adw-id of a VM run rechecks it in a new VM.
 quality *ARGS:
-    uv run adws/adw_quality.py --config {{config}} "$@"
+    {{uv_run}} adws/adw_quality.py --config {{config}} "$@"
 
 # build an approved feature folder from mattpocock/skills, one ticket at a time:
 # just tickets .scratch/summaries/   (see cookbooks/tickets.md)
 tickets *ARGS:
-    uv run adws/adw_tickets.py --config {{config}} "$@"
+    {{uv_run}} adws/adw_tickets.py --config {{config}} "$@"
 
 # The roster is chosen per run: `--config <path>` on any ADW, or SSSF_CONFIG for
 # these recipes. This is how you find the path to pass.
 # every roster on disk, and the model each agent runs: just rosters
 rosters:
-    #!/usr/bin/env -S uv run --no-project -q --with pyyaml python
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{uv_run}} --no-project -q --with pyyaml python -I - <<'PY'
     import glob, yaml
     for path in sorted(glob.glob("adws/adw_sssf_config/sssf*.yaml")):
         cfg = yaml.safe_load(open(path)) or {}
@@ -121,6 +130,7 @@ rosters:
         for agent in cfg.get("agents") or []:
             model = agent.get("model") or f"{default} (inherited)"
             print(f"    {agent['name']:<18} {model}")
+    PY
 
 # ── land a worktree run ─────────────────────────────────────────────────────
 # A chain started with --worktree works on branch sssf/<adw_id>, in its own
@@ -129,18 +139,18 @@ rosters:
 # --ff-only, or `merge: ff_only` in adws/adw_sssf_config/repo.yaml, refuses a merge commit.
 # land a successful worktree run on its launch branch: just merge <adw_id>
 merge ADW_ID *ARGS:
-    uv run adws/adw_worktree.py merge --config {{config}} "$@"
+    {{uv_run}} adws/adw_worktree.py merge --config {{config}} "$@"
 
 # Only for a repo with `merge: ff_only`, and only when you ask: a conflict or a
 # failed check puts the branch back. `just merge` itself never rebases.
 # Under `host_agents: false` it is refused: it would run the run's code here.
 # move a run's branch onto its launch branch and recheck it: just rebase <adw_id>
 rebase ADW_ID:
-    uv run adws/adw_worktree.py rebase {{ADW_ID}} --config {{config}}
+    {{uv_run}} adws/adw_worktree.py rebase {{ADW_ID}} --config {{config}}
 
 # drop a worktree run's branch and folder, uncommitted work included: just discard <adw_id>
 discard ADW_ID:
-    uv run adws/adw_worktree.py discard {{ADW_ID}} --config {{config}}
+    {{uv_run}} adws/adw_worktree.py discard {{ADW_ID}} --config {{config}}
 
 # ── send a feature upstream ─────────────────────────────────────────────────
 # Builds a local branch export/<name> on upstream/main holding a feature's
@@ -148,7 +158,7 @@ discard ADW_ID:
 # it. It never fetches or pushes. See cookbooks/run_adw.md, "Send a feature upstream".
 # a feature's changes without SSSF files: just export <branch> | --run <adw_id> | --feature <slug>
 export *ARGS:
-    uv run adws/adw_export.py --config {{config}} "$@"
+    {{uv_run}} adws/adw_export.py --config {{config}} "$@"
 
 # ── race rosters ────────────────────────────────────────────────────────────
 # A trial runs one request under several rosters, each as its own worktree
@@ -157,23 +167,23 @@ export *ARGS:
 
 # race one request across rosters: just trial "add a /health endpoint" main chatgpt
 trial *ARGS:
-    uv run adws/adw_trial.py start "$@"
+    {{uv_run}} adws/adw_trial.py start "$@"
 
 # a trial's scorecard, at any point: just trial-show <trial>
 trial-show TRIAL:
-    uv run adws/adw_trial.py show {{TRIAL}}
+    {{uv_run}} adws/adw_trial.py show {{TRIAL}}
 
 # run a trial's panel again, if `just trial` died or its panel failed: just trial-review <trial>
 trial-review TRIAL:
-    uv run adws/adw_trial.py review {{TRIAL}}
+    {{uv_run}} adws/adw_trial.py review {{TRIAL}}
 
 # land your pick and drop the other attempts: just trial-merge <trial> <adw_id>
 trial-merge TRIAL ADW_ID *ARGS:
-    uv run adws/adw_trial.py merge {{TRIAL}} {{ADW_ID}} {{ARGS}}
+    {{uv_run}} adws/adw_trial.py merge {{TRIAL}} {{ADW_ID}} {{ARGS}}
 
 # drop every attempt of a trial: just trial-discard <trial>
 trial-discard TRIAL:
-    uv run adws/adw_trial.py discard {{TRIAL}}
+    {{uv_run}} adws/adw_trial.py discard {{TRIAL}}
 
 # ── watch it ────────────────────────────────────────────────────────────────
 # Reads never block a running workflow, the db is WAL. Poll as hard as you like.
@@ -223,7 +233,7 @@ openshell-setup:
     fi
     # Refuses, with the file named, under a Python the scripts can't run on (or a bad sandbox_python),
     # before the certificates and gateway.toml below are written.
-    uv run .claude/skills/sssf/scripts/openshell_image.py --repo . --print >/dev/null
+    {{uv_run}} .claude/skills/sssf/scripts/openshell_image.py --repo . --print >/dev/null
     tls="$HOME/.local/state/openshell/tls"
     if [ ! -f "$tls/ca.crt" ]; then
         openshell-gateway generate-certs --output-dir "$tls"
@@ -233,7 +243,7 @@ openshell-setup:
         mkdir -p "$(dirname "$conf")"
         printf '[openshell]\nversion = 2\n\n[openshell.gateway]\nbind_address = "127.0.0.1:17670"\ncompute_driver = "vm"\n' > "$conf"
     fi
-    uv run .claude/skills/sssf/scripts/openshell_gateway.py size --config "$conf"
+    {{uv_run}} .claude/skills/sssf/scripts/openshell_gateway.py size --config "$conf"
     unit="$HOME/.config/systemd/user/openshell-gateway.service"
     mkdir -p "$(dirname "$unit")"
     cat > "$unit" <<EOF
@@ -252,8 +262,8 @@ openshell-setup:
     EOF
     systemctl --user daemon-reload
     systemctl --user enable --now openshell-gateway
-    uv run .claude/skills/sssf/scripts/openshell_gateway.py restart --config "$conf"
-    uv run .claude/skills/sssf/scripts/openshell_image.py --repo .
+    {{uv_run}} .claude/skills/sssf/scripts/openshell_gateway.py restart --config "$conf"
+    {{uv_run}} .claude/skills/sssf/scripts/openshell_image.py --repo .
     openshell status
     echo "Next: adw_simple_sdlc --worktree --sandbox openshell"
 
@@ -264,17 +274,17 @@ e2b-template *ARGS:
     #!/usr/bin/env bash
     set -euo pipefail
     [ -z "${SSSF_ADW_ID:-}" ] || { echo "Refusing: e2b-template is the engineer's to run, outside an SSSF run (SSSF_ADW_ID is set)." >&2; exit 1; }
-    exec uv run .claude/skills/sssf/scripts/e2b_template.py "$@"
+    {{uv_run}} .claude/skills/sssf/scripts/e2b_template.py "$@"
 
 # Name other repos' traces to add theirs: just sandbox-usage ../other/adws/adw_data/sssf.db
 # what VM runs used of Vercel's and E2B's free allowances
 sandbox-usage *ARGS:
-    uv run adws/adw_sandbox_usage.py {{ARGS}} --config {{config}}
+    {{uv_run}} adws/adw_sandbox_usage.py {{ARGS}} --config {{config}}
 
 # Checks each pid is still the process the trace recorded; pids get reused.
 # stop a run, the chain first, then its agents: just kill <adw_id>
 kill ADW_ID:
-    uv run adws/adw_kill.py {{ADW_ID}} --config {{config}}
+    {{uv_run}} adws/adw_kill.py {{ADW_ID}} --config {{config}}
 
 # ── SSSF itself ─────────────────────────────────────────────────────────────
 # Refreshes .claude/skills/sssf from SSSF_SOURCE in .env, runs install.py
@@ -310,11 +320,11 @@ agentsh-install HUB="":
         hub="$(cd "${src%/}/../../.." && pwd)"
     fi
     common="$(git rev-parse --path-format=absolute --git-common-dir)"
-    exec uv run --directory "${hub/#\~/$HOME}" .claude/skills/sssf/scripts/agentsh_install.py --repo "$(dirname "$common")"
+    {{uv_run}} --directory "${hub/#\~/$HOME}" .claude/skills/sssf/scripts/agentsh_install.py --repo "$(dirname "$common")"
 
 # check that Claude Code agents can sign in, with the agents' own environment
 login-check:
-    @uv run --no-project -q --with pydantic --with pyyaml --with python-dotenv --with rich \
+    @{{uv_run}} --no-project -q --with pydantic --with pyyaml --with python-dotenv --with rich \
       python -c "import sys; sys.path.insert(0, 'adws'); from adw_modules import agent_cc; agent_cc.check_login(); print('login ok: Claude Code agents can sign in')"
 
 # update SSSF from the skill source in SSSF_SOURCE
@@ -366,10 +376,10 @@ sssf-update:
     rev=$(git -C "$src" log -1 --format=%h -- . 2>/dev/null || echo unknown)
     if [ -n "$(git -C "$src" status --porcelain -- . 2>/dev/null)" ]; then rev="$rev+uncommitted"; fi
     echo "skill copy refreshed from $src (skill $rev)"
-    uv run "$dest/scripts/install.py" --update
+    {{uv_run}} "$dest/scripts/install.py" --update
     echo
     echo "second pass (expect updated: 0, added: 0):"
-    uv run "$dest/scripts/install.py" --update | grep -E "updated:|added:|to review:"
+    {{uv_run}} "$dest/scripts/install.py" --update | grep -E "updated:|added:|to review:"
     echo
     if [ -z "$(git status --porcelain)" ]; then
         echo "nothing to commit: this repo already matches skill $rev"
@@ -380,11 +390,11 @@ sssf-update:
 # After an update flags a file you changed that the skill changed too.
 # take the skill's version of a flagged file: just take <path>
 take PATH:
-    uv run .claude/skills/sssf/scripts/install.py --update --take "$1"
+    {{uv_run}} .claude/skills/sssf/scripts/install.py --update --take "$1"
 
 # keep your version of a flagged file, recorded as reviewed: just keep <path>
 keep PATH:
-    uv run .claude/skills/sssf/scripts/install.py --update --keep "$1"
+    {{uv_run}} .claude/skills/sssf/scripts/install.py --update --keep "$1"
 
 # ── observability UI ────────────────────────────────────────────────────────
 

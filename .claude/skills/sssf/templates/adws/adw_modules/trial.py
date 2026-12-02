@@ -42,7 +42,7 @@ from . import agent_cc, agent_pi, agents, budget, gates, kill, repo_settings, sa
 from .data_types import (AgentCall, EventRecord, PanelOutput, PhaseParams, PromptEngineering,
                          SSSFConfig, TrialAttempt, TrialAttempts)
 from .tracer import Tracer
-from .utils import just, new_id
+from .utils import just, new_id, own_uv_run
 
 CHAIN = "adw_simple_sdlc"
 REQUIRED_AGENTS = ["planner", "builder", "reviewer", "documenter"]
@@ -483,7 +483,7 @@ def start(request: str, names: list[str], out=sys.stdout, asked: str | None = No
         with session_files.open_append(log, root / cfg.defaults.data_dir) as handle:
             # A session of its own, so stopping `just trial` leaves the attempts running.
             proc = subprocess.Popen(
-                ["uv", "run", str(root / "adws" / f"{CHAIN}.py"), request,
+                [*own_uv_run(str(root / "adws" / f"{CHAIN}.py")), request,
                  "--config", roster_file(name), "--adw-id", adw_id, "--worktree",
                  "--sandbox", provider or "none"],
                 cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=handle,

@@ -145,6 +145,46 @@ def test_ref_moves_refuses_a_secret_on_another_ref(repo, cfg):
     assert "secret files" in report and ".env" in report
 
 
+def other_ref_report(repo, cfg, changes, carried=None):
+    run = SimpleNamespace(cfg=cfg, repo_root=repo)
+    if carried is not None:
+        run.carried = carried
+    agent = [a for a in cfg.agents if a.name == "builder"][0].model_copy(update={"writes": ["src/"]})
+    before = permissions.head(run)
+    tip = make_commit(repo, changes)
+    git(repo, "update-ref", "refs/heads/other", tip)
+    return permissions.ref_moves(run, agent, before)
+
+
+@pytest.mark.parametrize("path", ["uv.toml", ".python-version", ".python-versions",
+                                  ".venv/bin/python3", "sub/uv.toml", "sub/.python-version",
+                                  "sub/.python-versions", "sub/.venv/pyvenv.cfg"])
+def test_ref_moves_refuses_a_uv_host_file_on_another_ref(repo, cfg, path):
+    report = other_ref_report(repo, cfg, {path: "x\n", "src/new.py": "x\n"})
+    assert path in report and "uv loads this file on the host" in report
+
+
+def test_ref_moves_passes_a_carried_uv_host_file(repo, cfg):
+    carried = make_commit(repo, {".python-version": "3.12\n"})
+    assert other_ref_report(repo, cfg, {".python-version": "3.12\n"}, carried=carried) == ""
+
+
+def test_ref_moves_reports_a_uv_host_file_with_other_bytes_than_carried(repo, cfg):
+    carried = make_commit(repo, {".python-version": "3.12\n"})
+    report = other_ref_report(repo, cfg, {".python-version": "3.11\n"}, carried=carried)
+    assert ".python-version" in report
+
+
+def test_ref_moves_still_refuses_a_carried_secret(repo, cfg):
+    carried = make_commit(repo, {".env": "K=1\n"})
+    report = other_ref_report(repo, cfg, {".env": "K=1\n"}, carried=carried)
+    assert "secret files" in report and ".env" in report
+
+
+def test_ref_moves_passes_other_python_files(repo, cfg):
+    assert other_ref_report(repo, cfg, {"src/python-version.txt": "x\n", "src/venv.md": "x\n"}) == ""
+
+
 @pytest.mark.parametrize("forced", [False, True])
 def test_an_agent_commit_of_env_is_undone_and_enforce_raises(repo, cfg, forced):
     run = SimpleNamespace(cfg=cfg, repo_root=repo)

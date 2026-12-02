@@ -385,9 +385,8 @@ def test_vm_commands_use_the_python_the_hosts_uv_picks(box, tmp_path):
     project = tmp_path / "project"
     project.mkdir()
     (project / ".python-version").write_text("3.12\n")
-    if subprocess.run(["uv", "python", "find", "3.12"], capture_output=True).returncode:
-        pytest.skip("this machine's uv has no Python 3.12")
-    assert sandbox_remote._host_python(project) == "3.12"
+    # A plain `.python-version` in the main checkout is read as text, never given to uv.
+    assert sandbox_remote.vm_python(project) == "3.12"
     box.python = "3.12"
     assert "UV_PYTHON=3.12" in box.run(["sh", "-c", "env"]).stdout
     process = box.start(["sh", "-c", "env"])

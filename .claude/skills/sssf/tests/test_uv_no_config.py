@@ -34,8 +34,8 @@ JUST = shutil.which("just")
 UV = shutil.which("uv")
 pytestmark = pytest.mark.skipif(not (JUST and UV), reason="uv and just aren't installed")
 
-SHEBANG = ("#!/usr/bin/env -S sh -c 'exec uv run --no-config --python "
-           "\"$(uv python find --no-config --no-project --system)\" \"$0\" \"$@\"'")
+SHEBANG = "#!/usr/bin/env -S sh -c 'exec sh \"${0%/*}/sssf_run.sh\" \"$0\" \"$@\"'"
+assert len(SHEBANG) <= 127
 STUB = '''# /// script
 # dependencies = [{deps}]
 # ///
@@ -101,6 +101,7 @@ def make_repo(tmp_path: Path, stub: str) -> Path:
     (repo / "adws").mkdir(parents=True)
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
     shutil.copy(SKILL / "templates" / "justfile", repo / "justfile")
+    shutil.copy(SKILL / "templates" / "adws" / "sssf_run.sh", repo / "adws" / "sssf_run.sh")
     (repo / "adws" / "adw_quality.py").write_text(stub)
     return repo
 
@@ -199,6 +200,9 @@ def test_no_bare_uv_run_in_the_templates():
     for line in (SKILL / "templates" / "justfile").read_text().splitlines():
         if "uv run" in line and not line.lstrip().startswith("#"):
             assert line.startswith("uv_run :="), line
+    launcher = (SKILL / "templates" / "adws" / "sssf_run.sh").read_text().splitlines()
+    assert [l for l in launcher if "uv run" in l and not l.lstrip().startswith("#")] == [
+        'exec uv run --no-config --python "$py" "$@"']
     import make_adw
     assert make_adw.HEADER.startswith(SHEBANG)
     for path in [*(SKILL / "templates" / "adws").glob("adw_*.py"), *(SKILL / "scripts").glob("*.py")]:

@@ -741,3 +741,22 @@ def test_every_attempt_gets_the_trials_sandbox_from_the_flag_or_repo_yaml(repo, 
     seen, out = launches(repo, monkeypatch, "none")
     assert [argv[argv.index("--sandbox") + 1] for argv, _ in seen] == ["none", "none"]
     assert "VM" not in out
+
+
+def test_a_trial_whose_python_lookup_fails_starts_no_attempt(repo, monkeypatch, stand_in_pi):
+    def no_python():
+        raise SystemExit("SSSF's own uv calls need Python 3.11 or later")
+    popen = []
+    monkeypatch.setattr(trial, "host_python", no_python)
+    real = trial.subprocess.Popen
+
+    def spy(argv, *a, **k):
+        if argv and argv[0] == "uv":
+            popen.append(argv)
+        return real(argv, *a, **k)
+    monkeypatch.setattr(trial.subprocess, "Popen", spy)
+    sessions = repo / "adws/adw_data/sessions"
+    with pytest.raises(trial.TrialError, match="No attempt started"):
+        trial.start("do it", ["main", "chatgpt"], out=open(os.devnull, "w"))
+    assert popen == []
+    assert not sessions.exists() or list(sessions.iterdir()) == []

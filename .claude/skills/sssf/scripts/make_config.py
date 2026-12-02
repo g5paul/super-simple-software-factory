@@ -1,4 +1,4 @@
-#!/usr/bin/env -S sh -c 'exec uv run --no-config --python "$(uv python find --no-config --no-project --system)" "$0" "$@"'
+#!/usr/bin/env -S sh -c 'exec sh "${0%/*}/sssf_run.sh" "$0" "$@"'
 # /// script
 # dependencies = []
 # ///

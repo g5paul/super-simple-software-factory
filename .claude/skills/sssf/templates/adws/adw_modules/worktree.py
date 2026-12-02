@@ -42,7 +42,7 @@ from pathlib import Path
 from . import checkout, repo_settings, session_files
 from .data_types import EventRecord, SSSFConfig
 from .tracer import Tracer
-from .utils import GIT_NO_PROGRAMS, git_location_env, just, new_id, own_uv_run
+from .utils import GIT_NO_PROGRAMS, git_location_env, host_python, just, new_id, own_uv_run
 
 BRANCH_PREFIX = "sssf/"
 AGENTLESS = "agentless"  # the `name` of an agentless launch's `adw` process row
@@ -648,6 +648,10 @@ def _rebase(cfg: SSSFConfig, adw_id: str) -> str:
             f"{root / repo_settings.PATH} doesn't load, so nothing was rebased and {branch} is "
             f"still at {old}: {failed}\n"
             f"Fix the file and run `{just(f'rebase {adw_id}')}` again.") from failed
+    try:
+        python = host_python()      # before anything moves: a failed lookup must not leave a rebased branch
+    except SystemExit as failed:
+        raise WorktreeError(f"{failed} Nothing was rebased and {branch} is still at {old}.") from None
     result = git("rebase", launch, cwd=path, check=False)
     if result.returncode != 0:
         git("rebase", "--abort", cwd=path, check=False)
@@ -673,7 +677,7 @@ def _rebase(cfg: SSSFConfig, adw_id: str) -> str:
         raise WorktreeError(f"{branch} rebased cleanly onto {launch}, but worktree_setup failed "
                             f"on the result, so the branch is back at {old}. {why}")
     checks = new_id(8)
-    passed = _recheck(root, path, record, adw_id, checks)
+    passed = _recheck(root, path, record, adw_id, checks, python)
     payload = {"onto": launch, "old": old, "new": new, "checks": checks, "passed": passed}
     if not passed:
         git("reset", "--hard", old, cwd=path)
@@ -700,12 +704,13 @@ def _with_environment(record: dict, call):
             os.environ["UV_PROJECT_ENVIRONMENT"] = saved
 
 
-def _recheck(root: Path, path: Path, record: dict, adw_id: str, checks: str) -> bool:
+def _recheck(root: Path, path: Path, record: dict, adw_id: str, checks: str,
+             python: str | None = None) -> bool:
     """Run the quality chain in the run's worktree, as its own traced run."""
     env = os.environ.copy()
     if record.get("environment"):
         env["UV_PROJECT_ENVIRONMENT"] = record["environment"]
-    argv = own_uv_run(str(root / "adws" / "adw_quality.py"))
+    argv = own_uv_run(str(root / "adws" / "adw_quality.py"), python=python)
     done = subprocess.run(
         [*argv,
          f"recheck {adw_id} after `just rebase`", "--adw-id", checks],

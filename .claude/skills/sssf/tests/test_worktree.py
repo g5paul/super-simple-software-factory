@@ -562,3 +562,20 @@ def test_the_merge_refusal_says_to_check_the_status_before_committing_by_hand(re
     path = repo / "adws/adw_data/worktrees/wt000020"
     assert f"git -C {path} status" in text and f"git -C {path} add -A" in text
     assert text.index(f"git -C {path} status") < text.index(f"git -C {path} add -A")
+
+
+def test_a_rebase_whose_python_lookup_fails_changes_nothing(repo, monkeypatch):
+    rechecked = []
+    monkeypatch.setattr(worktree, "_recheck", lambda *a: rechecked.append(a) or True)
+    cfg = two_from_one_tip(repo, "two\n", "new\n")
+    before = git("rev-parse", "sssf/wt000021", cwd=repo)
+
+    def no_python():
+        raise SystemExit("SSSF's own uv calls need Python 3.11 or later")
+    monkeypatch.setattr(worktree, "host_python", no_python)
+    with pytest.raises(worktree.WorktreeError, match="Nothing was rebased"):
+        worktree.rebase(cfg, "wt000021")
+    assert git("rev-parse", "sssf/wt000021", cwd=repo) == before
+    path = repo / "adws/adw_data/worktrees/wt000021"
+    assert git("status", "--porcelain", cwd=path) == ""
+    assert rechecked == []

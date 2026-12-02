@@ -188,7 +188,9 @@ def test_uv_python_find_is_called_as_before(tmp_path, monkeypatch):
     monkeypatch.setattr(sandbox_remote.subprocess, "run", spy)
     sandbox_remote._host_python(h.repo)
     assert len(calls) == 2
-    assert calls[0][0] == (["uv", "python", "find"],)
+    assert calls[0][0] == (["uv", "python", "find", "--no-config", "--no-project", "--system"],)
+    env = calls[0][1].pop("env")
+    assert all(e.startswith("/") for e in env["PATH"].split(":"))
     assert calls[0][1] == {"cwd": h.repo, "capture_output": True, "text": True, "timeout": 60}
 
 

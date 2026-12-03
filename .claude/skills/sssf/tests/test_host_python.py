@@ -253,11 +253,11 @@ def test_open_never_asks_the_worktree_for_the_python(tmp_path, monkeypatch):
     assert "3.13" == box.python
 
 
-@pytest.mark.parametrize("show", [True, False])
-def test_the_script_exits_2_in_one_line(tmp_path, monkeypatch, show):
+@pytest.mark.parametrize("flag", ["--print", "--tag", None])
+def test_the_script_exits_2_in_one_line(tmp_path, monkeypatch, flag):
     h = host(tmp_path, monkeypatch, b"hello\n")
     env = {k: v for k, v in os.environ.items() if k != "SSSF_ADW_ID"}
-    args = [sys.executable, "-I", str(SCRIPT), "--repo", str(h.repo)] + (["--print"] if show else [])
+    args = [sys.executable, "-I", str(SCRIPT), "--repo", str(h.repo)] + ([flag] if flag else [])
     done = subprocess.run(args, env=env, capture_output=True, text=True)
     assert done.returncode == 2 and done.stdout == ""
     (line,) = done.stderr.splitlines()

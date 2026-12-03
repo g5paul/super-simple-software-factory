@@ -10,7 +10,8 @@ import type { FactoryBoard } from "../shared/types.ts";
 let dir: string;
 let saved: string | undefined;
 let now: number;
-const NOW0 = Date.parse("2026-11-01T12:00:00Z");
+const IMAGE = "localhost/sssf-openshell:0123456789ab";
+const NOW0 =Date.parse("2026-11-01T12:00:00Z");
 const ago = (h: number) => new Date(NOW0 - h * 3600_000).toISOString().replace("Z", "+00:00");
 
 beforeEach(() => {
@@ -43,8 +44,12 @@ function seedRepo(name: string, runs: [string, string][]): string {
 
 interface Fixture { factory: Factory; calls: Map<string, number>; commonDir: string; handler: (r: Request) => Promise<Response>; }
 
-function fixture(opts: { names?: string[] | null; check?: string; checkCode?: number } = {}): Fixture {
+function fixture(opts: { names?: string[] | null; check?: string; checkCode?: number; openshell?: boolean } = {}): Fixture {
   const alpha = seedRepo("alpha", [["a-ok", "success"], ["a-bad", "fail"]]);
+  if (opts.openshell) {
+    mkdirSync(join(alpha, "adws", "adw_sssf_config"), { recursive: true });
+    writeFileSync(join(alpha, "adws", "adw_sssf_config", "repo.yaml"), "sandbox: openshell\n");
+  }
   const beta = seedRepo("secret-beta", [["b-bad", "fail"]]);
   const registry = join(dir, "projects.json");
   writeFileSync(registry, JSON.stringify({ projects: { alpha: { root: alpha }, "secret-beta": { root: beta } } }));
@@ -75,6 +80,10 @@ function fixture(opts: { names?: string[] | null; check?: string; checkCode?: nu
     calls.set(key, (calls.get(key) ?? 0) + 1);
     if (key.endsWith("check_projects.py --json")) return { code: opts.checkCode ?? 0, stdout: check, stderr: "" };
     if (key.endsWith("phase_times.py --json")) return { code: 0, stdout: JSON.stringify({ repos: [] }), stderr: "" };
+    if (key.includes("openshell_image.py")) {
+      return key.endsWith(" --tag") ? { code: 0, stdout: `${IMAGE}\n`, stderr: "" } : { code: 2, stdout: "", stderr: "unexpected flag" };
+    }
+    if (key === `podman image exists ${IMAGE}`) return { code: 0, stdout: "", stderr: "" };
     if (key.includes("--git-common-dir")) return { code: 0, stdout: `${commonDir}\n`, stderr: "" };
     return { code: 1, stdout: "", stderr: "unexpected command" };
   };
@@ -136,6 +145,18 @@ test("scripts are cached for 30 s, refresh=1 reruns them, and so does time", asy
   now += 31_000;
   await get(f);
   expect(scriptRuns(f)).toBe(3);
+});
+
+test("the image check asks openshell_image.py for --tag and checks that tag", async () => {
+  const f = fixture({ openshell: true });
+  const { body } = await get(f);
+  const keys = [...f.calls.keys()];
+  const image = keys.filter((k) => k.includes("openshell_image.py"));
+  expect(image.length).toBe(1);
+  expect(image[0].endsWith(" --tag")).toBe(true);
+  expect(keys.some((k) => k.includes("--print"))).toBe(false);
+  expect(f.calls.get(`podman image exists ${IMAGE}`)).toBe(1);
+  expect(body.rows.find((r) => r.key === "projects/alpha")?.notes).toContain("image built");
 });
 
 test("check_projects exiting 1 with valid JSON still yields rows", async () => {

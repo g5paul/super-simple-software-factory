@@ -11,9 +11,11 @@ when repo.yaml sets it, else the Python uv picks in the repo), so the tag's hash
 covers both. `just openshell-setup` runs this. It refuses under a Python below its
 `requires-python`, naming the pin file that caused it.
 
-    sh adws/sssf_run.sh <skill>/scripts/openshell_image.py [--repo .] [--print]
+    sh adws/sssf_run.sh <skill>/scripts/openshell_image.py [--repo .] [--print | --tag]
 
---print shows the tag and the Containerfile and runs no Podman. Without --print it
+--tag writes only the image tag and a newline, and runs no Podman: the form for
+scripts. --print writes the tag on its first line, then the Containerfile, for a
+person to read, and runs no Podman. Without either it builds the image, and
 refuses while SSSF_ADW_ID is set, as `just openshell-setup` does.
 """
 
@@ -38,12 +40,16 @@ from adw_modules import sandbox_openshell as openshell  # noqa: E402
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--repo", default=".")
-    parser.add_argument("--print", action="store_true", dest="show")
+    parser.add_argument("--repo", default=".", help="the repo to size the image for (default: .)")
+    only = parser.add_mutually_exclusive_group()
+    only.add_argument("--print", action="store_true", dest="show",
+                      help="write the tag, then the Containerfile, for reading; runs no Podman")
+    only.add_argument("--tag", action="store_true",
+                      help="write only the tag and a newline, for scripts; runs no Podman")
     args = parser.parse_args()
-    if os.environ.get("SSSF_ADW_ID") and not args.show:
+    if os.environ.get("SSSF_ADW_ID") and not (args.show or args.tag):
         print("Refusing: building the OpenShell image is the engineer's to run, "
-              "outside an SSSF run (SSSF_ADW_ID is set). --print still works.",
+              "outside an SSSF run (SSSF_ADW_ID is set). --print and --tag still work.",
               file=sys.stderr)
         return 1
     try:
@@ -53,6 +59,9 @@ def main() -> int:
         print(f"openshell_image: {error}", file=sys.stderr)
         return 2
     tag, text = openshell.image_tag(folder, python), openshell.containerfile(folder, python)
+    if args.tag:
+        print(tag)
+        return 0
     if args.show:
         print(tag)
         print(text)

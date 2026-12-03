@@ -151,8 +151,8 @@ export class Factory {
     const images = new Map<string, ImageState>();
     for (const r of check?.repos ?? []) {
       if (!r.root || readSandbox(r.root) !== "openshell") continue;
-      const tag = await attempt(["uv", "run", ".claude/skills/sssf/scripts/openshell_image.py", "--repo", r.root, "--print"]);
-      const name = tag.stdout.trim().split("\n")[0];
+      const tag = await attempt(["uv", "run", ".claude/skills/sssf/scripts/openshell_image.py", "--repo", r.root, "--tag"]);
+      const name = tag.stdout.trim();
       if (tag.code !== 0 || !name) { images.set(r.repo, { error: tail(tag.stderr) || `exit ${tag.code}` }); continue; }
       const has = await attempt(["podman", "image", "exists", name]);
       images.set(r.repo, has.code === 0 ? { built: true } : has.code === 1 ? { built: false } : { error: tail(has.stderr) || `exit ${has.code}` });

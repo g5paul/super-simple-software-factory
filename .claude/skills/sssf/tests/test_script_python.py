@@ -29,25 +29,33 @@ NAMES = ["openshell_image.py", "openshell_gateway.py", "e2b_template.py"]
 OLD = (3, 10, 0, "final", 0)
 
 
-def argv_for(name: str, repo: Path) -> list[str]:
+def argv_for(name: str, repo: Path, flag: str = "--print") -> list[str]:
     if name == "openshell_image.py":
-        return [name, "--print", "--repo", str(repo)]
+        return [name, flag, "--repo", str(repo)]
     if name == "openshell_gateway.py":
         return [name, "size", "--config", str(repo / "gateway.toml")]
     return [name]
 
 
-def refused(name: str, repo: Path, monkeypatch, capsys) -> str:
-    """Run the script as __main__ under a pretend 3.10 from `repo`; its stderr, having refused."""
+def refused_once(name: str, repo: Path, monkeypatch, capsys, flag: str) -> tuple[object, str]:
     monkeypatch.chdir(repo)
     monkeypatch.setattr(sys, "version_info", OLD)
-    monkeypatch.setattr(sys, "argv", argv_for(name, repo))
+    monkeypatch.setattr(sys, "argv", argv_for(name, repo, flag))
     with pytest.raises(SystemExit) as stop:
         runpy.run_path(str(SCRIPTS / name), run_name="__main__")
     assert stop.value.code not in (0, None)
     seen = capsys.readouterr()
     assert seen.out == ""
-    return seen.err
+    return stop.value.code, seen.err
+
+
+def refused(name: str, repo: Path, monkeypatch, capsys, flag: str = "--print") -> str:
+    """Run the script as __main__ under a pretend 3.10 from `repo`; its stderr, having refused.
+    openshell_image.py is run again with --tag, which must refuse with the same code and message."""
+    code, err = refused_once(name, repo, monkeypatch, capsys, flag)
+    if name == "openshell_image.py" and flag == "--print":
+        assert refused_once(name, repo, monkeypatch, capsys, "--tag") == (code, err)
+    return err
 
 
 @pytest.mark.parametrize("name", NAMES)
@@ -57,6 +65,14 @@ def test_a_pinned_low_python_is_refused_with_the_file_named(tmp_path, monkeypatc
     err = refused(name, h.repo, monkeypatch, capsys)
     for want in (str(h.repo / ".python-version"), "3.10", "3.11", "sandbox_python"):
         assert want in err
+
+
+def test_tag_is_refused_like_print(tmp_path, monkeypatch, capsys):
+    """`refused` runs --tag beside --print for openshell_image.py; check it on its own too."""
+    h = host(tmp_path, monkeypatch)
+    (h.repo / ".python-version").write_text("3.10\n")
+    assert refused("openshell_image.py", h.repo, monkeypatch, capsys, "--tag") == \
+        refused("openshell_image.py", h.repo, monkeypatch, capsys)
 
 
 @pytest.mark.parametrize("name", NAMES)

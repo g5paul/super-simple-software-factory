@@ -75,7 +75,7 @@ def roster_path(root: Path, name: str) -> Path:
     if not path.is_file():
         raise TrialError(
             f"there is no roster {name!r}: {roster_file(name)} does not exist. Rosters here: "
-            f"{', '.join(roster_names(root))}. Add one with `uv run .claude/skills/sssf/scripts/"
+            f"{', '.join(roster_names(root))}. Add one with `sh adws/sssf_run.sh .claude/skills/sssf/scripts/"
             f"install.py --add-roster chatgpt` (or claude_code, or pi).")
     return path
 

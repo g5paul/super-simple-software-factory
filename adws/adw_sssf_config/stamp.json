@@ -273,11 +273,11 @@
       "source": "adws/adw_modules/tracer.py"
     },
     "adws/adw_modules/trial.py": {
-      "sha256": "acb93d25b60b2d76433886ed9119a1ddc30e82bf05905d8e47fc97c3f0d3634b",
+      "sha256": "3ab342bfdaa076b8adf8edb1d49b5c74d53d0bd29256d4738c9472bc6048823f",
       "source": "adws/adw_modules/trial.py"
     },
     "adws/adw_modules/utils.py": {
-      "sha256": "9caf13250d10d18664a243785e2aa672c8a03ec08fcb74dac238762490394c07",
+      "sha256": "ad4ed12ff2527a79997a87c122432f6467bf81f639139e8eb9261ce8b89e5c52",
       "source": "adws/adw_modules/utils.py"
     },
     "adws/adw_modules/worktree.py": {
@@ -341,13 +341,13 @@
       "source": "adws/adw_worktree.py"
     },
     "adws/sssf_run.sh": {
-      "sha256": "618664b4317e7752ee80234d07423c3cca3de1e257a4014f0ca9d2b027f0d5f6",
+      "sha256": "3111caf626aa0af3054c06605be8f934bb27a40aa1cf5127055009ff415c3991",
       "source": "adws/sssf_run.sh"
     },
     "justfile": {
-      "sha256": "7bcffeccb481f93d9f6a76ad6fa773beba40bd66a828756109fca4187b7d91b3",
+      "sha256": "c02748cda0f2a9b42cbe9ebfbdc7f74e08199fa18652688a418679d222b1a0fb",
       "source": "justfile"
     }
   },
-  "skill": "de0d76a"
+  "skill": "d24b383"
 }

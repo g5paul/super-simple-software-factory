@@ -164,3 +164,6 @@ sssf.db*
 apps/inkwell/inkwell.db*
 
 *.mov
+
+# durable scratch for the hub session and its reviewers (CLAUDE.local.md)
+scratch/

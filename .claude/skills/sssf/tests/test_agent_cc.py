@@ -1399,3 +1399,275 @@ def test_a_clone_path_in_a_stop_message_is_still_the_real_path(tmp_path, fake, m
     with pytest.raises(agent_cc.SettingsChanged) as stop:
         agent_cc.run(request(tmp_path, adw_id="t1", cwd=str(clone)))
     assert str(clone) in str(stop.value) and "(in the VM)" not in str(stop.value)
+
+
+# ── the settings check's part 2 (spec a222bb86): a relative CLAUDE_CONFIG_DIR, the relaunch ──
+# message, and the tests 1df7de9 left out
+
+OAUTH_SUFFIXES = ["-staging-oauth", "-local-oauth", "-custom-oauth"]
+RELATIVE_VALUES = ["cfg", "./cfg", " ", ".", "~/.claude-x"]
+
+
+def _relative_config_dir(monkeypatch, value, dotenv):
+    """Set CLAUDE_CONFIG_DIR from the operator's environment, or from .env passed by agent_env."""
+    from adw_modules import utils
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", value)
+    if dotenv:
+        monkeypatch.setattr(utils, "DOTENV_KEYS", frozenset({"CLAUDE_CONFIG_DIR"}))
+        return ["CLAUDE_CONFIG_DIR"]
+    return []
+
+
+def _assert_relative_stop(text, value, dotenv):
+    assert repr(value) in text and "absolute" in text
+    assert ("agent_env" in text) is dotenv
+    assert ("operator's environment" in text) is (not dotenv)
+
+
+@pytest.mark.parametrize("dotenv", [False, True])
+@pytest.mark.parametrize("value", RELATIVE_VALUES)
+def test_a_relative_config_dir_stops_a_worktree_run_before_claude(tmp_path, fake, monkeypatch, value, dotenv):
+    main, wt = _worktree(tmp_path)
+    allowed = _relative_config_dir(monkeypatch, value, dotenv)
+    fake(FIXTURES / "cc_turn1.jsonl")
+    with pytest.raises(agent_cc.SettingsChanged) as stop:
+        agent_cc.run(request(tmp_path, adw_id="t1", cwd=str(wt), agent_env=allowed))
+    _assert_relative_stop(str(stop.value), value, dotenv)
+    assert not (tmp_path / "argv.jsonl").exists()
+    assert not (tmp_path / "settings-watch").exists()
+
+
+@pytest.mark.parametrize("dotenv", [False, True])
+@pytest.mark.parametrize("value", RELATIVE_VALUES)
+def test_a_relative_config_dir_stops_at_the_snapshot(tmp_path, monkeypatch, value, dotenv):
+    from adw_modules import sandbox
+    main, wt = _worktree(tmp_path)
+    allowed = _relative_config_dir(monkeypatch, value, dotenv)
+    with pytest.raises(agent_cc.SettingsChanged) as stop:
+        agent_cc.snapshot_settings("t1", str(wt), main, LocalGuard(mode="none"), str(tmp_path),
+                                   sandbox.LOCAL, allowed=allowed)
+    _assert_relative_stop(str(stop.value), value, dotenv)
+    assert not (tmp_path / "settings-watch").exists()
+    assert "t1" not in agent_cc._SNAPSHOTS
+
+
+def test_a_relative_operator_config_dir_does_not_stop_a_run_under_agentsh(tmp_path, fake, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "cfg")
+    guard = _agentsh(monkeypatch)
+    _call(tmp_path, fake, local_guard=guard)
+    _call(tmp_path, fake, local_guard=guard)
+    assert [e["dirs"][0] for e in fake.log()] == [str(tmp_path / "sessions" / "t1" / "claude-config")] * 2
+
+
+def test_a_relaunch_of_a_snapshot_from_before_the_oauth_paths_names_them_all(tmp_path, stand_in_home):
+    from adw_modules import sandbox
+    tree = _tree(tmp_path)
+    args = ("t1", str(tree), None, LocalGuard(mode="none"), str(tmp_path), sandbox.LOCAL)
+    agent_cc.snapshot_settings(*args)
+    stored = next((tmp_path / "settings-watch").rglob("t1.json"))
+    data = json.loads(stored.read_text())
+    data["paths"] = {p: v for p, v in data["paths"].items() if "oauth" not in p}
+    stored.write_text(json.dumps(data))
+    agent_cc._SNAPSHOTS.clear()
+    with pytest.raises(agent_cc.SettingsChanged) as stop:
+        agent_cc.snapshot_settings(*args)
+    text = str(stop.value)
+    for suffix in OAUTH_SUFFIXES:
+        assert str(stand_in_home / f".claude{suffix}.json") in text
+    for part in ("not in the run's settings snapshot", "SSSF version", "watches more files",
+                 str(stored), "git status --ignored", str(stand_in_home / ".claude.json"),
+                 str(stand_in_home / ".claude" / ".config.json")):
+        assert part in text
+
+
+def _checklist_paths(folder):
+    return [str(folder / name) for name in (".claude.json", ".claude-staging-oauth.json",
+                                            ".claude-local-oauth.json", ".claude-custom-oauth.json",
+                                            ".config.json")]
+
+
+def test_the_host_checklist_names_the_global_configs_in_the_plans_folder(tmp_path, monkeypatch):
+    from adw_modules import sandbox
+    cfg = tmp_path / "cfg"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(cfg))
+    tree = _tree(tmp_path)
+    args = ("t1", str(tree), None, LocalGuard(mode="none"), str(tmp_path), sandbox.LOCAL)
+    agent_cc.snapshot_settings(*args)
+    next((tmp_path / "settings-watch").rglob("t1.json")).write_text("not json")
+    agent_cc._SNAPSHOTS.clear()
+    with pytest.raises(agent_cc.SettingsChanged, match="is unreadable") as stop:
+        agent_cc.snapshot_settings(*args)
+    for path in _checklist_paths(cfg):
+        assert path in str(stop.value)
+
+
+def test_the_between_calls_checklist_names_the_global_configs_in_the_plans_folder(tmp_path, fake, monkeypatch):
+    cfg = tmp_path / "cfg"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(cfg))
+    tree = _tree(tmp_path)
+    _agent_writes(monkeypatch, tree / ".claude" / "settings.json", "{}")
+    _call(tmp_path, fake, cwd=str(tree))
+    monkeypatch.delenv("FAKE_CC_WRITE")
+    with pytest.raises(agent_cc.SettingsChanged, match="since the run's first snapshot") as stop:
+        _call(tmp_path, fake, cwd=str(tree))
+    for path in _checklist_paths(cfg):
+        assert path in str(stop.value)
+
+
+def test_an_unplanned_path_stop_gives_every_cause(tmp_path, fake, monkeypatch):
+    from adw_modules import sandbox
+    agent_cc.snapshot_settings("t1", str(tmp_path), None, LocalGuard(mode="none"), str(tmp_path), sandbox.LOCAL)
+    other = tmp_path / "other"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(other))
+    monkeypatch.setattr(agent_cc, "child_env", lambda *a, **k: {"CLAUDE_CONFIG_DIR": str(other)})
+    fake(FIXTURES / "cc_turn1.jsonl")
+    with pytest.raises(agent_cc.SettingsChanged) as stop:
+        agent_cc.run(request(tmp_path, adw_id="t1"))
+    text = str(stop.value)
+    assert text.startswith(f"the user settings {other / 'settings.json'} ")
+    for part in ("is not in the run's settings snapshot", "the agent's environment", "the main checkout",
+                 "SSSF version"):
+        assert part in text
+
+
+def test_a_vm_relaunch_stop_keeps_the_vm_checklist(tmp_path, monkeypatch):
+    vm, clone = _vm_with_clone(tmp_path, monkeypatch)
+    _snapshot_after_setup(tmp_path, vm, clone, None)
+    stored = next((tmp_path / "settings-watch").rglob("t1.json"))
+    data = json.loads(stored.read_text())
+    gone = f"{clone}/.claude/settings.local.json"
+    del data["paths"][gone]
+    stored.write_text(json.dumps(data))
+    agent_cc._SNAPSHOTS.clear()
+    with pytest.raises(agent_cc.SettingsChanged) as stop:
+        _snapshot_after_setup(tmp_path, vm, clone, None)
+    text = str(stop.value)
+    assert gone in text and "run branch's commits" in text
+    assert "git status --ignored" not in text and "oauth" not in text
+
+
+@pytest.mark.parametrize("suffix", OAUTH_SUFFIXES)
+def test_an_oauth_global_config_env_stops_the_run_in_a_vm(tmp_path, fake, monkeypatch, suffix):
+    vm, clone = _vm_with_clone(tmp_path, monkeypatch)
+    agent_cc.snapshot_settings("t1", str(clone), None, LocalGuard(mode="none"), str(tmp_path), vm)
+    _call(tmp_path, fake, cwd=str(clone))
+    (vm.home / f".claude{suffix}.json").write_text('{"env": {"A": "1"}}')
+    with pytest.raises(agent_cc.SettingsChanged) as stop:
+        _call(tmp_path, fake, cwd=str(clone))
+    assert f"~/.claude{suffix}.json (in the VM)" in str(stop.value)
+    assert len(fake.log()) == 1
+
+
+@pytest.mark.parametrize("suffix", OAUTH_SUFFIXES)
+def test_a_setup_write_to_a_vm_oauth_config_stops_the_launch(tmp_path, monkeypatch, suffix):
+    vm, clone = _vm_with_clone(tmp_path, monkeypatch)
+    before = agent_cc.read_vm_home(str(clone), vm)
+    (vm.home / f".claude{suffix}.json").write_text('{"env": {"A": "1"}}')
+    with pytest.raises(agent_cc.SettingsChanged, match="while worktree_setup ran"):
+        _snapshot_after_setup(tmp_path, vm, clone, before)
+    assert not (tmp_path / "argv.jsonl").exists()
+    assert not (tmp_path / "settings-watch").exists()
+
+
+@pytest.mark.parametrize("suffix", OAUTH_SUFFIXES)
+def test_an_oauth_global_config_env_stops_the_run_under_agentsh(tmp_path, fake, monkeypatch, suffix):
+    guard = _agentsh(monkeypatch)
+    folder = tmp_path / "sessions" / "t1" / "claude-config"
+    _two_calls_stop(tmp_path, fake, monkeypatch, folder / f".claude{suffix}.json",
+                    '{"env": {"A": "1"}}', local_guard=guard)
+
+
+@pytest.mark.parametrize("suffix", OAUTH_SUFFIXES)
+def test_an_oauth_global_config_env_stops_the_run_under_a_set_config_dir(tmp_path, fake, monkeypatch, suffix):
+    cfg = tmp_path / "cfg"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(cfg))
+    _two_calls_stop(tmp_path, fake, monkeypatch, cfg / f".claude{suffix}.json", '{"env": {"A": "1"}}')
+    assert fake.log()[0]["dirs"][0] == str(cfg)
+
+
+@pytest.mark.parametrize("suffix", OAUTH_SUFFIXES)
+def test_other_keys_in_an_oauth_global_config_do_not_stop_the_run(tmp_path, fake, stand_in_home, suffix):
+    _call(tmp_path, fake)
+    watched = agent_cc._SNAPSHOTS["t1"]["paths"]
+    for each in OAUTH_SUFFIXES:
+        assert str(stand_in_home / f".claude{each}.json") in watched
+    (stand_in_home / f".claude{suffix}.json").write_text(json.dumps(
+        {"numStartups": 3, "oauthAccount": {"x": 1},
+         "projects": {str(tmp_path): {"allowedTools": [], "env": {}}}}))
+    _call(tmp_path, fake)
+    assert len(fake.log()) == 2
+
+
+def test_the_first_launchs_snapshot_file_byte_for_byte(tmp_path, stand_in_home):
+    import hashlib
+    from adw_modules import sandbox
+    tree = _tree(tmp_path)
+    agent_cc.snapshot_settings("t1", str(tree), None, LocalGuard(mode="none"), str(tmp_path), sandbox.LOCAL)
+    empty = "sha256:" + hashlib.sha256(b"{}").hexdigest()
+    expected = {f"{tree}/.claude/settings.json": "absent", f"{tree}/.claude/settings.local.json": "absent",
+                f"{stand_in_home}/.claude/settings.json": "absent",
+                f"{stand_in_home}/.claude.json": empty, f"{stand_in_home}/.claude/.config.json": empty,
+                f"{stand_in_home}/.claude-staging-oauth.json": empty,
+                f"{stand_in_home}/.claude-local-oauth.json": empty,
+                f"{stand_in_home}/.claude-custom-oauth.json": empty}
+    stored = next((tmp_path / "settings-watch").rglob("t1.json"))
+    assert stored.read_bytes() == json.dumps({"version": 1, "paths": expected}, indent=1).encode()
+    assert stored.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("dotenv", [False, True])
+def test_an_empty_config_dir_runs_from_the_home_end_to_end(tmp_path, fake, monkeypatch, stand_in_home, dotenv):
+    allowed = _relative_config_dir(monkeypatch, "", dotenv)
+    _call(tmp_path, fake, agent_env=allowed)
+    _call(tmp_path, fake, agent_env=allowed)
+    assert [e["dirs"] for e in fake.log()] == [[None, str(stand_in_home)]] * 2
+    target = stand_in_home / ".claude" / "settings.json"
+    target.parent.mkdir()
+    target.write_text("{}")
+    with pytest.raises(agent_cc.SettingsChanged, match=str(target)):
+        _call(tmp_path, fake, agent_env=allowed)
+    assert len(fake.log()) == 2
+
+
+def test_an_empty_config_dir_under_agentsh_uses_the_runs_folder(tmp_path, fake, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "")
+    guard = _agentsh(monkeypatch)
+    folder = tmp_path / "sessions" / "t1" / "claude-config"
+    _call(tmp_path, fake, local_guard=guard)
+    target = folder / ".claude-custom-oauth.json"
+    _agent_writes(monkeypatch, target, '{"env": {"A": "1"}}')
+    _call(tmp_path, fake, local_guard=guard)
+    monkeypatch.delenv("FAKE_CC_WRITE")
+    with pytest.raises(agent_cc.SettingsChanged, match=str(target)):
+        _call(tmp_path, fake, local_guard=guard)
+    assert [e["dirs"][0] for e in fake.log()] == [str(folder)] * 2
+
+
+def test_a_vm_relaunch_with_an_unchanged_home_does_not_stop(tmp_path, fake, monkeypatch):
+    vm, clone = _vm_with_clone(tmp_path, monkeypatch)
+    _snapshot_after_setup(tmp_path, vm, clone, agent_cc.read_vm_home(str(clone), vm))
+    _call(tmp_path, fake, cwd=str(clone))
+    stored = next((tmp_path / "settings-watch").rglob("t1.json"))
+    was = (stored.read_bytes(), stored.stat().st_mtime_ns)
+    agent_cc._SNAPSHOTS.clear()
+    (tmp_path / "vmhome2").mkdir()
+    vm2 = StandInVm(tmp_path / "vmhome2")
+    monkeypatch.setattr(agent_cc.sandbox, "current", lambda: vm2)
+    _snapshot_after_setup(tmp_path, vm2, clone, agent_cc.read_vm_home(str(clone), vm2))
+    _call(tmp_path, fake, cwd=str(clone))
+    assert len(fake.log()) == 2
+    assert (stored.read_bytes(), stored.stat().st_mtime_ns) == was
+
+
+def test_a_clean_host_relaunch_does_not_stop(tmp_path, fake):
+    from adw_modules import sandbox
+    tree = _tree(tmp_path)
+    args = ("t1", str(tree), None, LocalGuard(mode="none"), str(tmp_path), sandbox.LOCAL)
+    agent_cc.snapshot_settings(*args)
+    stored = next((tmp_path / "settings-watch").rglob("t1.json"))
+    was = (stored.read_bytes(), stored.stat().st_mtime_ns)
+    agent_cc._SNAPSHOTS.clear()
+    agent_cc.snapshot_settings(*args)
+    _call(tmp_path, fake, cwd=str(tree))
+    assert len(fake.log()) == 1
+    assert (stored.read_bytes(), stored.stat().st_mtime_ns) == was

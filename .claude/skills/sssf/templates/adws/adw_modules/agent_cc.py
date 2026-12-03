@@ -45,7 +45,7 @@ import tempfile
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import account, agentsh_guard, budget, prices, rules, sandbox, session_files, silence
+from . import account, agentsh_guard, budget, prices, rules, sandbox, session_files, silence, utils
 from .agent_pi import ToolCallTracker as _PiToolCallTracker
 from .data_types import AgentRequest, AgentResult, UsageBreakdown
 from .sandbox_remote import VM_SH
@@ -163,7 +163,7 @@ def child_env(agent_name: str = "", adw_id: str = "", allowed=(), *, guard=None,
     agent_env). Claude Code gets no provider keys beyond those. Under an agentsh
     `guard` it also gets `config_dir` as CLAUDE_CONFIG_DIR, the token (from the
     operator's environment, else the token file) and DISABLE_AUTOUPDATER=1, and
-    raises AgentshRefused when there is no token."""
+    raises AgentshRefused when there is no token. An empty CLAUDE_CONFIG_DIR is dropped."""
     env = mark_agent(agent_env(operator_env(), allowed), agent_name, adw_id)
     if AUTH == "subscription":
         for var in API_KEY_VARS:
@@ -171,7 +171,8 @@ def child_env(agent_name: str = "", adw_id: str = "", allowed=(), *, guard=None,
     agentsh = guard is not None and guard.mode == "agentsh"
     env.update(agentsh_guard.claude_env(guard, agentsh_guard.claude_token(env) if agentsh else "", config_dir))
     if env.get("CLAUDE_CONFIG_DIR") == "":
-        # Claude Code reads an empty one as the home, but the check plans from the unset case.
+        # Claude Code reads an empty one's user settings from <cwd>/settings.json, not the home,
+        # so it is dropped: the agent then gets the home, which is what the check plans from.
         del env["CLAUDE_CONFIG_DIR"]
     return env
 
@@ -250,7 +251,7 @@ class ToolCallTracker(_PiToolCallTracker):
 # SSSF_REFUSE_RULES), so `session.ensure` takes a snapshot of them at run start (snapshot_settings)
 # and `run` compares before every Claude Code agent call, resume included (check_settings).
 #
-# Watched, as of claude 2.1.332 (a floor: add a path the bundle shows is loaded, never drop one):
+# Watched, as of claude 2.1.335 (a floor: add a path the bundle shows is loaded, never drop one):
 #   whole files, by SHA-256 of their bytes ("absent" is a value): <cwd>/.claude/settings.json and
 #   settings.local.json; the same two in the main checkout when it differs (host only; a VM's clone
 #   is its own root); <config dir>/settings.json.
@@ -260,10 +261,10 @@ class ToolCallTracker(_PiToolCallTracker):
 # (seen in a run's claude-config: it appears, 2 bytes, with remote-settings.json.synced-at), so
 # watching it would stop every ordinary run at its second call. It stays open (config.md, docs/open.md).
 # Also watched, keys only like `.claude.json`: `.claude-staging-oauth.json`, `-local-oauth` and
-# `-custom-oauth` beside it. A relaunch stops when its stored snapshot lacks a stored path.
+# `-custom-oauth` beside it. A relaunch stops when its stored snapshot lacks a stored path, and names each one.
 # The config dir is the one the agent's environment names: the run's sessions/<adw_id>/claude-config
 # under agentsh, else $CLAUDE_CONFIG_DIR if the agent gets it (a `.env` key only when repo.yaml's
-# `agent_env` lists it), else ~/.claude; in a VM it is resolved inside the VM. The VM read names
+# `agent_env` lists it; a value that isn't absolute stops the run), else ~/.claude; in a VM it is resolved inside the VM. The VM read names
 # /bin/sh (sandbox_remote.VM_SH) itself, and Remote._run now also maps a bare `sh` to it.
 # Not watched: managed settings (/etc/claude-code, root only), policy-limits.json, --settings (none passed).
 #
@@ -282,7 +283,8 @@ MAX_SETTINGS_BYTES = 8 * 1024 * 1024
 
 
 class SettingsChanged(sandbox.SandboxFailed):
-    """A watched Claude Code settings file differs from the run's snapshot."""
+    """A watched Claude Code settings file differs from the run's snapshot, or a host run's
+    CLAUDE_CONFIG_DIR is not an absolute path."""
 
 
 _VM_SCRIPT = r'''PATH=/usr/bin:/bin
@@ -410,6 +412,16 @@ def _plan(tree, cwd: str, main: Optional[str], claude_dir: str, env) -> list[tup
     if claude_dir:
         return settings_sources(cwd, main, claude_dir, f"{claude_dir}/.claude.json")
     set_dir = (env or {}).get("CLAUDE_CONFIG_DIR")
+    if set_dir and not set_dir.startswith("/"):
+        source = ("a key the repo's .env names and repo.yaml's agent_env passes to agents (a shell "
+                  "export of the same name overrides .env's value)"
+                  if "CLAUDE_CONFIG_DIR" in utils.DOTENV_KEYS else "the operator's environment")
+        raise SettingsChanged(
+            f"CLAUDE_CONFIG_DIR is {set_dir!r}, from {source}, and is not an absolute path. Claude Code "
+            f"uses the value as given, so the agent's Claude Code would read its settings under {cwd}, "
+            "its working folder, where an agent can write them, and this check would read another folder. "
+            "Set it to an absolute path (a `~` in .env is not expanded) or unset it, then run again. "
+            "The run stops before `claude` starts.")
     if set_dir:
         return settings_sources(cwd, main, set_dir, f"{set_dir}/.claude.json")
     home = str(Path.home())
@@ -442,23 +454,31 @@ def _snapshot_file(main: Optional[str], cwd: str, adw_id: str) -> Path:
     return SNAPSHOT_HOME / key / f"{adw_id or 'run'}.json"
 
 
-def _look_first(tree) -> str:
+def _look_first(tree, sources) -> str:
     """What to check before deleting the snapshot file, for the run's mode."""
     if tree is sandbox.LOCAL:
+        configs = ", ".join(s[1] for s in sources if s[2] == "keys")
         return ("First look at each watched settings file as it is on disk now: .claude/settings.json "
-                "and .claude/settings.local.json in the run's tree and the main checkout, and the "
+                "and .claude/settings.local.json in the run's tree and the main checkout, the "
                 "config dir's settings.json (`git status` leaves out a gitignored one; "
-                "`git status --ignored` lists it). The next launch takes them all as they are. ")
+                "`git status --ignored` lists it), and the `env` keys of the global configs "
+                f"{configs}. The next launch takes them all as they are. ")
     return ("First read the run branch's commits since its base, including every script "
             "worktree_setup runs; the tree on this machine doesn't show what set-up writes in a VM. "
             "The next launch makes a new VM from that branch and takes the new snapshot there, and a "
             "settings file the branch commits becomes the baseline. ")
 
 
-def _not_in_snapshot(name: str, path: str, where: str, tree, file) -> str:
-    return (f"the {name} {_shown(path)}{where} is not in the run's settings snapshot (the environment the "
-            f"agent gets differs from the one the snapshot was planned with). {_look_first(tree)}"
-            f"Then delete {file} and relaunch to take a new snapshot.")
+_SNAPSHOT_CAUSE = ("the agent's environment, the main checkout or the SSSF version differs from the "
+                   "launch that took the snapshot; a newer SSSF watches more files")
+
+
+def _not_in_snapshot(missing, where: str, tree, sources, file) -> str:
+    """`missing` is a list of (name, path)."""
+    named = "; ".join(f"the {name} {_shown(path)}{where}" for name, path in missing)
+    verb = "is" if len(missing) == 1 else "are"
+    return (f"{named} {verb} not in the run's settings snapshot ({_SNAPSHOT_CAUSE}). "
+            f"{_look_first(tree, sources)}Then delete {file} and relaunch to take a new snapshot.")
 
 
 def read_vm_home(cwd: str, tree, *, allowed=()) -> Optional[dict[str, str]]:
@@ -480,7 +500,8 @@ def snapshot_settings(adw_id: str, cwd: str, main, guard, data_root: str, tree, 
     from it, home or clone, stops the launch before anything is stored. Called by session.ensure.
     The paths are planned from the environment the agent's Claude Code gets (`child_env` with the
     repo's `agent_env` as `allowed`), never the operator's, so a `.env` key the agent doesn't get
-    never moves the watched paths."""
+    never moves the watched paths. A relaunch whose stored file lacks stored paths stops and names
+    them all; a host CLAUDE_CONFIG_DIR that isn't absolute stops at the plan."""
     main = str(main) if main else None
     env = child_env(allowed=allowed)
     sources = _plan(tree, cwd, main, _claude_dir(guard, data_root, adw_id), env)
@@ -508,11 +529,12 @@ def snapshot_settings(adw_id: str, cwd: str, main, guard, data_root: str, tree, 
         try:
             stored = dict(json.loads(file.read_text())["paths"])
         except (ValueError, KeyError, TypeError, OSError):
-            raise SettingsChanged(f"the settings snapshot {file} is unreadable. {_look_first(tree)}"
+            raise SettingsChanged(f"the settings snapshot {file} is unreadable. {_look_first(tree, sources)}"
                                   "Then delete it and relaunch to take a new one") from None
-        for name, path, _kind, part in sources:
-            if part == "stored" and path not in stored:
-                raise SettingsChanged(_not_in_snapshot(name, path, "", tree, file))
+        missing = [(name, path) for name, path, _kind, part in sources
+                   if part == "stored" and path not in stored]
+        if missing:
+            raise SettingsChanged(_not_in_snapshot(missing, "", tree, sources, file))
     else:
         stored = {p: current[p] for p in stored_paths}
         file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -550,7 +572,7 @@ def check_settings(request: AgentRequest, tree, env: dict[str, str]) -> None:
             continue
         where = " (in the VM)" if path.startswith("@") else ""
         if was is None:
-            raise SettingsChanged(_not_in_snapshot(name, path, where, tree, state["file"]))
+            raise SettingsChanged(_not_in_snapshot([(name, path)], where, tree, sources, state["file"]))
         what =("appeared" if was == "absent" else "went away" if is_ == "absent" else "changed")
         hint = ("`git status`, the run's trace" if tree is sandbox.LOCAL
                 else "the run's trace and the run branch's commits")
@@ -558,7 +580,7 @@ def check_settings(request: AgentRequest, tree, env: dict[str, str]) -> None:
             f"the {name} {_shown(path)}{where} {what} since the run's first snapshot. An agent of this run may have "
             f"written it: look at what wrote it before running again ({hint}). "
             "If you changed it yourself during the run, that stops the run the same way. "
-            f"{_look_first(tree)}Once the file "
+            f"{_look_first(tree, sources)}Once the file "
             f"is as you want it, delete {state['file']} and relaunch; the next launch takes a new snapshot.")
 
 

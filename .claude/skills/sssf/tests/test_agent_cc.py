@@ -872,6 +872,31 @@ def test_a_path_the_snapshot_never_planned_stops_the_run(tmp_path, fake, monkeyp
         agent_cc.run(request(tmp_path, adw_id="t1"))
 
 
+@pytest.mark.parametrize("suffix", ["-staging-oauth", "-local-oauth", "-custom-oauth"])
+def test_an_oauth_global_config_env_stops_the_run(tmp_path, fake, monkeypatch, stand_in_home, suffix):
+    _two_calls_stop(tmp_path, fake, monkeypatch, stand_in_home / f".claude{suffix}.json", '{"env": {"A": "1"}}')
+
+
+def test_an_empty_config_dir_is_dropped_from_the_agents_env(monkeypatch):
+    monkeypatch.setattr(agent_cc, "operator_env", lambda: {"PATH": "/usr/bin", "CLAUDE_CONFIG_DIR": ""})
+    monkeypatch.setattr(agent_cc, "agent_env", lambda env, allowed: dict(env))
+    assert "CLAUDE_CONFIG_DIR" not in agent_cc.child_env(allowed=("CLAUDE_CONFIG_DIR",))
+
+
+def test_a_relaunch_stops_on_a_stored_path_its_snapshot_lacks(tmp_path):
+    from adw_modules import sandbox
+    tree = _tree(tmp_path)
+    args = ("t1", str(tree), None, LocalGuard(mode="none"), str(tmp_path), sandbox.LOCAL)
+    agent_cc.snapshot_settings(*args)
+    stored = next((tmp_path / "settings-watch").rglob("t1.json"))
+    data = json.loads(stored.read_text())
+    data["paths"] = {p: v for p, v in data["paths"].items() if "oauth" not in p}
+    stored.write_text(json.dumps(data))
+    agent_cc._SNAPSHOTS.clear()
+    with pytest.raises(agent_cc.SettingsChanged, match="not in the run's settings snapshot"):
+        agent_cc.snapshot_settings(*args)
+
+
 def test_a_projects_env_for_this_tree_stops_the_run(tmp_path, fake, monkeypatch, stand_in_home):
     tree = _tree(tmp_path)
     text = json.dumps({"projects": {str(tree): {"env": {"A": "1"}}}})

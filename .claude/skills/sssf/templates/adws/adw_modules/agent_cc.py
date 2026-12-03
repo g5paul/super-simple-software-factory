@@ -170,6 +170,9 @@ def child_env(agent_name: str = "", adw_id: str = "", allowed=(), *, guard=None,
             env.pop(var, None)
     agentsh = guard is not None and guard.mode == "agentsh"
     env.update(agentsh_guard.claude_env(guard, agentsh_guard.claude_token(env) if agentsh else "", config_dir))
+    if env.get("CLAUDE_CONFIG_DIR") == "":
+        # Claude Code reads an empty one as the home, but the check plans from the unset case.
+        del env["CLAUDE_CONFIG_DIR"]
     return env
 
 
@@ -256,7 +259,8 @@ class ToolCallTracker(_PiToolCallTracker):
 # remote-settings.json is NOT watched: Claude Code rewrites it itself at every `-p` call's startup
 # (seen in a run's claude-config: it appears, 2 bytes, with remote-settings.json.synced-at), so
 # watching it would stop every ordinary run at its second call. It stays open (config.md, docs/open.md).
-# Also open: the `.claude-custom-oauth.json`, `-local-oauth` and `-staging-oauth` global config names.
+# Also watched, keys only like `.claude.json`: `.claude-staging-oauth.json`, `-local-oauth` and
+# `-custom-oauth` beside it. A relaunch stops when its stored snapshot lacks a stored path.
 # The config dir is the one the agent's environment names: the run's sessions/<adw_id>/claude-config
 # under agentsh, else $CLAUDE_CONFIG_DIR if the agent gets it (a `.env` key only when repo.yaml's
 # `agent_env` lists it), else ~/.claude; in a VM it is resolved inside the VM. The VM read names
@@ -303,6 +307,9 @@ def _claude_dir(guard, data_root: str, adw_id: str) -> str:
     return os.path.abspath(Path(data_root) / "sessions" / adw_id / agentsh_guard.CLAUDE_HOME)
 
 
+OAUTH_CONFIG_SUFFIXES = ("-staging-oauth", "-local-oauth", "-custom-oauth")
+
+
 def settings_sources(cwd: str, main: Optional[str], config_dir: str,
                      global_config: str) -> list[tuple[str, str, str, str]]:
     """(source name, path, kind, part): kind `file` or `keys`; part `stored` (compared across
@@ -316,6 +323,9 @@ def settings_sources(cwd: str, main: Optional[str], config_dir: str,
     out += [("user settings", f"{config_dir}/settings.json", "file", part),
             ("global config env", global_config, "keys", part),
             ("legacy global config env", f"{config_dir}/.config.json", "keys", part)]
+    base = global_config[:-len(".json")]
+    out += [(f"{suffix[1:]} global config env", f"{base}{suffix}.json", "keys", part)
+            for suffix in OAUTH_CONFIG_SUFFIXES]
     seen: set[str] = set()
     return [s for s in out if not (s[1] in seen or seen.add(s[1]))]
 
@@ -445,6 +455,12 @@ def _look_first(tree) -> str:
             "settings file the branch commits becomes the baseline. ")
 
 
+def _not_in_snapshot(name: str, path: str, where: str, tree, file) -> str:
+    return (f"the {name} {_shown(path)}{where} is not in the run's settings snapshot (the environment the "
+            f"agent gets differs from the one the snapshot was planned with). {_look_first(tree)}"
+            f"Then delete {file} and relaunch to take a new snapshot.")
+
+
 def read_vm_home(cwd: str, tree, *, allowed=()) -> Optional[dict[str, str]]:
     """The fingerprints of every watched source in a VM (the home's, and the clone's two files),
     read before `worktree_setup` so that `snapshot_settings` can compare them after it. None on
@@ -494,6 +510,9 @@ def snapshot_settings(adw_id: str, cwd: str, main, guard, data_root: str, tree, 
         except (ValueError, KeyError, TypeError, OSError):
             raise SettingsChanged(f"the settings snapshot {file} is unreadable. {_look_first(tree)}"
                                   "Then delete it and relaunch to take a new one") from None
+        for name, path, _kind, part in sources:
+            if part == "stored" and path not in stored:
+                raise SettingsChanged(_not_in_snapshot(name, path, "", tree, file))
     else:
         stored = {p: current[p] for p in stored_paths}
         file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -531,10 +550,7 @@ def check_settings(request: AgentRequest, tree, env: dict[str, str]) -> None:
             continue
         where = " (in the VM)" if path.startswith("@") else ""
         if was is None:
-            raise SettingsChanged(
-                f"the {name} {_shown(path)}{where} is not in the run's settings snapshot (the environment the "
-                f"agent gets differs from the one the snapshot was planned with). {_look_first(tree)}"
-                f"Then delete {state['file']} and relaunch to take a new snapshot.")
+            raise SettingsChanged(_not_in_snapshot(name, path, where, tree, state["file"]))
         what =("appeared" if was == "absent" else "went away" if is_ == "absent" else "changed")
         hint = ("`git status`, the run's trace" if tree is sandbox.LOCAL
                 else "the run's trace and the run branch's commits")

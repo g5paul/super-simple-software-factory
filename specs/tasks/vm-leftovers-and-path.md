@@ -62,6 +62,8 @@ Each test runs on the host with no network, using the fakes `tests/test_sandbox_
 
 Run `tests/test_sandbox_remote.py`, `tests/test_sandbox_openshell.py`, `tests/test_agent_cc.py`, `tests/test_agent_pi.py`, `tests/test_verify_fresh_vm.py` and `tests/test_sandbox.py`, and the tests of any file the change touches, from `.claude/skills/sssf`, with `-m 'not pushes and not host_only'`. Leave the whole suite to verify.
 
+The builder runs under agentsh, which blocks `unshare`, so the PID-namespace tests are `host_only` and only verify's host suite runs them. Every other part of each such test has to run under agentsh too. Put the namespace in a fixture, and keep the test's own setup, its fake VM's file copies and its asserts runnable outside it, so a mistake in them fails where the builder can see it. Inside the namespace, `--map-root-user` maps only root, so a file copy that keeps owners (`tar` without `--no-same-owner`, `cp -p`, `rsync -o`) fails there. Run 0cd7b8a3's first try stopped at three suite runs on exactly that, with tests the builder never saw run. Its worktree holds that code, and the sweep tests pass on the host with its last fix. Start from there.
+
 ## Out of scope
 
 - Local mode (`sandbox: none`): a local agent's leftovers and `PATH` are local-mode limits (decision 14).

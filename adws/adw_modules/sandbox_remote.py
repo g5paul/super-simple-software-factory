@@ -1778,7 +1778,8 @@ class Remote:
         the round fails before any file is written), and every file is then checked out
         from that index, so the checks see a clean checkout of the judged tree under its
         own `.gitattributes`. HEAD and the index stay at the last sync.
-        `worktree_setup` is run in it. Raises SandboxFailed or PermissionBreach.
+        `worktree_setup` is run in it; a command that exits non-zero there runs once
+        more, and each retry writes a `setup_retry` event. Raises SandboxFailed or PermissionBreach.
         The build VM and the host branch are not changed. The caller closes the box.
         The first round of a chain binds it: from then on every commit that comes back
         must hold the tree of the last green round (see `commits_out`), and before the
@@ -1813,9 +1814,13 @@ class Remote:
             from . import repo_settings, worktree
             settings = repo_settings.load(worktree.main_checkout())
             if settings.worktree_setup:
+                retried: list = []
                 why = worktree.run_setup(settings.worktree_setup, self.tree,
                                          settings.worktree_setup_timeout,
-                                         self.handoff / "setup_verify", self.run_.data_root, box)
+                                         self.handoff / "setup_verify", self.run_.data_root, box,
+                                         retried=retried)
+                for r in retried:
+                    self._log("setup_retry", {**r, "phase": "verify"})
                 if why:
                     raise SandboxFailed(f"worktree_setup failed in the fresh VM for verify, "
                                         f"so no check ran. {why}")

@@ -225,7 +225,7 @@
       "source": "adws/adw_modules/sandbox_openshell.py"
     },
     "adws/adw_modules/sandbox_remote.py": {
-      "sha256": "f3f6225ca94096bad54bc4df5291877d089a3d643efa2648cf4bd3353de74b85",
+      "sha256": "e50a28d84a975d6e67f28ddc8b66d200e70b78e3d1339d1f5bc8801d58d42974",
       "source": "adws/adw_modules/sandbox_remote.py"
     },
     "adws/adw_modules/sandbox_usage.py": {
@@ -285,7 +285,7 @@
       "source": "adws/adw_modules/utils.py"
     },
     "adws/adw_modules/worktree.py": {
-      "sha256": "97b18d4a846f5b041afbcb759f34a218e56a5106e8c2cdba7bab7d4f3a91b0c1",
+      "sha256": "b865e1967fc8b15bb58b8a21c661e18fdbc8aba9348a52c088a5ac2c89013b9b",
       "source": "adws/adw_modules/worktree.py"
     },
     "adws/adw_plan.py": {
@@ -353,5 +353,5 @@
       "source": "justfile"
     }
   },
-  "skill": "06480de"
+  "skill": "123b708"
 }

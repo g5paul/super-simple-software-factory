@@ -241,7 +241,7 @@
       "source": "adws/adw_modules/secret_files.py"
     },
     "adws/adw_modules/session.py": {
-      "sha256": "9d17eed9a6eef55f76a507273efcb42b59f95dedbc4bef940134bb4cb1b646e6",
+      "sha256": "dabd24f046955573ebf5bf79863f2c018e91078fd52af898e07c5334cca81f12",
       "source": "adws/adw_modules/session.py"
     },
     "adws/adw_modules/session_files.py": {
@@ -263,6 +263,10 @@
     "adws/adw_modules/sssf_rules.ts": {
       "sha256": "a3568046499e83a65ac952d6ebe979f6b2cebbe88af20342112dd339727d7298",
       "source": "adws/adw_modules/sssf_rules.ts"
+    },
+    "adws/adw_modules/task_scope.py": {
+      "sha256": "b21a60bb7fc81e424507b588bf656e73459266a757cb38bfc34e57fdf3e58583",
+      "source": "adws/adw_modules/task_scope.py"
     },
     "adws/adw_modules/tickets.py": {
       "sha256": "ad3857be2fb77baa90635812a7fd079cfe9d9348cf6a82452e3b64008b196218",
@@ -349,5 +353,5 @@
       "source": "justfile"
     }
   },
-  "skill": "7553d0b"
+  "skill": "06480de"
 }

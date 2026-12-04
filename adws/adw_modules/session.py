@@ -14,6 +14,9 @@ That decision is made again under the launch lock (see `ensure`).
 
 `ensure` calls `sandbox.prepare` (the SDK fetch and re-exec) before `worktree.enter`, for a
 resume without the flag too, so the re-exec runs from the launch folder, not a run's worktree.
+
+`_start` moves the run into its own systemd scope (`task_scope.py`) right after the run's process
+row is written, and reports at exit if the scope's process limit was reached.
 """
 
 from __future__ import annotations
@@ -28,7 +31,7 @@ from pathlib import Path
 import yaml
 
 from . import (account, agent_cc, agents, agentsh_guard, budget, changes, permissions, repo_settings,
-               rules, sandbox, silence, worktree)
+               rules, sandbox, silence, task_scope, worktree)
 from .data_types import EventRecord, PhaseParams, SSSFConfig
 from .runner import Run
 from .tracer import Tracer
@@ -90,6 +93,12 @@ def _start(cfg: SSSFConfig, adw_id: str, place: dict | None, recheck: bool = Fal
     # hangs in its first agent call is still killable by adw_id.
     tracer.process_start(adw_id, "adw", worktree.AGENTLESS if agentless else "", os.getpid(),
                          " ".join([Path(sys.argv[0]).name, *sys.argv[1:]]))
+    # Before this run starts any other process, so everything it starts later is in the scope.
+    scope = task_scope.enter(adw_id)
+    tracer.event(EventRecord(adw_id=adw_id, phase_id="", type="log", name="task_scope",
+                             payload=task_scope.payload(scope)))
+    if scope.name:
+        atexit.register(task_scope.report, scope, tracer, run.console, adw_id)
     if place and not place["resumed"]:
         tracer.event(EventRecord(adw_id=adw_id, phase_id="", type="log", name="worktree",
                                  payload={k: v for k, v in place.items() if k != "resumed"}))

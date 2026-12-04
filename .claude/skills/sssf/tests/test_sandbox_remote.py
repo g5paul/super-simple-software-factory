@@ -2718,8 +2718,10 @@ def test_a_node_that_is_not_roots_turns_only_the_relay_off(box, monkeypatch):
     assert box._open_relay(box._obs_target) is None
 
 
-# These start a PID namespace (`unshare --user --map-root-user --pid --fork --mount-proc`), which the
-# agent's sandbox refuses ("unshare failed: Operation not permitted"). host_only: verify runs them.
+# These start a PID namespace with `unshare`. The agent's sandbox and an OpenShell VM refuse it
+# ("unshare failed: Operation not permitted"), so they are host_only and skip where one try of the
+# same unshare command (`_NS`) fails. On the host they run.
+_NS = ["unshare", "--user", "--map-root-user", "--pid", "--fork", "--mount-proc"]
 _NS_SERVER = r'''
 import base64, json, subprocess, sys, threading
 lock, procs = threading.Lock(), {}
@@ -2758,7 +2760,7 @@ class NsVercel(FakeVercel):
         script = self.dir / "server.py"
         script.write_text(_NS_SERVER)
         self.server = subprocess.Popen(
-            ["unshare", "--user", "--map-root-user", "--pid", "--fork", "--mount-proc", sys.executable, str(script)],
+            [*_NS, sys.executable, str(script)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             start_new_session=True)       # one group: killing it ends unshare and the server it forked
         NsVercel.servers.append(self.server)
@@ -2834,8 +2836,29 @@ class NsVercel(FakeVercel):
                                      wait=wait, kill=lambda: None)
 
 
+_UNSHARE_TRY: list = []
+
+
+def _unshare_refused():
+    """Try the tests' own `unshare` command once; return why it failed, or "" when it works."""
+    if not _UNSHARE_TRY:
+        try:
+            done = subprocess.run(
+                [*_NS, "true"],
+                capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=20)
+            _UNSHARE_TRY.append("" if done.returncode == 0
+                                else (done.stderr.strip() or f"exit {done.returncode}"))
+        except Exception as exc:
+            _UNSHARE_TRY.append(f"{type(exc).__name__}: {exc}")
+    return _UNSHARE_TRY[0]
+
+
 @pytest.fixture
 def nsbox(tmp_path, monkeypatch, request):
+    why = _unshare_refused()
+    if why:
+        pytest.skip(f"unshare is refused here, so no PID namespace can start: {why}")
+
     def end_servers():       # also when open() fails below: the server must not outlive the test
         for server in NsVercel.servers:
             try:

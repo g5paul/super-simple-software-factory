@@ -776,6 +776,8 @@ A VM run's agent commits any file outside `adws/`, and those commits land in the
 | `deny_exec` | `[]` | Under `local_guard: agentsh`, the commands the policy refuses to exec. Each has `name` (a slug), `command` (a bare name), optional `args` (a Go regex run over all of argv joined by spaces, `argv[0]` included) and a `reason`. |
 | `network_allow` | `[]` | Under `local_guard: agentsh`, the bare host names agents may reach on port 443, such as `api.example.com` or `*.example.com`. |
 
+Where systemd has a user session, each run moves itself into its own scope with a limit of 4000 processes, so a runaway run can't use up its terminal's task limit; the run keeps its pid, so `just kill` works as before. Elsewhere (macOS, a container, a VM, WSL without systemd) a run stays where it started, and the trace's `task_scope` event says which. A run that reaches its limit says so when it ends and records a `task_limit` event.
+
 Example `sandbox_allow`:
 
 ```yaml

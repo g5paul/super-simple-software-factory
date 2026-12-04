@@ -36,6 +36,7 @@ Extend `adws/adw_modules/` with new low-level logic.
 | `prices.py` | Claude's list prices from `prices.json`, for a Claude Code call killed before it reported its own cost |
 | `silence.py` | stops an agent that writes nothing for `repo.yaml`'s `max_silence_minutes` |
 | `kill.py` | stops a run by `adw_id`: the chain first, then its coding agents, found from the trace's `processes` |
+| `task_scope.py` | moves a run into its own systemd scope with a limit of 4000 processes, where there is a user session |
 | `worktree.py` | a run on its own `sssf/<adw_id>` branch in its own worktree, with `--worktree` |
 | `sandbox.py` | where a run's tree lives; every process and file read SSSF does in it goes through `current()` |
 | `sandbox_remote.py` | a run's tree in a remote VM, with a clone of the run's branch at the host worktree's path |

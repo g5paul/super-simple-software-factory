@@ -36,7 +36,7 @@ adws/
 │   ├── quality.py               the repo's fixed checks: test, lint, format, typecheck, build. Yours to edit
 │   ├── changes.py, git_helper.py, worktree.py   git diff into an envelope, git plumbing, worktree runs
 │   ├── permissions.py, rules.py, secret_files.py, sssf_refuse.py, sssf_rules.ts   what an agent may change, run and read
-│   ├── budget.py, account.py, prices.py, prices.json, silence.py, kill.py   cost caps, usage limits, quiet agents, stopping runs
+│   ├── budget.py, account.py, prices.py, prices.json, silence.py, kill.py, task_scope.py   cost caps, usage limits, quiet agents, stopping runs, a run's process limit
 │   ├── sandbox*.py, obs_relay.py, sssf_obs_relay.cjs   where a run's tree lives: local, Vercel or E2B VM
 │   ├── tickets.py, trial.py, repo_settings.py   feature folders, trials, repo.yaml
 │   └── tracer.py, console.py, utils.py   the trace db, the terminal narrative, small helpers

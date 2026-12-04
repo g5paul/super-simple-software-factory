@@ -265,6 +265,14 @@ class SandboxFailed(RuntimeError):
     """A remote VM could not be made, set up, or reached, so the run stops."""
 
 
+class LeftoverSurvived(SandboxFailed):
+    """A process an agent call started was still alive after the kill, an unreadable pid was found, or
+    the sweep that looks for them couldn't run. `RemoteProcess.wait` only records it on the box
+    (`leftovers`) and logs `sandbox_leftovers`; `agents.send` raises it after the call's result is recorded,
+    and `Remote.start` raises it while it is recorded. `sandbox_remote` re-exports it."""
+
+
+
 def _provider(name: str):
     import importlib
     return importlib.import_module(f".sandbox_{name}", __package__)

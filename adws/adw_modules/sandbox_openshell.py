@@ -34,6 +34,9 @@ needs no JSON from `sandbox list`, whose shape v0.1.7 doesn't document. The
 `adw_id` label is still set. The `sssf`
 label is `project_label(project)`: a readable prefix and a hash of the exact
 name, so no two projects share one.
+
+The exec shell names `base64` and `rm` by absolute path and the ready probe starts `/bin/sh`, so no
+program on the VM's `PATH` runs first.
 """
 
 from __future__ import annotations
@@ -321,11 +324,11 @@ def _frame(env: dict) -> bytes:
 
 
 _SHELL = r"""while IFS= read -r l && [ "$l" != . ]; do
-  k=${l%%=*}; v=$(printf %s "${l#*=}" | base64 -d; echo x); export "$k=${v%x}"
+  k=${l%%=*}; v=$(printf %s "${l#*=}" | /usr/bin/base64 -d; echo x); export "$k=${v%x}"
 done
 printf '%s\n' SENTINEL >&2
 m=$1; shift
-if [ "$m" = file ]; then f=$1; shift; exec 3<"$f"; rm -f "$f"; exec "$@" <&3 3<&-
+if [ "$m" = file ]; then f=$1; shift; exec 3<"$f"; /usr/bin/rm -f "$f"; exec "$@" <&3 3<&-
 elif [ "$m" = null ]; then exec "$@" </dev/null; else exec "$@"; fi""".replace("SENTINEL", SENTINEL)
 
 
@@ -510,7 +513,7 @@ class OpenShell(Remote):
         end = time.monotonic() + READY_SECONDS
         while True:
             try:
-                if vm.run_process("true", kill_after=10).returncode == 0:
+                if vm.run_process(sandbox_remote.VM_SH, ["-c", ":"], kill_after=10).returncode == 0:
                     return vm
             except OpenShellError:
                 pass

@@ -121,7 +121,7 @@
       "source": "adws/adw_modules/account.py"
     },
     "adws/adw_modules/agent_cc.py": {
-      "sha256": "5832686ec24a122482355e7e8a9a60b8f1054b05e9bb21726a23bba2679e1f9a",
+      "sha256": "79bce41ee3cc0692ef27347ddfc845adff7c0507f4a7f6ef94db00c82d1138a8",
       "source": "adws/adw_modules/agent_cc.py"
     },
     "adws/adw_modules/agent_pi.py": {
@@ -129,7 +129,7 @@
       "source": "adws/adw_modules/agent_pi.py"
     },
     "adws/adw_modules/agents.py": {
-      "sha256": "7d35e398acb5febf180a41683df28983606849f96a8abb542847b2d6fdc18a27",
+      "sha256": "9de874db263bcc4d72345e7d324e9b9c67128fdb1ae0efe838e53c7436ea3308",
       "source": "adws/adw_modules/agents.py"
     },
     "adws/adw_modules/agentsh_guard.py": {
@@ -181,7 +181,7 @@
       "source": "adws/adw_modules/permissions.py"
     },
     "adws/adw_modules/plan_checks.py": {
-      "sha256": "100dd50c1515f0d483143bf8d2f5971d40a13412e5a0ea16ebba8b05a08e9e0b",
+      "sha256": "c63da6610a6402c53a1102b2a3d374653a2f37626f8e6bf18676658f629cc15b",
       "source": "adws/adw_modules/plan_checks.py"
     },
     "adws/adw_modules/prices.json": {
@@ -213,7 +213,7 @@
       "source": "adws/adw_modules/runner.py"
     },
     "adws/adw_modules/sandbox.py": {
-      "sha256": "23b8bd37b573d5c73d3b4bd72cec58973254d314d2a59c7e169d908c6d338dd7",
+      "sha256": "8c2f76934e0ee07f611c195f3f56c2a9568bef07f4b409afa16dc1f28adebc05",
       "source": "adws/adw_modules/sandbox.py"
     },
     "adws/adw_modules/sandbox_e2b.py": {
@@ -221,11 +221,11 @@
       "source": "adws/adw_modules/sandbox_e2b.py"
     },
     "adws/adw_modules/sandbox_openshell.py": {
-      "sha256": "3d7216a4dec7e10f3c90baa0ef4a3ad3f3b3466b4f88eb7bdf05f825475d80cd",
+      "sha256": "9bd957a6db48dd7bd233419409425a9c7c5335364494931b596ba7b39357df6b",
       "source": "adws/adw_modules/sandbox_openshell.py"
     },
     "adws/adw_modules/sandbox_remote.py": {
-      "sha256": "c4111068282ea689d8e9a2758ef196c550ad17f45247003992b8c3314c8e8bcb",
+      "sha256": "f3f6225ca94096bad54bc4df5291877d089a3d643efa2648cf4bd3353de74b85",
       "source": "adws/adw_modules/sandbox_remote.py"
     },
     "adws/adw_modules/sandbox_usage.py": {
@@ -349,5 +349,5 @@
       "source": "justfile"
     }
   },
-  "skill": "46976a6"
+  "skill": "7553d0b"
 }

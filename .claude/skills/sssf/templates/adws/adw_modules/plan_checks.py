@@ -40,7 +40,7 @@ def _run(run, index: int, command: str) -> QualityCheckResult:
     try:
         # A plan writes its checks as shell lines (`bun scripts/x.ts`,
         # `cd web && npm test`), so they run through a shell.
-        # In a VM the shell is /bin/bash, which `open` owner-checked: a bare `bash` would be found
+        # In a VM the shell is /bin/bash, a fixed path (the verify VM never runs `open`'s owner check): a bare `bash` would be found
         # through the VM's PATH, where an agent may have planted one. Local mode is unchanged.
         shell = "/bin/bash" if _in_vm() else "bash"
         done = sandbox.current().run([shell, "-c", command], cwd=run.repo_root,

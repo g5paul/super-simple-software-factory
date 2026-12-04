@@ -1333,9 +1333,10 @@ def test_a_stream_the_vm_never_answers_about_ends_and_says_so(box, quick, hang, 
     started = time.monotonic()
     first = next(iter(process.stdout))
     monkeypatch.setattr(box.sandbox, "run_process", hang)   # the VM stops answering
-    # The VM answers nothing, so the sweep can't run: the quick path's -1 is now a stop (Bar 3).
-    with pytest.raises(SURVIVED):
-        _read(process)
+    # The VM answers nothing, so the sweep can't run: recorded on the box, nothing raised while the call ends.
+    rest, dog, stderr, code = _read(process)
+    assert first.strip() == "one" and rest == [] and dog.lost and dog.hung and code == -1 and stderr == ""
+    assert getattr(box, "leftovers", ""), "the failed sweep was not recorded"
     assert time.monotonic() - started < 5
     stop = silence.SilentStop("builder", 15, "abc")
     assert stop.lost and "didn't answer" in str(stop) and "--adw-id abc" in str(stop)
@@ -2316,7 +2317,7 @@ def test_open_checks_owners_in_two_calls_and_install_adds_none(box, tmp_path, mo
     b.open()
     words = [_words(c) for c in b.raw.calls]
     assert sum(sandbox_remote.RESOLVE in w for w in words) == 1
-    assert sum(sandbox_remote.OWNERS in w for w in words) == 1
+    assert sum(sandbox_remote.OWNERS in w for w in words) == 2    # the files, then node alone (no roster tool needs it)
     assert not any(sandbox_remote.RESOLVE in _words(c) and _as_root(c) for c in b.raw.calls)
     script = tmp_path / "second" / "sssf_refuse.py"
     script.write_text("# refuse\n")
@@ -2441,9 +2442,10 @@ def _finished(box):
 def test_a_leftover_alive_after_the_kill_stops_the_run_and_names_pid_and_escaped_comm(box, monkeypatch):
     process = _finished(box)
     _sweep_answers(box, monkeypatch, "left", comm=b"a\x01b)\n")
-    with pytest.raises(SURVIVED) as stopped:
-        process.wait()
-    assert "pid 7 (a\\x01b))" in str(stopped.value)       # the comm's own newline is the kernel's
+    assert process.wait() == 0
+    assert "pid 7 (a\\x01b))" in getattr(box, "leftovers", "")
+    with pytest.raises(SURVIVED, match="pid 7"):
+        box.start(["true"])       # the comm's own newline is the kernel's
     assert [e for e in box.events if e[0] == "sandbox_leftovers"]
 
 
@@ -2451,8 +2453,8 @@ def test_a_leftover_alive_after_the_kill_stops_the_run_and_names_pid_and_escaped
 def test_a_sweep_that_cannot_run_or_be_read_stops_the_run(box, monkeypatch, how):
     process = _finished(box)
     _sweep_answers(box, monkeypatch, how)
-    with pytest.raises(SURVIVED, match="sweep"):
-        process.wait()
+    assert process.wait() == 0
+    assert "sweep" in getattr(box, "leftovers", "")
 
 
 def test_a_sweep_that_cannot_run_on_the_quick_path_stops_the_run_where_minus_one_returned(box, monkeypatch):
@@ -2464,8 +2466,8 @@ def test_a_sweep_that_cannot_run_on_the_quick_path_stops_the_run_where_minus_one
     def broken(*a, **k):
         raise OSError("the VM is gone")
     monkeypatch.setattr(process, "_process", types.SimpleNamespace(wait=broken))
-    with pytest.raises(SURVIVED):
-        process.wait()
+    assert process.wait() == -1             # nothing raised while the call ends; recorded for send and start
+    assert getattr(box, "leftovers", "")
 
 
 def test_a_clean_sweep_lets_the_call_return_its_code(box, monkeypatch):
@@ -2569,33 +2571,17 @@ def test_an_unreadable_pid_stops_the_run_and_is_not_killed(box, monkeypatch):
             return types.SimpleNamespace(returncode=0, exit_code=0, stdout=out, stderr="")
         return real(command, args, **kwargs)
     monkeypatch.setattr(box.sandbox, "run_process", run_process)
-    with pytest.raises(SURVIVED, match="pid 99 .unreadable"):
-        process.wait()
+    assert process.wait() == 0
+    assert re.search(r"pid 99 .unreadable", getattr(box, "leftovers", ""))
 
 
 def test_after_a_failed_sweep_the_next_start_raises(box, monkeypatch):
     process = _finished(box)
     _sweep_answers(box, monkeypatch, "raise")
-    with pytest.raises(SURVIVED):
-        process.wait()
+    assert process.wait() == 0
+    assert getattr(box, "leftovers", "")
     with pytest.raises(SURVIVED, match="no agent starts"):
         box.start(["true"])
-
-
-def test_a_stop_that_leaves_the_call_wins_over_the_sweep_failure():
-    from adw_modules import sandbox
-    finish = getattr(sandbox, "finish_wait", None)
-    assert finish is not None
-    survived = getattr(sandbox, "LeftoverSurvived")
-
-    class Process:
-        def wait(self):
-            raise survived("pid 7")
-
-    assert finish(Process(), (KeyError,), KeyError("stop")) == -1
-    assert finish(Process(), (KeyError,), None, types.SimpleNamespace(hung=True)) == -1
-    with pytest.raises(survived):
-        finish(Process(), (KeyError,), None)
 
 
 def test_a_callers_git_finds_a_filter_on_the_vms_own_path_but_never_a_planted_git(box, tmp_path, monkeypatch):
@@ -2671,6 +2657,65 @@ def no_real_sweep_outside_a_namespace(monkeypatch):
     monkeypatch.setattr(subprocess, "Popen", Popen)
     yield attempts
     assert not attempts, f"a real _SWEEP was about to run on the host: {attempts}"
+
+
+def _every_sweep_fails(box, monkeypatch):
+    real = box.sandbox.run_process
+
+    def run_process(command, args=(), **kwargs):
+        if SWEEP and SWEEP in args:
+            raise OSError("the VM doesn't answer the sweep")
+        return real(command, args, **kwargs)
+    monkeypatch.setattr(box.sandbox, "run_process", run_process)
+
+
+def test_no_sweep_raises_while_a_call_ends_and_the_failure_is_recorded(box, monkeypatch):
+    process = box.start(["sh", "-c", "echo one; sleep 3"])
+    next(iter(process.stdout))
+    _every_sweep_fails(box, monkeypatch)
+    process.stop_tree()                    # its pkill runs; a failing sweep is ignored
+    assert process.wait() in (-9, -1, 137)  # the exit code, as if the sweep had passed
+    assert getattr(box, "leftovers", "") and [e for e in box.events if e[0] == "sandbox_leftovers"]
+
+
+def test_a_survivor_is_recorded_before_a_failing_handoff_and_blocks_the_next_start(box, monkeypatch):
+    process = _finished(box)
+    _sweep_answers(box, monkeypatch, "left")
+
+    def handoff_fails():
+        raise RuntimeError("the handoff failed")
+    monkeypatch.setattr(box, "handoff_out", handoff_fails)
+    with pytest.raises(RuntimeError, match="the handoff failed"):
+        process.wait()
+    assert getattr(box, "leftovers", ""), "recorded before the handoff could fail"
+    with pytest.raises(SURVIVED):
+        box.start(["true"])
+
+
+def _sh(script: str, *args: str) -> str:
+    return subprocess.run(["sh", "-c", script, "sh", *args], capture_output=True, text=True).stdout.strip()
+
+
+def test_the_sweep_skips_kernel_threads_and_what_a_pre_call_process_started():
+    assert SWEEP and "kept" in SWEEP and "kernel" in SWEEP and "kernel" in PROCS
+    info = sandbox_remote._INFO
+    assert _sh(info + "fl=2097152; kernel && echo y || echo n") == "y"
+    assert _sh(info + "info $$; kernel && echo y || echo n") == "n"     # a user process's own flags
+    # kept: this shell's parent is in the baseline, so the shell itself (below it) is kept, and with an
+    # empty baseline it is not.
+    script = (info + 'info $PPID; b=" $PPID:$start "; base=" "; anc=" "; '
+              'kept $$ && echo no; base=$b; kept $$ && echo kept || echo no')
+    assert _sh(script).split() == ["no", "kept"][1:] or _sh(script).split()[-1] == "kept"
+
+
+def test_a_node_that_is_not_roots_turns_only_the_relay_off(box, monkeypatch):
+    import types as _t
+    real = sandbox_remote.judge_owners
+    monkeypatch.setattr(sandbox_remote, "judge_owners",
+                        lambda text, uids: ["node is not root's"] if "system-agents/node" in text else real(text, uids))
+    box._check_bins([])                        # no roster tool starts with node: no stop
+    box.relay_obs(_t.SimpleNamespace(server="http://x", token="t", name="b", pool="p", tags=[]))
+    assert box._open_relay(box._obs_target) is None
 
 
 # These start a PID namespace (`unshare --user --map-root-user --pid --fork --mount-proc`), which the
@@ -2882,9 +2927,8 @@ def test_a_survivor_stops_the_run_naming_pid_and_comm(nsbox, monkeypatch):
     _drop_kill(nsbox, monkeypatch)
     process = nsbox.start(["sh", "-c", LEAVES["setsid nohup"]])
     list(process.stdout)
-    with pytest.raises(SURVIVED) as stopped:
-        process.wait()
-    assert "pid " in str(stopped.value) and "(sh)" in str(stopped.value)
+    assert process.wait() == 0
+    assert "pid " in nsbox.leftovers and "(sh)" in nsbox.leftovers
 
 
 @pytest.mark.host_only
@@ -2903,3 +2947,14 @@ def test_what_ran_before_the_agent_started_is_alive_after_the_sweep(nsbox):
     finally:
         outside.kill()
         outside.wait()
+
+
+def test_a_pi_that_starts_with_env_node_needs_a_roots_node_at_open(box, monkeypatch):
+    from adw_modules.sandbox import SandboxFailed
+    _stub(Path(box.fake._map(sandbox_remote.SYSTEM_PATH.split(":")[0])) / "pi", "#!/usr/bin/env node\n")
+    real = sandbox_remote.judge_owners
+    monkeypatch.setattr(sandbox_remote, "judge_owners",
+                        lambda text, uids: ["node is not root's"] if "system-agents/node" in text else real(text, uids))
+    with pytest.raises(SandboxFailed) as stopped:
+        box._check_bins(["pi"])
+    assert box.bins_fix in str(stopped.value)

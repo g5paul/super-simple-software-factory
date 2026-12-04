@@ -267,20 +267,10 @@ class SandboxFailed(RuntimeError):
 
 class LeftoverSurvived(SandboxFailed):
     """A process an agent call started was still alive after the kill, an unreadable pid was found, or
-    the sweep that looks for them couldn't run. Raised out of `RemoteProcess.wait`, so the run stops
-    before the next agent. Defined here so the runners can catch it; `sandbox_remote` re-exports it."""
+    the sweep that looks for them couldn't run. `RemoteProcess.wait` only records it on the box
+    (`leftovers`) and logs `sandbox_leftovers`; `agents.send` raises it after the call's result is recorded,
+    and `Remote.start` raises it while it is recorded. `sandbox_remote` re-exports it."""
 
-
-def finish_wait(process, stops: tuple, left_by, dog=None) -> int:
-    """`process.wait()` for a runner's `finally`. A call that is already leaving by one of `stops`, or
-    whose watchdog found it silent, keeps that stop: the sweep's failure is recorded (the box refuses
-    the next start) and the code is -1. Any other call lets `LeftoverSurvived` out."""
-    try:
-        return process.wait()
-    except LeftoverSurvived:
-        if isinstance(left_by, stops) or (dog is not None and dog.hung):
-            return -1
-        raise
 
 
 def _provider(name: str):

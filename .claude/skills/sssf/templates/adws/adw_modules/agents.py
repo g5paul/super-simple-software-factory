@@ -326,6 +326,13 @@ def execute(run, phase: Phase, call: AgentCall) -> EnvelopeBase:
         spent.merge(result.usage)
         warn_unlisted(run, phase, agent.name, result.models)
         latest = result
+        # A VM whose sweep found a survivor, or couldn't run, stopped nothing while the call ended: the
+        # result is recorded above, then the run stops here. No further agent starts in that VM.
+        left = getattr(sandbox.current(), "leftovers", "")
+        if left:
+            vm = getattr(sandbox.current(), "vm", "")
+            raise sandbox.LeftoverSurvived(
+                f"VM {vm}: {left}. SSSF stops the run; the VM's deletion at the run's close ends them.")
         return result
 
     git_before = None

@@ -171,18 +171,26 @@ SWEEP_SECONDS = 60
 # info PID sets st (state), pp (parent) and start (field 22) from /proc/PID/stat, read with builtins only
 # (no program per pid, so a leftover that kills every `cat` can't blind the sweep); it fails when the file
 # can't be read. dead PID: a zombie with at most one entry in /proc/PID/task (a zombie leader whose other
-# threads still run is alive). Both are tested under dash and bash.
+# threads still run is alive). kernel: the flags (field 9, $8 after the pid is put first) hold PF_KTHREAD,
+# so a kernel thread is never a leftover. kept PID: the process, or any parent above it up to (not
+# including) pid 1 or an ancestor of the sweep's own shell, ran before the agent started (is in the
+# baseline), so what a pre-call service started for the agent is not a leftover. kept overwrites what
+# info read, so it is called last. All are tested under dash and bash.
 _INFO = ('info() { s=; { while IFS= read -r l || [ -n "$l" ]; do s="$s $l"; done < "/proc/$1/stat"; } 2>/dev/null\n'
-         '         [ -n "$s" ] || return 1; r=${s##*) }; set -- "$1" $r; st=$2; pp=$3; start=${21}; }\n'
-         'dead() { [ "$st" = Z ] || return 1; set -- /proc/$1/task/[0-9]*; [ $# -le 1 ]; }\n')
+         '         [ -n "$s" ] || return 1; r=${s##*) }; set -- "$1" $r; st=$2; pp=$3; fl=$8; start=${21}; }\n'
+         'dead() { [ "$st" = Z ] || return 1; set -- /proc/$1/task/[0-9]*; [ $# -le 1 ]; }\n'
+         'kernel() { [ $((fl & 2097152)) -ne 0 ]; }\n'
+         'kept() { k=$1; while :; do info "$k" || return 1\n'
+         '         case $anc in *" $k "*) return 1;; esac; [ "$k" = 1 ] && return 1\n'
+         '         case $base in *" $k:$start "*) return 0;; esac; k=$pp; [ "${k:-0}" = 0 ] && return 1; done; }\n')
 _PROCS = (_INFO + 'for d in /proc/[0-9]*; do p=${d#/proc/}; info "$p" || continue; '
-          'dead "$p" && continue; [ -n "$start" ] && echo "$p:$start"; done; echo done')
+          'dead "$p" && continue; kernel && continue; [ -n "$start" ] && echo "$p:$start"; done; echo done')
 # `targets` fills t (readable, alive, not baseline, not an ancestor) and u (a /proc folder whose stat can't
 # be read: reported as "<pid> ?", never killed).
 _SWEEP = (_INFO + 'mode=$1; shift; base=" $* "; anc=" "; q=$$; '
           'while [ -n "$q" ] && [ "$q" != 0 ]; do anc="$anc$q "; info "$q" || break; q=$pp; done\n'
           'targets() { t=; u=; for d in /proc/[0-9]*; do p=${d#/proc/}; case $anc in *" $p "*) continue;; esac; '
-          'if info "$p"; then dead "$p" && continue; case $base in *" $p:$start "*) continue;; esac; t="$t $p"; '
+          'if info "$p"; then dead "$p" && continue; kernel && continue; kept "$p" && continue; t="$t $p"; '
           'else [ -e "/proc/$p" ] && u="$u $p"; fi; done; }\n'
           'if [ "$mode" = kill ]; then n=0; while [ $n -lt ROUNDS ]; do targets; [ -z "$t" ] && break; '
           'for p in $t; do kill -KILL "$p" 2>/dev/null; done; n=$((n+1)); sleep 0.2; done; exit 0; fi\n'
@@ -758,14 +766,14 @@ class RemoteProcess:
                 self._close_relay(reach)
                 if not self._done:
                     self._done = True
-                    self._sweep()           # try; the error below already stops the run
+                    self._record(self._sweep())   # the error below leaves the call
                 raise
             code = -1
         self._begin_ending()
         self._close_relay(reach)            # the agent has exited, so its extension has flushed
         if not self._done:
             self._done = True
-            failure = self._sweep()         # after the relay's stop, before the write check
+            self._record(self._sweep())     # after the relay's stop, before the write check, the handoff, anything that can fail
             try:
                 self._box._call_end(self.started)
             except Exception:
@@ -775,12 +783,17 @@ class RemoteProcess:
             except Exception:
                 if not (self._dog is not None and self._dog.hung):
                     raise           # a call that keeps its result needs its handoff
-            if failure:
-                self._box._log("sandbox_leftovers", {"vm": self._box.vm, "why": failure}, type="error")
-                self._box.leftovers = failure
-                raise LeftoverSurvived(f"{self._box.name} VM {self._box.vm}: {failure}. SSSF stops the run; "
-                                       "the VM's deletion at the run's close ends them.")
         return code
+
+    def _record(self, failure: str | None) -> None:
+        """A survivor or a sweep that failed is recorded on the box and logged; nothing is raised while a
+        call ends. `agents.send` stops the run after the result is recorded, and `Remote.start` refuses."""
+        if failure:
+            self._box.leftovers = failure
+            try:
+                self._box._log("sandbox_leftovers", {"vm": self._box.vm, "why": failure}, type="error")
+            except Exception:
+                pass
 
     def _close_relay(self, reach: bool) -> None:
         if self._relay is not None:
@@ -799,10 +812,13 @@ class RemoteProcess:
         a child that left the session is ended too. After `wait()` began its end-of-call work only the
         `pkill` runs, so no sweep meets another and a late stop never kills a command `wait()` runs."""
         self._stopped.set()
-        self._box._own(VM_SH, ["-c", 'pkill -KILL -s "$(cat "$0")"', self._sid_file])
-        with self._box._sweep_lock:
+        with self._box._sweep_lock:         # under the lock, so wait()'s last look never sees the pkill's shell
+            self._box._own(VM_SH, ["-c", 'pkill -KILL -s "$(cat "$0")"', self._sid_file])
             if not self._ending:
-                self._box._sweep_now("kill", self._baseline)
+                try:
+                    self._box._sweep_now("kill", self._baseline)
+                except Exception:
+                    pass                    # wait()'s own sweep looks again and records what it finds
 
     def _sweep(self) -> str | None:
         """Kill, then look for what is left. None when clean, else why the call can't be trusted."""
@@ -1167,10 +1183,18 @@ class Remote:
                 prefixes[name] = [path]
         node = found.get("node", ("", ""))[0]
         self.node = node
-        if node:
+        if node and needs_node:
             checked.append(node)
         elif needs_node:
             problems.append(f"node is not in {SYSTEM_PATH}")
+        elif node:
+            # No roster tool starts with node: only the obs relay does. A node that isn't root's turns
+            # the relay off (its existing warning); it doesn't stop the run.
+            try:
+                if judge_owners(self._must(VM_SH, ["-c", OWNERS, "sh", SYSTEM_PATH, node]), ROOT_UIDS):
+                    self.node = ""
+            except SandboxFailed:
+                self.node = ""
         bash = found.get("bash", ("", ""))[0]
         if bash:
             checked.append(bash)
@@ -1323,7 +1347,7 @@ class Remote:
         return subprocess.CompletedProcess(command, done.returncode, out, err)
 
     def start(self, command: list[str], *, cwd=None, env=None) -> RemoteProcess:
-        if self.leftovers:       # a recorded stop may have left the call in place of LeftoverSurvived
+        if self.leftovers:       # wait() recorded a survivor or a failed sweep; no agent starts after it
             raise LeftoverSurvived(f"{self.name} VM {self.vm}: no agent starts after {self.leftovers}")
         name = Path(command[0]).name
         if name in AGENT_BINS and name not in self.bins:

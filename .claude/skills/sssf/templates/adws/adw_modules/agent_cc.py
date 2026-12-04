@@ -802,8 +802,7 @@ def run(request: AgentRequest, on_event: Optional[Callable[[dict], None]] = None
             raise
         finally:
             stderr = process.stderr.read() if process.stderr else ""
-            result.returncode = sandbox.finish_wait(
-                process, (rules.RuleBreach, account.RateLimitStop, budget.BudgetStop), left_by, locals().get("dog"))
+            result.returncode = process.wait()
             agentsh_guard.close(process, on_event)
             if on_exit:
                 on_exit(process.pid)

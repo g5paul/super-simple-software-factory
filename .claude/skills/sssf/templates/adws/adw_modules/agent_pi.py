@@ -20,7 +20,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import agentsh_guard, budget, obs_relay, rules, sandbox, session_files, silence
+from . import agentsh_guard, obs_relay, rules, sandbox, session_files, silence
 from .account import RateLimitStop
 from .data_types import AgentRequest, AgentResult
 from .utils import agent_env, mark_agent, now_iso, operator_env
@@ -952,8 +952,7 @@ def run(request: AgentRequest, on_event: Optional[Callable[[dict], None]] = None
             process.stop_tree()
         raise
     finally:
-        result.returncode = sandbox.finish_wait(
-            process, (rules.RuleBreach, RateLimitStop, budget.BudgetStop), left_by, locals().get("dog"))
+        result.returncode = process.wait()
         agentsh_guard.close(process, on_event)
         if on_exit:
             on_exit(process.pid)

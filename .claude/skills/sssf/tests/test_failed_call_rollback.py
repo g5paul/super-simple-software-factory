@@ -1652,3 +1652,33 @@ def test_an_entry_staged_a_thousand_folders_deep_cant_stop_the_rollback(world, o
     caught = stops(world, ok, plant)
     assert not isinstance(caught, permissions.GitFailed)
     assert (world.repo / PERMS).read_text() == "v0\n"
+
+
+# --- a VM whose sweep found a survivor (spec 0cd7b8a3, v8): the result is recorded, then the run stops ---------
+
+def _with_leftovers(monkeypatch, text="pid 7 (sh) left alive"):
+    from adw_modules import sandbox
+    monkeypatch.setattr(sandbox.LOCAL, "leftovers", text, raising=False)
+    monkeypatch.setattr(sandbox.LOCAL, "vm", "vm-1", raising=False)
+    return getattr(sandbox, "LeftoverSurvived", RuntimeError)
+
+
+def test_a_clean_call_on_a_box_with_leftovers_is_recorded_then_stops_the_run(world, monkeypatch):
+    stop = _with_leftovers(monkeypatch)
+    spent = []
+    world.run.add_usage = lambda tokens, cost: spent.append(cost)
+    world.turn = lambda n, kw: AgentResult(text=OK, cost=0.25)
+    with pytest.raises(stop, match="pid 7"):
+        world.execute()
+    assert spent == [0.25], "the call's cost must be in the run's total before the run stops"
+
+
+@pytest.mark.parametrize("error", [RuntimeError("boom"), SystemExit(3), KeyboardInterrupt()])
+def test_a_call_that_ends_in_any_exception_leaves_as_that_exception(world, monkeypatch, error):
+    _with_leftovers(monkeypatch)
+
+    def turn(n, kw):
+        raise error
+    world.turn = turn
+    with pytest.raises(type(error)):
+        world.execute()

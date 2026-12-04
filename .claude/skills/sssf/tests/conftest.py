@@ -204,3 +204,11 @@ def no_processes_left(tmp_path_factory):
             pass
     assert not left, "tests left processes running (now killed):\n" + "\n".join(
         f"  {pid}: {line[:300]}" for pid, line in left)
+
+
+@pytest.fixture(autouse=True)
+def no_task_scope(monkeypatch):
+    """session.ensure moves its process into a systemd scope of its own (task_scope.py).
+    No test may move pytest, so the move is off for every test and for the ADW processes
+    a test starts. tests/test_task_scope.py turns it on again with a stand-in for busctl."""
+    monkeypatch.setenv("SSSF_TASK_SCOPE", "off")

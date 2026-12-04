@@ -2,7 +2,46 @@
 
 Run it with `just guard-change specs/tasks/vm-leftovers-and-path.md --worktree --base main`, on the hub's own config. The baseline is `main` at the commit that adds this brief. It takes two P1 rows of `docs/open.md`: the one that starts "An agent's processes can outlive its call in a VM" and the one that starts "In a VM, `bash` is found through `PATH`". The code is `templates/adws/adw_modules/sandbox_remote.py`, `sandbox_openshell.py`, `agent_cc.py`, `agent_pi.py`, `plan_checks.py` and `obs_relay.py`. Several are guard code, so the change goes through the guard chain.
 
-## Fourth try: start from the branch
+## Fifth try: start from the branch
+
+Run 0cd7b8a3's fourth try passed the chain, and its commits are on the branch. The `bypass-reviewer` then found one bypass and several ways to stop a good run. **Keep the branch's code and change only what this section lists.** The spec is the branch's v7 spec plus these changes. This section wins over the rest of the brief, the fourth try's section included.
+
+1. **Bypass: a failed sweep replaces what the call was ending with.** A leftover that kills the sweep's shell makes `stop_tree` raise inside the runners' `except` blocks. The agent's `RuleBreach` is then lost, with its event and its spend, 6 times of 6 on each runner; `main` kept it 6 of 6. A survivor does the same to a `CallBudgetStop`, pi's `UsageLimitStop`, a clean result and its cost, and the `SystemExit` of `just kill`. Passing exceptions through one by one is what failed, so take that out:
+   - **No sweep raises while a call is ending.** `stop_tree` ignores a sweep that fails; its `pkill` behaves as on `main`. `wait()`'s sweep decides. When it can't run, can't be read or finds a survivor, `wait()` sets `box.leftovers`, logs `sandbox_leftovers`, and goes on to return the exit code as if the sweep had passed. It sets `box.leftovers` before the write check and the handoff, so a failure in either can't skip it.
+   - **`agents.py` stops the run.** `send` raises `LeftoverSurvived` when the box has leftovers, right after it has recorded the result: after `run.add_usage`, `spent.merge`, `warn_unlisted` and `latest = result`. A call that ends in any exception keeps that exception, which stops the run already. `interface.run` in `send` is the only place an agent starts.
+   - **`box.start` still refuses** while `box.leftovers` is set.
+   - **Remove `finish_wait`** and its calls. `agent_cc.py` and `agent_pi.py` call `process.wait()` as on `main`, and their diff against `main` holds nothing for leftovers.
+2. **False stop: a service that starts short-lived processes.** With `while :; do date > hb.txt; sleep 0.5; done` left running by `worktree_setup`, every agent call ended in `LeftoverSurvived`, 5 of 5. A process below one that ran before the agent isn't a leftover. Pid 1 and the sweep's own ancestors don't count as "above", because an orphan the agent left hangs from them too. An agent that gets such a service to start something for it keeps that process, as on `main`; say so in the docs.
+3. **False stop: kernel threads.** One that starts during a call, on a VM that shows them, would be a leftover nobody can kill. Skip a pid whose `stat` flags hold `PF_KTHREAD` (2097152). A user process can't set that flag. This machine shows no kernel threads, so test it with a `stat` line handed to the parser.
+4. **False stop: a late stop.** `stop_tree`'s `pkill` runs outside the sweep lock, so `wait()`'s last look can report the `pkill`'s own shell as a survivor: 6 calls of 150, and 0 of 150 on `main`. Run the `pkill` under the lock.
+5. **False stop: `node`.** `_check_bins` refuses a VM whose `node` isn't root's even when no tool in the roster starts with `node`. Then leave `self.node` empty, so only the obs relay goes without, with the warning it gives now for a missing `node`.
+6. **The sweep's rules for items 2 and 3.** This form was tested on 2026-12-03 under `dash` and `bash` in a PID namespace. It left the service's children alone, and found an orphan of a double fork and a process whose main thread had exited. `base` and `anc` are the sweep's own variables:
+
+   ```sh
+   info() { s=; { while IFS= read -r l || [ -n "$l" ]; do s="$s $l"; done < "/proc/$1/stat"; } 2>/dev/null
+            [ -n "$s" ] || return 1; r=${s##*) }; set -- "$1" $r; st=$2; pp=$3; fl=$8; start=${21}; }
+   kernel() { [ $((fl & 2097152)) -ne 0 ]; }
+   kept() { k=$1; while :; do info "$k" || return 1
+            case $anc in *" $k "*) return 1;; esac; [ "$k" = 1 ] && return 1
+            case $base in *" $k:$start "*) return 0;; esac; k=$pp; [ "${k:-0}" = 0 ] && return 1; done; }
+   ```
+   `kept` overwrites what `info` read, so call `dead` and `kernel` first.
+7. **The tests the fourth try skipped.**
+   - The `renamed comm` leaver is unchanged: make the writer itself the renamed process, and keep its files out of `/tmp/zz`.
+   - Add a test for a process whose main thread has exited, after a stop and after a clean exit.
+   - The `error` variants repeat the `clean` ones: make each end its call in an error.
+8. **New tests.** Those that need a namespace are `host_only`.
+   - On each runner, a leftover that kills only commands holding the sweep's text, then a forbidden command. The call ends in `RuleBreach` with its spend, the trace has `rule_breach`, and no further agent starts. It's green on `main` apart from the last part, and red on the branch's 468d023.
+   - With a survivor, a clean call's cost is in the run's total and in `agent_end`, then the run stops with `LeftoverSurvived`. A `CallBudgetStop` and a `UsageLimitStop` each leave the call as themselves.
+   - With a survivor and a handoff that fails, the next `box.start` refuses.
+   - One test for each of items 2 to 5. The race in item 4 is tested by order: a `stop_tree` that comes during the last look runs its `pkill` after it.
+9. **The docs.** `config.md`'s "Still open" list names the programs `permissions.head` and `permissions.snapshot` still find through the VM's `PATH` (`env`, `git`, `python3`, `rm`). The comment in `plan_checks.py` says `open` checked who owns `/bin/bash`; the verify VM never runs that check, so correct it.
+
+Out of scope, each with its own `docs/open.md` row: the gate's `git ls-files` running an agent's `core.fsmonitor`, a deleted handoff folder that hides a `RuleBreach`, and the sid file an agent can write.
+
+## Fourth try: done, on the branch
+
+This section is the record of what the fourth try was asked for. The fifth try replaces item 5.
 
 Run 0cd7b8a3's third try passed the chain, and its three commits are on the branch. The `bypass-reviewer` then found two bypasses in it and some smaller faults, so it wasn't merged. **Keep the branch's design and code. This try changes only what this section lists,** and the spec is the branch's v5 spec plus these changes. Where the rest of this brief differs from this section, this section wins.
 

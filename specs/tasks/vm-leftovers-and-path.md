@@ -2,6 +2,31 @@
 
 Run it with `just guard-change specs/tasks/vm-leftovers-and-path.md --worktree --base main`, on the hub's own config. The baseline is `main` at the commit that adds this brief. It takes two P1 rows of `docs/open.md`: the one that starts "An agent's processes can outlive its call in a VM" and the one that starts "In a VM, `bash` is found through `PATH`". The code is `templates/adws/adw_modules/sandbox_remote.py`, `sandbox_openshell.py`, `agent_cc.py`, `agent_pi.py`, `plan_checks.py` and `obs_relay.py`. Several are guard code, so the change goes through the guard chain.
 
+## Fourth try: start from the branch
+
+Run 0cd7b8a3's third try passed the chain, and its three commits are on the branch. The `bypass-reviewer` then found two bypasses in it and some smaller faults, so it wasn't merged. **Keep the branch's design and code. This try changes only what this section lists,** and the spec is the branch's v5 spec plus these changes. Where the rest of this brief differs from this section, this section wins.
+
+1. **Bypass: a process whose main thread has exited.** Linux gives it state `Z` while its other threads run on. The sweep skips state `Z`, both when it kills and when it looks for what's left. `main`'s `pkill -KILL -s` ended such a process on a stop 5 times of 5, and the branch left it alive 5 of 5. Two changes close it:
+   - `RemoteProcess.stop_tree` runs `main`'s session `pkill` first, then the sweep. The brief told the third try to replace the `pkill`, and that was the mistake: whatever the sweep misses has to end as it does on `main`.
+   - The baseline list and the sweep count a process as dead only when its state is `Z` and `/proc/<pid>/task` holds one entry.
+2. **Bypass: a process that forks and exits every 2 ms.** On a stop it outlived `main` 2 times of 11 and the branch 9 of 11. Two things close the gap: the `pkill` that item 1 keeps, and a sweep that starts no program for each pid it reads. No sweep can promise to catch such a process, and the docs say so. Add no freezer, cgroup or other mechanism for it.
+3. **A leftover can blind the sweep by killing its `cat`.** The sweep then skips the pid it was reading and calls the VM clean. Read `/proc/<pid>/stat` with shell builtins only. A pid that still has a folder in `/proc` but can't be read counts as left alive, so the run stops. It isn't killed, because the sweep can't tell whether it was there before the call. This form was tested on 2026-12-03 under `dash` and `bash`, on a thread-only process, a true zombie, and a `comm` holding a newline, `)` and `\xff`:
+
+   ```sh
+   info() { s=; { while IFS= read -r l || [ -n "$l" ]; do s="$s $l"; done < "/proc/$1/stat"; } 2>/dev/null
+            [ -n "$s" ] || return 1; r=${s##*) }; set -- "$1" $r; st=$2; pp=$3; start=${21}; }
+   dead() { [ "$st" = Z ] || return 1; set -- /proc/$1/task/[0-9]*; [ $# -le 1 ]; }
+   ```
+4. **Two sweeps can kill each other.** The runners call `wait()` while the watchdog is still running, so the watchdog's `stop_tree` and `wait()`'s sweep can overlap. A good call then ended in `LeftoverSurvived: the sweep exited -9`, 2 times of 39. A late `stop_tree` could also kill the handoff's `tar`. Only one sweep runs at a time, and once `wait()` has started its end-of-call work, a `stop_tree` runs the `pkill` and no sweep.
+5. **`LeftoverSurvived` can hide why the call ended.** `wait()` raises it in the runners' `finally`, where it replaces a `RuleBreach`, and it comes before the `SilentStop` that is raised after `wait()`. The trace then has no `rule_breach` or `agent_silent` event, and the run loses that call's partial spend. When the call was ending in one of the stops `agents.py` records (`RuleBreach`, `SilentStop`, `RateLimitStop`, `BudgetStop`), that stop is what leaves the call, with its event and spend as on `main`. The `sandbox_leftovers` event is still logged. In every case no further agent starts in that VM.
+6. **A required git filter outside the system folders fails.** `box.run(["git", "add", "-A"])` with a filter in `~/.local/bin` returned 0 on `main` and 128 on the branch. A caller's bare `git` gets `SYSTEM_PATH` first and the VM's own `PATH` after it, through the branch's `OWN_THEN`.
+7. **The tests.**
+   - `no_real_sweep_outside_a_namespace` runs a real sweep on the host and fails the test afterwards. It must raise before the command runs. Show it with a test that hands it a harmless command holding the sweep's text, and checks that the command never ran.
+   - The `renamed comm` leaver doesn't rename the process that writes, and it leaves `/tmp/zz` on the host. Make the writer itself the renamed process, and keep its files in the test's own folder.
+   - Add a test for each of items 1 to 6, except the 2 ms forker, which is a race. The ones that need a namespace are `host_only`. A test for item 1 passes on `main` for a stop and fails on the branch's 385cd11, so it's a "stays green" test. For a clean exit it's red on `main`.
+   - After a stop, `main` already ends the `double fork`, `env -i` and `renamed comm` leavers, so those three stay green there. They're red on `main` after a clean exit and after an error.
+8. **The docs.** `config.md`'s settings paragraph still says that in a VM "nothing is stopped after a clean end"; correct it. Also say there that an agent's `PATH` starts with the system folders, so a tool `worktree_setup` installs under the same name as a system one is found by a check but not by a bare name in the agent's command. That difference is accepted, and it's not a false positive to fix here.
+
 ## What's wrong
 
 1. **An agent's processes can outlive its call.** In a VM, SSSF stops an agent with `pkill -KILL -s <session>`, and three things get past it.
@@ -26,7 +51,7 @@ Run it with `just guard-change specs/tasks/vm-leftovers-and-path.md --worktree -
    - The sweep runs after the obs relay's stop and before the call's per-call write check. So whatever a leftover wrote before it died is charged to the agent whose call started it, and the next agent's check doesn't see it.
    - A process that was running before the call started survives the sweep. That covers anything `worktree_setup` started. Say in the code what else in the VM SSSF keeps running across calls, and why the sweep leaves each one alone.
    - After the kill, SSSF checks again. If any leftover is still alive, as one OpenShell won't signal is, the run stops before the next agent starts, the way a guard stop does. The message names each survivor's pid and its `comm`, escaped so it prints. The VM is deleted at the run's close, as now. Ending the VM is the only way out for such a process. Don't add another one.
-   - The sweep replaces the session-id `pkill` in `RemoteProcess.stop_tree` for agent calls, rather than adding a second kill path beside it. Under `sandbox: none` nothing changes: local mode's process limits are out of scope.
+   - On an error or a stop, `RemoteProcess.stop_tree` runs the session-id `pkill` as `main` does, then the sweep. Under `sandbox: none` nothing changes: local mode's process limits are out of scope.
 2. **Every program SSSF itself starts in a VM is found under `SYSTEM_PATH`.**
    - Each of SSSF's own VM scripts in `sandbox_remote.py`, `sandbox_openshell.py`, `agent_cc.py` (`_VM_SCRIPT` already sets `PATH=/usr/bin:/bin`) and `obs_relay.py` runs with `PATH` set to `SYSTEM_PATH`, or names its programs by absolute path. It never takes the `PATH` that `openshell sandbox exec` or the provider hands it.
    - The relay's `setsid` is `VM_SETSID`, and its `node` is the path `_check_bins` resolved.
@@ -42,7 +67,7 @@ Each test runs on the host with no network, using the fakes `tests/test_sandbox_
 
 **No test may signal a process outside its own.** The fakes run VM commands as the engineer's own user, so a sweep that lists that user's processes would kill the engineer's sessions. Run each sweep test's fake VM inside its own PID namespace, or scope the sweep some other way a test can confine. On this machine, `unshare --user --map-root-user --pid --fork --mount-proc` works without root. Then show that a process the test starts outside the fake VM survives a sweep.
 
-**What counts as red on `main`.** A test is red on `main` only when it fails at its own behavioural assert: the child is still alive, a marker was written, `open` didn't raise with `bins_fix`, or the argv still holds `pkill -s`. A failure on a name `main` lacks (`AttributeError`, `ImportError`, a missing fixture) doesn't count. So the tests and their fakes reach every name the change adds in a way `main`'s modules also load, such as `getattr(sandbox_remote, "_SWEEP", None)` or `pytest.raises(getattr(sandbox_remote, "LeftoverSurvived", sandbox_remote.SandboxFailed))`. To run the new tests against `main`, copy `main`'s `templates/adws/adw_modules` into a temp folder and put it first on the import path, ahead of the one `tests/conftest.py` inserts (for example with a `conftest.py` beside the copied test file, or `PYTHONPATH` plus a guard in `conftest.py` that keeps an earlier entry). Show it once for the tests that run under agentsh, quoting each failing assert line. The `host_only` ones are left to the bypass-reviewer, which runs base and head on the host.
+**What counts as red on `main`.** A test is red on `main` only when it fails at its own behavioural assert: the child is still alive, a marker was written, or `open` didn't raise with `bins_fix`. A failure on a name `main` lacks (`AttributeError`, `ImportError`, a missing fixture) doesn't count. So the tests and their fakes reach every name the change adds in a way `main`'s modules also load, such as `getattr(sandbox_remote, "_SWEEP", None)` or `pytest.raises(getattr(sandbox_remote, "LeftoverSurvived", sandbox_remote.SandboxFailed))`. To run the new tests against `main`, copy `main`'s `templates/adws/adw_modules` into a temp folder and put it first on the import path, ahead of the one `tests/conftest.py` inserts (for example with a `conftest.py` beside the copied test file, or `PYTHONPATH` plus a guard in `conftest.py` that keeps an earlier entry). Show it once for the tests that run under agentsh, quoting each failing assert line. The `host_only` ones are left to the bypass-reviewer, which runs base and head on the host.
 
 - **Red on `main`, green after:** a fake agent call that leaves a `setsid nohup` child appending to an untracked worktree file, then exits 0. The child is gone before the call's write check. The write check charges the writes to that call's agent, and the next agent's call sees none. This is run 297a69b2 in small.
 - **Red on `main`, green after:** the same, for each of these:
@@ -51,7 +76,7 @@ Each test runs on the host with no network, using the fakes `tests/test_sandbox_
   - a child started with `env -i`
   - a child that renamed its `comm`
 
-  Each is gone after a clean exit, after an error, and after a stop.
+  Each is gone after a clean exit, after an error, and after a stop. The fourth try's item 7 says which are red on `main` after a stop.
 - **Red on `main`, green after:** a leftover the sweep can't end stops the run before the next agent starts, and the message names its pid and `comm`. A fake that leaves one process alive after the kill stands in for OpenShell's refusal.
 - **Stays green:** a process started before the agent call, such as one `worktree_setup` leaves, is still alive after the sweep. The obs relay's stop reports up and down as it does now.
 - **Red on `main`, green after:** with a planted `setsid`, `node`, `git`, `tar`, `pkill` and `bash` earlier on the VM's `PATH`, each marking when it runs, a fake run's VM commands, the relay's start and an agent start run none of them. `tests/test_sandbox_remote.py`'s `planted` fixture already does this for the agent start; widen it.
@@ -64,7 +89,7 @@ Each test runs on the host with no network, using the fakes `tests/test_sandbox_
 
 Run `tests/test_sandbox_remote.py`, `tests/test_sandbox_openshell.py`, `tests/test_agent_cc.py`, `tests/test_agent_pi.py`, `tests/test_verify_fresh_vm.py` and `tests/test_sandbox.py`, and the tests of any file the change touches, from `.claude/skills/sssf`, with `-m 'not pushes and not host_only'`. Leave the whole suite to verify.
 
-The builder runs under agentsh, which blocks `unshare`, so the PID-namespace tests are `host_only` and only verify's host suite runs them. Every other part of each such test has to run under agentsh too. Put the namespace in a fixture, and keep the test's own setup, its fake VM's file copies and its asserts runnable outside it, so a mistake in them fails where the builder can see it. Inside the namespace, `--map-root-user` maps only root, so a file copy that keeps owners (`tar` without `--no-same-owner`, `cp -p`, `rsync -o`) fails there. Run 0cd7b8a3's first try stopped at three suite runs on exactly that, with tests the builder never saw run. Its worktree holds that code, and the sweep tests pass on the host with its last fix. Start from there.
+The builder runs under agentsh, which blocks `unshare`, so the PID-namespace tests are `host_only` and only verify's host suite runs them. Every other part of each such test has to run under agentsh too. Put the namespace in a fixture, and keep the test's own setup, its fake VM's file copies and its asserts runnable outside it, so a mistake in them fails where the builder can see it. Inside the namespace, `--map-root-user` maps only root, so a file copy that keeps owners (`tar` without `--no-same-owner`, `cp -p`, `rsync -o`) fails there. Run 0cd7b8a3's first try stopped at three suite runs on exactly that, with tests the builder never saw run. The branch's sweep tests now pass on the host, so copy how their fixture does it.
 
 ## Out of scope
 
@@ -73,3 +98,4 @@ The builder runs under agentsh, which blocks `unshare`, so the PID-namespace tes
 - E2B's SDK shell reading each command line, and a `CLAUDE_CODE_PATH` or `PI_PATH` whose file name isn't `claude` or `pi`. The first needs an E2B run to settle. The second is the engineer's own setting.
 - The rest of the settings-check row, apart from the write after the compare that the sweep closes for leftovers.
 - `sudo` on Vercel and E2B rewriting the root-owned files. That's its own row.
+- Code an agent injects into the obs relay's `node`, and a leftover that kills every new process, the sweep's shell included. Both are old holes with their own rows.

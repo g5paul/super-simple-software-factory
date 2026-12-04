@@ -2,6 +2,16 @@
 
 Run it with `just simple-sdlc specs/tasks/run-task-limit.md --worktree --sandbox openshell`, on the hub's own config. The baseline is `main` at the commit that adds this brief. It's the `docs/open.md` row that starts "An ADW run shares its terminal's task limit". The code is `templates/adws/adw_modules/session.py` and one new module beside it. Neither is guard code. If the change seems to need a guard file that `CLAUDE.md` lists, stop and say why.
 
+## Second try
+
+The first try of run 0e634a0c built the change, and 16 of its tests pass on the host, the real systemd ones included. Verify failed on 18 tests that aren't part of it, so nothing was committed. Start from that code:
+
+1. **Apply the first try.** Its patch is `first_try.patch` in this run's context handoff folder: `git apply <folder>/first_try.patch`, from the root of the worktree. Its spec is `specs/0e634a0c_run-task-scope.md`. A new spec says what's left to do and keeps the rest.
+2. **Skip the 18 tests where `unshare` is refused.** They are the tests in `tests/test_sandbox_remote.py` that use `NsVercel`. An OpenShell VM refuses the PID namespace they start, so they error there. Try that same `unshare` command once, and skip them when it fails, with a reason that names `unshare`. On the host they must still run.
+3. **Stop what a test starts.** `test_a_second_scope_for_the_same_run` in `tests/test_task_scope.py` kills its two children but leaves their 98 `sleep 30` programs running. End those too.
+
+The engineer has already added the `no_task_scope` fixture to `tests/conftest.py`, a protected file no agent in this run may change.
+
 ## What's wrong
 
 A run started from a terminal pane stays in that terminal's systemd service, so it shares one task limit with every other pane. On this machine that's `cmux-agents.service`, at 19,027. A run that starts processes without end uses the limit up, and programs in other panes can't start a thread. Claude Code then aborts with signal 6. It happened on 2026-11-18, and probably again on 2026-12-03.
@@ -25,13 +35,13 @@ A run started from a terminal pane stays in that terminal's systemd service, so 
 
 ## The bar
 
-- **No test may move pytest itself into a scope.** Many tests call `session.ensure` in-process. Add an autouse fixture in `tests/conftest.py`, as `private_settings_snapshots` does, that turns the move off, and have the new module's own tests turn it on again with a stand-in for the `busctl` call.
+- **No test may move pytest itself into a scope.** Many tests call `session.ensure` in-process. The `no_task_scope` fixture in `tests/conftest.py` turns the move off with `SSSF_TASK_SCOPE=off`, and the new module's own tests turn it on again with a stand-in for the `busctl` call.
 - **Red on `main`, green after:** with the stand-in, starting a run makes one call that names this pid, the scope name and 4000, before any other process starts.
 - **Red on `main`, green after:** for each case in item 2, the run starts, and `task_scope` says why there's no scope. A call that hangs holds the run up for 6 seconds at most.
 - **Red on `main`, green after:** with a stand-in cgroup folder whose `pids.events` says `max 3`, the end of the run writes `task_limit` and the console line. With `max 0` it writes neither.
 - **On a real systemd user session:** a test that starts a child Python process, has it move itself with a limit of 50, and checks that the child's 60th process is refused while the test itself can still start one. Skip it where there's no user session. The builder's VM has none, so the engineer runs this one on the host before the merge. Every other test must run in the VM.
 - **Stays green:** `just kill` ends a run by its adw_id, and a resumed run starts while an older scope of the same run is still there.
-- **Every existing test passes.**
+- **Every existing test passes,** or is skipped in the VM as item 2 of the second try says.
 
 ## Running the tests
 

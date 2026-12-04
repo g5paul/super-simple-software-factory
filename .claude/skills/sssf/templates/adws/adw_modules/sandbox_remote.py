@@ -44,6 +44,13 @@ object with Vercel's SDK calls: run_process, create_process, stop, destroy.
 Sessions are capped, so before a command that might not fit in what is left,
 the VM is stopped and resumed with a fresh session and its files kept.
 SSSF_SANDBOX_SESSION_MINUTES shortens the session, for tests.
+
+
+After every agent call in a VM (`RemoteProcess.wait`), SSSF kills each process alive that was not
+running when the agent started (a baseline of `pid:starttime` the host keeps in memory) and raises
+`LeftoverSurvived` for a survivor or a sweep that can't run. SSSF's own VM commands run with
+`PATH` = SYSTEM_PATH (`Remote._own`), the relay starts with `/usr/bin/setsid` and the resolved
+`node`, `bash` is resolved and owner-checked at `open`, and an agent's `PATH` starts with SYSTEM_PATH.
 """
 
 from __future__ import annotations
@@ -84,6 +91,10 @@ SYSTEM_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 # wraps every start, by fixed path, so none on the VM's PATH runs first.
 VM_SH = "/bin/sh"
 VM_SETSID = "/usr/bin/setsid"
+# SSSF's own VM commands run as `VM_SH -c OWN SYSTEM_PATH program args`: PATH is SYSTEM_PATH for the
+# program and what it starts. OWN_THEN keeps the provider's PATH after it, for a tool outside the system folders.
+OWN = 'PATH=$0; export PATH; exec "$@"'
+OWN_THEN = 'PATH="$0${PATH:+:$PATH}"; export PATH; exec "$@"'
 # The file names `start` runs from the path `open` resolved and checked.
 AGENT_BINS = ("claude", "pi")
 # The owners a file or folder above one may have. Tests add their own uid, since a stand-in can't chown.
@@ -139,8 +150,8 @@ RELAY_SECONDS = 30          # each of the relay's own SDK calls
 # writes more; `tail` died on the first full pipe, since node makes the
 # shared pipe non-blocking. The relay's pid goes beside the session id, so
 # the host can tell at the end whether it died during the call.
-RELAY_SHELL = ('echo $$ > "$0"; node "$1" "$2" & echo $! > "$0.relay"; '
-               'exec node "$1" --follow "$2"')
+RELAY_SHELL = ('echo $$ > "$0"; "$3" "$1" "$2" & echo $! > "$0.relay"; '
+               'exec "$3" "$1" --follow "$2"')   # $3: the node path _check_bins resolved
 # Run at the end of a call: says whether the relay and its follower were
 # still up, then stops both.
 # A zombie counts as down: the relay's parent is the follower, which never
@@ -150,6 +161,33 @@ RELAY_STOP = ('up() { p=$(cat "$1" 2>/dev/null) || return 1; '
               '[ -n "$s" ] && [ "$s" != Z ]; }; '
               'r=down; up "$0.relay" && r=up; f=down; up "$0" && f=up; '
               'echo "relay=$r follower=$f"; pkill -KILL -s "$(cat "$0")"')
+# The sweep after an agent call. A process is `pid:starttime` (field 22 of /proc/<pid>/stat, the 20th word
+# after the last ") "; the file is read whole because comm can hold a newline or ")"). _PROCS lists the
+# non-zombie processes. _SWEEP ($1 kill or left, the rest the baseline's words) skips zombies, the baseline,
+# and its own shell with every ancestor; `kill` sends KILL to the rest, for up to SWEEP_ROUNDS rounds; `left`
+# prints "pid base64(comm)" for each remaining, then done.
+SWEEP_ROUNDS = 5
+SWEEP_SECONDS = 60
+_INFO = ('info() { s=$(cat "/proc/$1/stat" 2>/dev/null) || return 1; r=${s##*) }; set -- $r; '
+         'st=$1; pp=$2; start=${20}; }; ')
+_PROCS = (_INFO + 'for d in /proc/[0-9]*; do p=${d#/proc/}; info "$p" || continue; '
+          '[ "$st" = Z ] && continue; [ -n "$start" ] && echo "$p:$start"; done; echo done')
+_SWEEP = (_INFO + 'mode=$1; shift; base=" $* "; anc=" "; q=$$; '
+          'while [ -n "$q" ] && [ "$q" != 0 ]; do anc="$anc$q "; info "$q" || break; q=$pp; done; '
+          'targets() { t=; for d in /proc/[0-9]*; do p=${d#/proc/}; case $anc in *" $p "*) continue;; esac; '
+          'info "$p" || continue; [ "$st" = Z ] && continue; '
+          'case $base in *" $p:$start "*) continue;; esac; t="$t $p"; done; }; '
+          'if [ "$mode" = kill ]; then n=0; while [ $n -lt ROUNDS ]; do targets; [ -z "$t" ] && break; '
+          'for p in $t; do kill -KILL "$p" 2>/dev/null; done; n=$((n+1)); sleep 0.2; done; exit 0; fi; '
+          'targets; for p in $t; do printf "%s " "$p"; base64 -w0 < "/proc/$p/comm" 2>/dev/null; echo; done; '
+          'echo done').replace("ROUNDS", str(SWEEP_ROUNDS))
+
+
+class LeftoverSurvived(SandboxFailed):
+    """A process an agent call started was still alive after the kill, or the sweep that looks for
+    them couldn't run. Raised out of `RemoteProcess.wait`, so the run stops before the next agent."""
+
+
 # The tools a VM must have, by what the roster runs (docs/designs/remote-sandboxes.md,
 # "As built: the tool check"). `min` is the oldest version SSSF has run on, or
 # the tool's own floor; a VM below it fails before any agent starts. `tested`
@@ -617,7 +655,9 @@ class RemoteProcess:
     watchdog the runner watches it with (`watched`) is told, and the runner
     raises SilentStop for it."""
 
-    def __init__(self, box: "Remote", process, sid_file: str, pid: int, relay: "_Relay | None" = None):
+    def __init__(self, box: "Remote", process, sid_file: str, pid: int, relay: "_Relay | None" = None,
+                 baseline: list[str] | None = None):
+        self._baseline = baseline if baseline is not None else []
         self._box, self._process, self._sid_file = box, process, sid_file
         self._relay = relay
         self.pid = pid
@@ -684,8 +724,7 @@ class RemoteProcess:
         doesn't answer. A probe that can't tell says alive: keep reading, and
         the silence watchdog bounds it."""
         try:
-            done = self._box._call(self._box.sandbox.run_process, VM_SH, ["-c", _PROBE, self._sid_file],
-                                   capture_output=True)
+            done = self._box._own(VM_SH, ["-c", _PROBE, self._sid_file])
         except Exception:
             return None
         return (done.stdout or "").strip() != "gone"
@@ -713,11 +752,15 @@ class RemoteProcess:
             reach = False                   # the VM may be gone: ask it nothing more for obs
             if not quick:
                 self._close_relay(reach)
+                if not self._done:
+                    self._done = True
+                    self._sweep()           # try; the error below already stops the run
                 raise
             code = -1
         self._close_relay(reach)            # the agent has exited, so its extension has flushed
         if not self._done:
             self._done = True
+            failure = self._sweep()         # after the relay's stop, before the write check
             try:
                 self._box._call_end(self.started)
             except Exception:
@@ -727,6 +770,10 @@ class RemoteProcess:
             except Exception:
                 if not (self._dog is not None and self._dog.hung):
                     raise           # a call that keeps its result needs its handoff
+            if failure:
+                self._box._log("sandbox_leftovers", {"vm": self._box.vm, "why": failure}, type="error")
+                raise LeftoverSurvived(f"{self._box.name} VM {self._box.vm}: {failure}. SSSF stops the run; "
+                                       "the VM's deletion at the run's close ends them.")
         return code
 
     def _close_relay(self, reach: bool) -> None:
@@ -740,8 +787,27 @@ class RemoteProcess:
     def stop_tree(self) -> None:
         # Started under setsid, so the agent and everything it ran share its session.
         self._stopped.set()
-        self._box._call(self._box.sandbox.run_process,
-                        VM_SH, ["-c", f'pkill -KILL -s "$(cat {self._sid_file})"'], capture_output=True)
+        # The sweep, not the session: a child that left the session is ended too.
+        self._box.sweep("kill", self._baseline)
+
+    def _sweep(self) -> str | None:
+        """Kill, then look for what is left. None when clean, else why the call can't be trusted."""
+        try:
+            self._box.sweep("kill", self._baseline)
+            out = self._box.sweep("left", self._baseline)
+        except Exception as error:
+            return f"the sweep after the call couldn't run: {str(error)[-300:]}"
+        left = []
+        for line in out.splitlines():
+            if line.strip() == "done":
+                continue
+            pid, _, b64 = line.strip().partition(" ")
+            try:
+                comm = base64.b64decode(b64).decode("latin-1").removesuffix("\n") if b64 else ""
+            except Exception:
+                return f"the sweep's answer couldn't be read: {line[:100]!r}"
+            left.append(f"pid {pid} ({repr(comm.encode('latin-1'))[2:-1]})")
+        return f"left alive after the kill: {', '.join(left)}" if left else None
 
 
 # Run once in the verify VM's fresh clone with the patch on stdin ($1 the last sync, $2 the
@@ -913,6 +979,7 @@ class Remote:
         self.python = ""
         self.python_problem = ""
         self.tools: dict[str, str] = {}
+        self.node = ""                           # node's path under SYSTEM_PATH, once open resolved it
         self.bins: dict[str, list[str]] = {}    # claude and pi: the argv prefix open resolved and checked
         self._token = ""
         self._created = 0.0
@@ -1003,7 +1070,7 @@ class Remote:
         names = tools_needed(getattr(self.run_, "cfg", None))
         line = "; ".join(f"printf '%s=' {name}; {{ {TOOLS[name]['command']} 2>&1 || echo {MISSING}; }} | head -1"
                          for name in names)
-        out = self._must(VM_SH, ["-c", line])
+        out = self._must(VM_SH, ["-c", line], path="both")
         found = {name: MISSING for name in names}
         for row in out.splitlines():
             name, _, text = row.partition("=")
@@ -1015,7 +1082,7 @@ class Remote:
         tools, missing = dict(found), []
         if wanted:
             listed = list(wanted)
-            out = self._must(VM_SH, ["-c", LOOKUP, "sh", *listed])
+            out = self._must(VM_SH, ["-c", LOOKUP, "sh", *listed], path="given")
             answers = out.split()
             if len(answers) == len(listed) and all(a in ("y", "n") for a in answers):
                 for name, answer in zip(listed, answers):
@@ -1047,10 +1114,10 @@ class Remote:
 
     def _check_bins(self, names: list[str]) -> None:
         """Once per VM, before any agent: look up setsid, sh, the agents in `names`,
-        node, and the launcher's Python under SYSTEM_PATH, then check that root owns
+        node, bash and the launcher's Python under SYSTEM_PATH, then check that root owns
         each and every folder above it (and the guard folder). Fills `self.bins`
         with what `start` runs. A user with `sudo` can change an owner after this."""
-        out = self._must(VM_SH, ["-c", RESOLVE, "sh", SYSTEM_PATH, VM_SETSID, VM_SH, *names, "node", *GUARD_PYTHONS])
+        out = self._must(VM_SH, ["-c", RESOLVE, "sh", SYSTEM_PATH, VM_SETSID, VM_SH, *names, "node", "bash", *GUARD_PYTHONS])
         found: dict[str, tuple[str, str]] = {}
         for row in out.splitlines():
             key, _, rest = row.partition("\t")
@@ -1082,11 +1149,16 @@ class Remote:
             else:
                 prefixes[name] = [path]
         node = found.get("node", ("", ""))[0]
-        if needs_node:
-            if node:
-                checked.append(node)
-            else:
-                problems.append(f"node is not in {SYSTEM_PATH}")
+        self.node = node
+        if node:
+            checked.append(node)
+        elif needs_node:
+            problems.append(f"node is not in {SYSTEM_PATH}")
+        bash = found.get("bash", ("", ""))[0]
+        if bash:
+            checked.append(bash)
+        else:
+            problems.append(f"bash is not in {SYSTEM_PATH}")
         for name, prefix in prefixes.items():
             if prefix[0] == "node":
                 prefix[0] = node
@@ -1138,9 +1210,8 @@ class Remote:
         except Exception as error:
             self._log("sandbox_error", {"vm": self.vm, "error": str(error)[-500:]})
         try:
-            done = self._call(
-                self.sandbox.run_process, VM_SH, ["-c", "git add -A && git diff --cached --binary HEAD"],
-                cwd=str(self.tree), capture_output=True)
+            done = self._own(VM_SH, ["-c", "git add -A && git diff --cached --binary HEAD"],
+                             cwd=str(self.tree))
             if done.returncode == 0 and (done.stdout or "").strip():
                 path = self.run_.session_dir / "sandbox-uncommitted.patch"
                 session_files.write(path, done.stdout, self.run_.data_root)
@@ -1219,8 +1290,10 @@ class Remote:
         started = time.monotonic()
         # A bare "sh" from a caller that also runs on the host (permissions.py, worktree.py, a quality.py
         # check) starts as VM_SH here, so none on the VM's PATH runs first. Only the program word changes.
-        program = VM_SH if argv[0] == "sh" else argv[0]
-        done = self._call(self.sandbox.run_process, program, argv[1:], cwd=self._cwd(cwd),
+        program, rest = (VM_SH if argv[0] == "sh" else argv[0]), argv[1:]
+        if program == "git":    # a bare git, and what it starts, get PATH = SYSTEM_PATH, as SSSF's own commands do
+            program, rest = VM_SH, ["-c", OWN, SYSTEM_PATH, "git", *rest]
+        done = self._call(self.sandbox.run_process, program, rest, cwd=self._cwd(cwd),
                           env=self._env(env), capture_output=True, kill_after=timeout,
                           deadline=(timeout or COMMAND_SECONDS) + CALL_SECONDS)
         out, err = done.stdout or "", done.stderr or ""
@@ -1263,16 +1336,42 @@ class Remote:
             agent_env["OBS_SERVER_URL"] = relay.url
             agent_env.pop("OBS_DISABLE", None)
         try:
+            # What SSSF keeps running across calls, and why the sweep leaves each alone: the provider's own
+            # daemons and per-exec helpers are in this baseline or are ancestors of the sweep's shell;
+            # whatever worktree_setup started ran before the first agent, so it is in the baseline; this
+            # call's obs relay and follower are in it too (read after they start), so a stop's sweep
+            # leaves them for _close_relay, whose RELAY_STOP reports up or down and then kills them.
+            # Nothing else of SSSF's outlives a call.
+            baseline = self._baseline()
             # -w: where the exec is a process-group leader, as on OpenShell,
             # setsid forks, and without it the exec ends at once with code 0.
             process = self._call(self.sandbox.create_process, VM_SETSID,
-                                 ["-w", VM_SH, "-c", 'echo $$ > "$0"; exec "$@"', sid_file, *argv],
+                                 ["-w", VM_SH, "-c",
+                                  'echo $$ > "$0"; PATH="$1${PATH:+:$PATH}"; export PATH; shift; exec "$@"',
+                                  sid_file, SYSTEM_PATH, *argv],
                                  cwd=self._cwd(cwd), env=agent_env)
         except BaseException:
             if relay is not None:
                 self._close_relay(relay)
             raise
-        return RemoteProcess(self, process, sid_file, -self.processes, relay)
+        return RemoteProcess(self, process, sid_file, -self.processes, relay, baseline)
+
+    def _baseline(self) -> list[str]:
+        done = self._own(VM_SH, ["-c", _PROCS], deadline=SWEEP_SECONDS)
+        words = (done.stdout or "").split()
+        if done.returncode != 0 or not words or words[-1] != "done":
+            raise SandboxFailed(f"{self.name} VM {self.vm}: SSSF couldn't list what was running before the "
+                                "agent started, so no agent starts.")
+        return words[:-1]
+
+    def sweep(self, mode: str, baseline: list[str]) -> str:
+        """Run the sweep script in the VM; its output, with `done` read. Raises if it can't run or be read."""
+        done = self._own(VM_SH, ["-c", _SWEEP, "sh", mode, *baseline], deadline=SWEEP_SECONDS)
+        out = done.stdout or ""
+        if done.returncode != 0 or (mode == "left" and out.split()[-1:] != ["done"]):
+            raise SandboxFailed(f"the sweep exited {done.returncode} or gave no answer: "
+                                f"{(done.stderr or out).strip()[-200:]}")
+        return out
 
     # --- the obs relay (decisions 37 to 50) ------------------------------------
 
@@ -1293,8 +1392,11 @@ class Remote:
                        input=obs_relay.RELAY_SCRIPT.read_bytes())
             name = uuid.uuid4().hex
             sid_file, path = f"{self._obs_dir}/{name}.sid", f"{self._obs_dir}/{name}.jsonl"
-            process = self._call(self.sandbox.create_process, "setsid",     # -w: see start
-                                 ["-w", VM_SH, "-c", RELAY_SHELL, sid_file, f"{self._obs_dir}/relay.cjs", path])
+            if not self.node:
+                raise SandboxFailed("node was not resolved under SYSTEM_PATH")
+            process = self._call(self.sandbox.create_process, VM_SETSID,     # -w: see start
+                                 ["-w", VM_SH, "-c", RELAY_SHELL, sid_file, f"{self._obs_dir}/relay.cjs", path,
+                                  self.node])
         except Exception as error:
             self._relay_warning("start", f"the obs relay didn't start: {str(error)[-300:]}")
             return None
@@ -1315,8 +1417,7 @@ class Remote:
         """Stop the relay and its follower. Returns "relay=up|down
         follower=up|down" as they were, or "" if the VM didn't say."""
         try:
-            done = self._call(self.sandbox.run_process, VM_SH, ["-c", RELAY_STOP, relay.sid_file],
-                              capture_output=True, deadline=RELAY_SECONDS)
+            done = self._own(VM_SH, ["-c", RELAY_STOP, relay.sid_file], deadline=RELAY_SECONDS)
             return (done.stdout or "").strip()
         except Exception:
             return ""
@@ -1337,9 +1438,8 @@ class Remote:
                                                 "the agent's later events never reached it")
                 relay.ended.wait(DRAIN_SECONDS)
                 try:
-                    done = self._call(self.sandbox.run_process, "head",
-                                      ["-c", str(2 * obs_relay.MAX_BYTES), relay.path],
-                                      capture_output=True, deadline=RELAY_SECONDS * 2)
+                    done = self._own("head", ["-c", str(2 * obs_relay.MAX_BYTES), relay.path],
+                                     deadline=RELAY_SECONDS * 2)
                     if done.returncode == 0:
                         swept = done.stdout or ""
                 except Exception as error:
@@ -1366,14 +1466,13 @@ class Remote:
         return self._test("-f", path)
 
     def size(self, path) -> int:
-        done = self._call(self.sandbox.run_process, "stat", ["-c", "%s", self._path(path)],
-                          capture_output=True)
+        done = self._own("stat", ["-c", "%s", self._path(path)])
         if done.returncode != 0:
             raise FileNotFoundError(path)
         return int(done.stdout.strip())
 
     def read_text(self, path) -> str:
-        done = self._call(self.sandbox.run_process, "cat", [self._path(path)], capture_output=True)
+        done = self._own("cat", [self._path(path)])
         if done.returncode != 0:
             raise FileNotFoundError(path)
         return done.stdout or ""
@@ -1420,13 +1519,12 @@ class Remote:
                 self.installed.add(where)
                 fresh_launcher = fresh_launcher or where == launcher_path()
         if fresh_launcher:
-            found = self._call(self.sandbox.run_process, VM_SH,
-                               ["-c", 'for p in "$@"; do [ -x "$p" ] && exit 0; done; exit 1', "sh", *GUARD_PYTHONS],
-                               capture_output=True)
+            found = self._own(VM_SH, ["-c", 'for p in "$@"; do [ -x "$p" ] && exit 0; done; exit 1',
+                                      "sh", *GUARD_PYTHONS])
             if found.returncode != 0:
                 raise SandboxFailed(f"VM {self.vm} has no python3 at {' or '.join(GUARD_PYTHONS)}, so SSSF's "
                                     f"refusal check can't run there and no agent starts.")
-        done = self._call(self.sandbox.run_process, "sha256sum", list(files), capture_output=True)
+        done = self._own("sha256sum", list(files))
         digests = {}   # by file name: the files share one folder, and a name is unique in it
         for line in (done.stdout or "").splitlines():   # a missing file prints on stderr; the rest still print
             parts = line.split(None, 1)
@@ -1440,7 +1538,7 @@ class Remote:
         return launcher_path() if launcher_path() in files else guard_path(path)
 
     def remove(self, path) -> None:
-        self._call(self.sandbox.run_process, "rm", ["-f", self._path(path)], capture_output=True)
+        self._own("rm", ["-f", self._path(path)])
 
     # --- moving work between the VM and the host -----------------------------
 
@@ -1740,7 +1838,7 @@ class Remote:
         nice, system, irq, softirq and steal, summed over its vCPUs. Waiting
         is left out, as Vercel leaves it out of active CPU. None if unread."""
         try:
-            done = self._call(self.sandbox.run_process, VM_SH, ["-c", CPU_READ], capture_output=True)
+            done = self._own(VM_SH, ["-c", CPU_READ])
             return float(done.stdout.strip()) if done.returncode == 0 else None
         except Exception:
             return None
@@ -1779,11 +1877,25 @@ class Remote:
         return str(Path(os.getcwd(), path))
 
     def _test(self, flag: str, path) -> bool:
-        return self._call(self.sandbox.run_process, "test", [flag, self._path(path)],
-                          capture_output=True).returncode == 0
+        return self._own("test", [flag, self._path(path)]).returncode == 0
 
-    def _must(self, command: str, args: list[str], **kwargs) -> str:
-        done = self._call(self.sandbox.run_process, command, args, capture_output=True, **kwargs)
+    def _own(self, program: str, args: list[str], **kwargs):
+        """One of SSSF's own commands in the VM, with PATH = SYSTEM_PATH, so a program the agent
+        planted in a folder on the provider's PATH never runs in its place."""
+        return self._call(self.sandbox.run_process, VM_SH, ["-c", OWN, SYSTEM_PATH, program, *args],
+                          capture_output=True, **kwargs)
+
+    def _must(self, command: str, args: list[str], *, path: str = "system", **kwargs) -> str:
+        """`path`: "system" (the default) runs it as `_own` does; "both" puts SYSTEM_PATH first and the
+        provider's PATH after it (a tool outside the system folders is still found); "given" leaves
+        the provider's PATH alone (a lookup that starts nothing)."""
+        if path == "system":
+            done = self._own(command, args, **kwargs)
+        elif path == "both":
+            done = self._call(self.sandbox.run_process, VM_SH, ["-c", OWN_THEN, SYSTEM_PATH, command, *args],
+                              capture_output=True, **kwargs)
+        else:
+            done = self._call(self.sandbox.run_process, command, args, capture_output=True, **kwargs)
         if done.returncode != 0:
             raise SandboxFailed(f"{command} {' '.join(args)[:200]} failed in VM {self.vm}: "
                                 f"{(done.stderr or done.stdout or '').strip()[-500:]}")

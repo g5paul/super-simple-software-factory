@@ -12,6 +12,7 @@ Run from the skill root:
 
 from __future__ import annotations
 
+import base64
 import itertools
 import json
 import os
@@ -31,6 +32,12 @@ SKILL = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SKILL / "templates" / "adws"))
 
 from adw_modules import sandbox_remote  # noqa: E402
+
+# Names the sweep change added. Reached through getattr so these tests load on the baseline too, where
+# they must fail at their own behavioural assert (a fake treats None as "no such call").
+SWEEP = getattr(sandbox_remote, "_SWEEP", None)
+PROCS = getattr(sandbox_remote, "_PROCS", None)
+SURVIVED = getattr(sandbox_remote, "LeftoverSurvived", sandbox_remote.SandboxFailed)
 
 
 def _local_env(home: str, env) -> dict:
@@ -68,6 +75,44 @@ def _kill_left_under(folder: Path) -> None:
             pass
 
 
+def _kill_session(sid_file: str) -> None:
+    """What the baseline's `pkill -KILL -s` did, for the one session in `sid_file`: the fakes
+    run on the host, so they end the agent's own session and nothing else."""
+    try:
+        sid = int(Path(sid_file).read_text().strip())
+    except (OSError, ValueError):
+        return
+    if sid <= 1 or sid == os.getsid(0):
+        return
+    for proc in Path("/proc").iterdir():
+        try:
+            if proc.name.isdigit() and int((proc / "stat").read_text().rsplit(") ", 1)[1].split()[3]) == sid:
+                os.kill(int(proc.name), signal.SIGKILL)
+        except (OSError, ValueError, IndexError):
+            pass
+
+
+def _end_agent_sessions(calls: list, words: str) -> None:
+    if not words.rstrip().endswith(" kill"):
+        return
+    for call in calls:
+        text = _words(call)
+        if call.get("start") and 'exec "$@"' in text:      # the agent's wrapper; the relay's is not
+            for sid in re.findall(r"(\S+\.sid)\b", text):
+                _kill_session(sid)
+
+
+def _canned_sweep(words: str, calls: list = ()):
+    """The host's /proc is not the fake VM's: outside a PID namespace the fakes answer the baseline
+    list and the sweep themselves, run nothing, and signal nothing. None if `words` is neither."""
+    if SWEEP and SWEEP in words:
+        _end_agent_sessions(calls, words)
+        return types.SimpleNamespace(returncode=0, exit_code=0, stdout="done\n", stderr="")
+    if PROCS and PROCS in words:
+        return types.SimpleNamespace(returncode=0, exit_code=0, stdout="done\n", stderr="")
+    return None
+
+
 def _no_chown(text: str) -> str:
     return re.sub(r"&& chown (-R )?[\w:]+", "&& true", text)
 
@@ -96,6 +141,9 @@ class FakeVercel:
                     capture_output=False, input=None, kill_after=None):
         argv = [self._map(a) for a in [command, *args]]
         self.calls.append({"argv": argv, "env": dict(env or {}), "cwd": cwd, "sudo": sudo})
+        canned = _canned_sweep(" ".join(argv), self.calls)
+        if canned is not None:
+            return canned
         if sudo:
             argv = [_no_chown(a) for a in argv]
         data = input.encode() if isinstance(input, str) else input
@@ -195,6 +243,9 @@ class FakeE2B:
         line = self._map(line)
         self.calls.append({"line": line, "env": dict(envs or {}), "cwd": cwd, "user": user,
                            "timeout": timeout, "start": bool(background)})
+        canned = _canned_sweep(line, self.calls)
+        if canned is not None:
+            return canned
         if user == "root":
             line = _no_chown(line)
         if background:
@@ -310,8 +361,11 @@ def _make_box(provider, tmp_path, monkeypatch, cfg=None, token=True):
     # The system folders hold the agents, as in a real image; the host's own are in a home folder.
     system = tmp_path / "system-agents"
     system.mkdir()
-    for agent in ("claude", "pi", "node"):
-        _stub(system / agent, "#!/bin/sh\n")
+    real_node = shutil.which("node")
+    for agent, version in (("claude", "2.2.0"), ("pi", "1.5.0"), ("node", "v22.20.0")):
+        _stub(system / agent, f"#!/bin/sh\necho {version}\n")   # the tool check reads these versions
+    if real_node:    # a test's own `node -e ...` still runs: only `node --version` is the stand-in
+        _stub(system / "node", f'#!/bin/sh\ncase "$1" in --version) echo v22.20.0;; *) exec {real_node} "$@";; esac\n')
     monkeypatch.setattr(sandbox_remote, "SYSTEM_PATH", f"{system}:/usr/bin:/bin")
     if provider == "vercel":
         fake, view = vercel_sdk(monkeypatch, host, vm)
@@ -857,6 +911,10 @@ def test_a_missing_or_old_tool_fails_the_vm_before_any_agent(box, tmp_path, monk
     (bin_ / "uv").symlink_to(shutil.which("uv"))
     (bin_ / "pi").write_text("#!/bin/sh\necho 0.9.0\n")
     (bin_ / "pi").chmod(0o755)
+    system = tmp_path / "system-agents"       # SYSTEM_PATH comes first, so it must hold the old pi and no claude or node
+    (system / "claude").unlink()
+    (system / "node").unlink()
+    (system / "pi").write_text("#!/bin/sh\necho 0.9.0\n")
     monkeypatch.setenv("PATH", f"{bin_}:/usr/bin:/bin")
     box.run_.cfg = types.SimpleNamespace(agents=[types.SimpleNamespace(coding_agent="pi"),
                                                  types.SimpleNamespace(coding_agent="claude_code")])
@@ -1174,6 +1232,7 @@ def hang(box, monkeypatch):
     from adw_modules import sandbox_remote
     monkeypatch.setattr(sandbox_remote, "CALL_SECONDS", 0.3, raising=False)
     monkeypatch.setattr(sandbox_remote, "COMMAND_SECONDS", 0.2)
+    monkeypatch.setattr(sandbox_remote, "SWEEP_SECONDS", 0.2, raising=False)
     gone = threading.Event()
 
     def stuck(*a, **k):
@@ -1208,7 +1267,10 @@ def test_an_agent_wait_is_bounded_by_the_session(box, hang):
         with pytest.raises(OSError, match="no answer in"):
             process.wait()
     finally:
-        process.kill()
+        try:
+            process.kill()      # the hung VM can't answer the sweep either
+        except OSError:
+            pass
 
 
 def test_sdk_errors_become_oserror_and_others_pass_through(box, monkeypatch):
@@ -1266,15 +1328,15 @@ def test_a_quiet_agent_that_is_still_running_keeps_its_stream(box, quick):
 
 
 def test_a_stream_the_vm_never_answers_about_ends_and_says_so(box, quick, hang, monkeypatch):
-    from adw_modules import silence
+    from adw_modules import silence, sandbox_remote
     process = box.start(["sh", "-c", "echo one; sleep 6"])
     started = time.monotonic()
     first = next(iter(process.stdout))
     monkeypatch.setattr(box.sandbox, "run_process", hang)   # the VM stops answering
-    rest, dog, stderr, code = _read(process)
-    assert first.strip() == "one" and rest == []
+    # The VM answers nothing, so the sweep can't run: the quick path's -1 is now a stop (Bar 3).
+    with pytest.raises(SURVIVED):
+        _read(process)
     assert time.monotonic() - started < 5
-    assert dog.lost and dog.hung and code == -1 and stderr == ""
     stop = silence.SilentStop("builder", 15, "abc")
     assert stop.lost and "didn't answer" in str(stop) and "--adw-id abc" in str(stop)
 
@@ -1389,6 +1451,7 @@ def relaying(box, tmp_path, monkeypatch):
     if shutil.which("node") is None:
         pytest.skip("needs node")
     monkeypatch.setattr(sandbox_remote, "OBS_ROOT", str(tmp_path / "vmtmp"))
+    box.node = shutil.which("node")      # the relay runs the node open resolved, here the host's own
     fake = FakeObs()
     target = obs_relay.Target(server=fake.url, token="obs-secret", name="builder",
                               pool="sssf-abc", tags=["sssf", "adw-abc"])
@@ -1511,7 +1574,7 @@ def test_the_sweep_posts_what_the_live_stream_missed(relaying, monkeypatch, tmp_
     from adw_modules import obs_relay
     box, obs, target = relaying
     from adw_modules import sandbox_remote
-    follow = 'exec node "$1" --follow "$2"'
+    follow = 'exec "$3" "$1" --follow "$2"'
     assert follow in sandbox_remote.RELAY_SHELL
     monkeypatch.setattr(sandbox_remote, "RELAY_SHELL", sandbox_remote.RELAY_SHELL.replace(follow, "exec sleep 600"))
     box.relay_obs(target)
@@ -2325,3 +2388,397 @@ def test_every_shell_a_vm_box_starts_is_vm_sh(jbox, monkeypatch):
         if name == "create_process" and args[1][:1] == ["-w"]:
             assert args[1][1] == sandbox_remote.VM_SH
     assert sandbox.LOCAL.run(["sh", "-c", "true"]).returncode == 0
+
+
+# --- the sweep after every agent call, and SYSTEM_PATH for SSSF's own commands (spec 0cd7b8a3) ---------
+
+def test_a_bash_under_the_system_folders_that_root_does_not_own_stops_the_run_at_open(tmp_path, monkeypatch):
+    from adw_modules import agents
+    from adw_modules.sandbox import SandboxFailed
+    if os.getuid() == 0:
+        pytest.skip("uid 0 owns everything the stand-in makes")
+    b = _make_box("vercel", tmp_path, monkeypatch,
+                  cfg=agents.load_config(str(SKILL / "templates" / "sssf.config.yaml")))
+    monkeypatch.setattr(sandbox_remote, "ROOT_UIDS", ("0",))
+    monkeypatch.setattr(b, "_check_tools", lambda: None)
+    monkeypatch.setattr(sandbox_remote, "GUARD_PYTHONS", ("/bin/sh",))
+    sysbin = tmp_path / "sysbin"
+    sysbin.mkdir()
+    _stub(sysbin / "bash", "#!/bin/sh\n")
+    monkeypatch.setattr(sandbox_remote, "SYSTEM_PATH", f"{sysbin}:/usr/bin:/bin")
+    with pytest.raises(SandboxFailed) as stopped:
+        b.open()
+    assert f"{sysbin}/bash" in str(stopped.value) and b.bins_fix in str(stopped.value)
+    assert not _started(b)
+
+
+def _sweep_answers(box, monkeypatch, how: str, comm: bytes = b"x"):
+    """The VM answers every command but the sweep's as it does; the sweep fails as `how` says."""
+    real = box.sandbox.run_process
+
+    def run_process(command, args=(), **kwargs):
+        if SWEEP and SWEEP in " ".join([command, *args]):
+            if how == "raise":
+                raise OSError("the connection dropped")
+            mode = list(args)[list(args).index(SWEEP) + 2]
+            ok = types.SimpleNamespace(returncode=0, exit_code=0, stderr="")
+            if mode == "kill" or how == "clean":
+                return types.SimpleNamespace(stdout="done\n", **vars(ok))
+            if how == "unread":
+                return types.SimpleNamespace(stdout="7 eA==\n", **vars(ok))
+            import base64
+            return types.SimpleNamespace(stdout=f"7 {base64.b64encode(comm).decode()}\ndone\n", **vars(ok))
+        return real(command, args, **kwargs)
+    monkeypatch.setattr(box.sandbox, "run_process", run_process)
+
+
+def _finished(box):
+    process = box.start(["sh", "-c", "echo one"])
+    list(process.stdout)
+    return process
+
+
+def test_a_leftover_alive_after_the_kill_stops_the_run_and_names_pid_and_escaped_comm(box, monkeypatch):
+    process = _finished(box)
+    _sweep_answers(box, monkeypatch, "left", comm=b"a\x01b)\n")
+    with pytest.raises(SURVIVED) as stopped:
+        process.wait()
+    assert "pid 7 (a\\x01b))" in str(stopped.value)       # the comm's own newline is the kernel's
+    assert [e for e in box.events if e[0] == "sandbox_leftovers"]
+
+
+@pytest.mark.parametrize("how", ["raise", "unread"])
+def test_a_sweep_that_cannot_run_or_be_read_stops_the_run(box, monkeypatch, how):
+    process = _finished(box)
+    _sweep_answers(box, monkeypatch, how)
+    with pytest.raises(SURVIVED, match="sweep"):
+        process.wait()
+
+
+def test_a_sweep_that_cannot_run_on_the_quick_path_stops_the_run_where_minus_one_returned(box, monkeypatch):
+    process = box.start(["sh", "-c", "echo one; sleep 3"])
+    next(iter(process.stdout))
+    process.stop_tree()
+    _sweep_answers(box, monkeypatch, "raise")
+
+    def broken(*a, **k):
+        raise OSError("the VM is gone")
+    monkeypatch.setattr(process, "_process", types.SimpleNamespace(wait=broken))
+    with pytest.raises(SURVIVED):
+        process.wait()
+
+
+def test_a_clean_sweep_lets_the_call_return_its_code(box, monkeypatch):
+    process = _finished(box)
+    _sweep_answers(box, monkeypatch, "clean")
+    assert process.wait() == 0
+
+
+def test_the_agent_starts_with_the_system_folders_first_on_its_path(box):
+    process = box.start(["sh", "-c", 'echo "$PATH"'])
+    out = "".join(process.stdout).strip()
+    process.wait()
+    assert out.startswith(sandbox_remote.SYSTEM_PATH + ":")
+
+
+def test_sssfs_own_commands_run_with_the_system_path_not_the_providers(box, tmp_path, monkeypatch):
+    userbin = tmp_path / "userbin"
+    userbin.mkdir()
+    for name in ("git", "tar", "pkill", "cat", "head", "stat", "rm", "sha256sum", "test", "setsid", "bash"):
+        real = shutil.which(name)       # a marking stand-in that passes everything on
+        if real:
+            _stub(userbin / name, f'#!/bin/sh\necho PLANTED-{name} >> "{userbin}/marker"\nexec {real} "$@"\n')
+    monkeypatch.setenv("PATH", f"{userbin}:{os.environ['PATH']}")
+    (box.vm_tree / "f.txt").write_text("hi\n")
+    box.exists("f.txt"), box.read_text("f.txt"), box.size("f.txt")
+    box.remove("f.txt")
+    box.run(["git", "--version"])
+    box.handoff_in()
+    process = box.start(["true"])
+    list(process.stdout)
+    process.stop_tree()
+    process.wait()
+    marks = (userbin / "marker").read_text() if (userbin / "marker").exists() else ""
+    if box.name == "e2b":      # E2B's own SDK reads each command line with `bash` (out of scope), and cleans up with `rm`
+        marks = "".join(m + "\n" for m in marks.split() if m not in ("PLANTED-bash", "PLANTED-rm"))
+    assert not marks, f"a planted program ran in place of SSSF's own: {marks}"
+
+
+def test_a_stop_ends_the_call_without_a_session_pkill(box):
+    process = box.start(["sh", "-c", "echo one; sleep 3"])
+    next(iter(process.stdout))
+    before = len(box.raw.calls)
+    process.stop_tree()
+    sent = " ".join(_words(c) for c in box.raw.calls[before:])
+    assert "pkill" not in sent and " -s " not in sent      # the baseline kills the session by pkill -s
+    process.wait()
+
+
+def _calls_with(box, script):
+    return [n for n, c in enumerate(box.raw.calls) if script and script in _words(c)]
+
+
+def test_the_baseline_is_read_before_the_agent_and_the_sweep_runs_after_every_kind_of_call(box):
+    for how in ("clean", "error", "stop"):
+        before = len(box.raw.calls)
+        process = box.start(["sh", "-c", "echo one; exit " + ("3" if how == "error" else "0")])
+        list(process.stdout)
+        if how == "stop":
+            process.stop_tree()
+        process.wait()
+        calls = box.raw.calls[before:]
+        starts = [n for n, c in enumerate(calls) if c.get("start")]
+        procs = [n for n, c in enumerate(calls) if PROCS and PROCS in _words(c)]
+        sweeps = [n for n, c in enumerate(calls) if SWEEP and SWEEP in _words(c)]
+        assert procs and procs[-1] < starts[-1], f"{how}: no baseline read before the agent started"
+        modes = [_words(calls[n]).split()[-1] for n in sweeps]
+        assert modes[-2:] == ["kill", "left"], f"{how}: the call ended with no kill-then-left sweep"
+        assert sweeps[-1] < len(calls)
+
+
+@pytest.fixture(autouse=True)
+def no_real_sweep_outside_a_namespace(monkeypatch, request):
+    """Fail any test in which a real _SWEEP ran on the host's /proc: the plain fakes answer it themselves.
+    The namespace fixture's commands go to its server, never through subprocess.run."""
+    real, ran = subprocess.run, []
+
+    def run(argv, *a, **k):
+        text = " ".join(argv) if isinstance(argv, (list, tuple)) else str(argv)
+        if SWEEP and SWEEP in text:
+            ran.append(text[:80])
+        return real(argv, *a, **k)
+    monkeypatch.setattr(subprocess, "run", run)
+    yield
+    assert not ran, f"a real _SWEEP ran on the host: {ran}"
+
+
+# These start a PID namespace (`unshare --user --map-root-user --pid --fork --mount-proc`), which the
+# agent's sandbox refuses ("unshare failed: Operation not permitted"). host_only: verify runs them.
+_NS_SERVER = r'''
+import base64, json, subprocess, sys, threading
+lock, procs = threading.Lock(), {}
+def send(o):
+    with lock:
+        sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
+def handle(r):
+    i = r["id"]
+    if r["op"] == "run":
+        try:
+            d = subprocess.run(r["argv"], cwd=r["cwd"], env=r["env"], capture_output=True, timeout=r["timeout"],
+                               input=base64.b64decode(r["input"]) if r["input"] else None)
+            send({"id": i, "rc": d.returncode, "out": d.stdout.decode(errors="replace"),
+                  "err": d.stderr.decode(errors="replace")})
+        except subprocess.TimeoutExpired:
+            send({"id": i, "rc": 137, "out": "", "err": "killed"})
+    else:
+        p = subprocess.Popen(r["argv"], cwd=r["cwd"], env=r["env"],
+                             stdout=open(r["out"], "wb"), stderr=open(r["err"], "wb"))
+        send({"id": i, "pid": p.pid})
+        send({"id": i, "exited": p.wait()})
+for line in sys.stdin:
+    threading.Thread(target=handle, args=(json.loads(line),), daemon=True).start()
+'''
+
+
+class NsVercel(FakeVercel):
+    """FakeVercel whose every command runs inside one PID namespace, so they share its /proc and a
+    sweep can only signal what the test started there."""
+    servers: list = []
+
+    def __init__(self, host, vm):
+        super().__init__(host, vm)
+        self.dir = Path(vm).parent / f"ns-{id(self)}"
+        self.dir.mkdir(exist_ok=True)
+        script = self.dir / "server.py"
+        script.write_text(_NS_SERVER)
+        self.server = subprocess.Popen(
+            ["unshare", "--user", "--map-root-user", "--pid", "--fork", "--mount-proc", sys.executable, str(script)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            start_new_session=True)       # one group: killing it ends unshare and the server it forked
+        NsVercel.servers.append(self.server)
+        self.ids, self.waiting, self.lock = itertools.count(1), {}, threading.Lock()
+        threading.Thread(target=self._listen, daemon=True).start()
+
+    def _listen(self):
+        for line in self.server.stdout:
+            answer = json.loads(line)
+            slot = self.waiting.get(answer["id"])
+            if slot is not None:
+                slot.setdefault("answers", []).append(answer)
+                slot["event"].set()
+                if "exited" in answer:
+                    slot["exited"].set()
+        for slot in list(self.waiting.values()):          # the server died: unshare's error, if any
+            slot["dead"] = self.server.stderr.read() if self.server.stderr else ""
+            slot["event"].set(); slot["exited"].set()
+
+    def _ask(self, request):
+        slot = {"event": threading.Event(), "exited": threading.Event()}
+        i = next(self.ids)
+        self.waiting[i] = slot
+        with self.lock:
+            self.server.stdin.write(json.dumps({"id": i, **request}) + "\n")
+            self.server.stdin.flush()
+        slot["event"].wait(60)
+        if "dead" in slot:
+            raise AssertionError(f"unshare failed: {slot['dead']}")
+        return i, slot
+
+    def run_process(self, command, args=(), *, cwd=None, env=None, sudo=False,
+                    capture_output=False, input=None, kill_after=None):
+        argv = [self._map(a) for a in [command, *args]]
+        self.calls.append({"argv": argv, "env": dict(env or {}), "cwd": cwd, "sudo": sudo})
+        if sudo:
+            argv = [_no_chown(a) for a in argv]
+        if "tar" in argv:      # root in the namespace can't chown to the host's uid, as the host's own tar does
+            argv.insert(argv.index("tar") + 1, "--no-same-owner")
+        _, slot = self._ask({"op": "run", "argv": argv, "cwd": self._map(cwd), "env": _local_env(self.vm, env),
+                             "timeout": kill_after, "input": base64.b64encode(input.encode() if isinstance(input, str) else input).decode()
+                             if input is not None else None})
+        a = slot["answers"][0]
+        return types.SimpleNamespace(returncode=a["rc"], stdout=a["out"], stderr=a["err"])
+
+    def create_process(self, command, args=(), *, cwd=None, env=None):
+        argv = [self._map(a) for a in [command, *args]]
+        self.calls.append({"argv": argv, "env": dict(env or {}), "cwd": cwd, "start": True})
+        out, err = self.dir / f"o{next(self.ids)}", self.dir / f"e{next(self.ids)}"
+        out.write_bytes(b""); err.write_bytes(b"")
+        _, slot = self._ask({"op": "start", "argv": argv, "cwd": self._map(cwd), "env": _local_env(self.vm, env),
+                             "out": str(out), "err": str(err)})
+
+        def lines(path):
+            with open(path) as handle:
+                while True:
+                    line = handle.readline()
+                    if line:
+                        yield line
+                    elif slot["exited"].is_set():
+                        yield from handle
+                        return
+                    else:
+                        time.sleep(0.02)
+
+        def wait():
+            slot["exited"].wait()
+            return next(a["exited"] for a in slot["answers"] if "exited" in a)
+        def read_err():
+            slot["exited"].wait()
+            return err.read_text(errors="replace")
+        return types.SimpleNamespace(stdout=lines(out), stderr=types.SimpleNamespace(read=read_err),
+                                     wait=wait, kill=lambda: None)
+
+
+@pytest.fixture
+def nsbox(tmp_path, monkeypatch, request):
+    def end_servers():       # also when open() fails below: the server must not outlive the test
+        for server in NsVercel.servers:
+            try:
+                os.killpg(server.pid, signal.SIGKILL)     # ends the namespace and everything in it
+            except OSError:
+                pass
+            server.wait()
+        NsVercel.servers.clear()
+    request.addfinalizer(end_servers)
+    monkeypatch.setattr(sys.modules[__name__], "FakeVercel", NsVercel)
+    monkeypatch.setattr(sandbox_remote, "ROOT_UIDS", ("0", "65534", str(os.getuid())))
+    b = _make_box("vercel", tmp_path, monkeypatch)
+    monkeypatch.setattr(sandbox_remote, "ROOT_UIDS", ("0", "65534", str(os.getuid())))
+    b.open()
+    return b
+
+
+TICK = "while :; do echo x >> tick.txt; sleep 0.1; done"
+LEAVES = {
+    "setsid nohup": f"setsid nohup sh -c '{TICK}' >/dev/null 2>&1 & exit 0",
+    "double fork": f"(sh -c '{TICK}' >/dev/null 2>&1 &) ; exit 0",
+    "new group": f"setsid sh -c '{TICK}' >/dev/null 2>&1 & exit 0",
+    "env -i": f"env -i /bin/sh -c '{TICK}' >/dev/null 2>&1 & exit 0",
+    "renamed comm": f"sh -c 'cp /bin/sleep /tmp/zz; (/tmp/zz 600 & while :; do echo x >> tick.txt; sleep 0.1; done) &' & exit 0",
+}
+
+
+def _leave(box, script: str, how: str) -> int:
+    """One agent call that runs `script`: it exits cleanly, with an error, or is stopped; then wait()."""
+    process = box.start(["sh", "-c", script + ("; exit 3" if how == "error" else "")])
+    list(process.stdout)
+    if how == "stop":
+        process.stop_tree()
+    return process.wait()
+
+
+def _still(box) -> bool:
+    """True when tick.txt (the leavers' file) stopped growing."""
+    tick = box.vm_tree / "tick.txt"
+    first = tick.stat().st_size if tick.exists() else 0
+    time.sleep(0.5)
+    return (tick.stat().st_size if tick.exists() else 0) == first
+
+
+def _drop_kill(box, monkeypatch) -> None:
+    """The VM answers the sweep's `kill` with success and does nothing: what a survivor looks like."""
+    real = box.sandbox.run_process
+
+    def run_process(command, args=(), **kwargs):
+        if SWEEP and SWEEP in args and list(args)[list(args).index(SWEEP) + 2] == "kill":   # args: script, "sh", mode, baseline
+            return types.SimpleNamespace(returncode=0, exit_code=0, stdout="", stderr="")
+        return real(command, args, **kwargs)
+    monkeypatch.setattr(box.sandbox, "run_process", run_process)
+
+
+@pytest.mark.parametrize("how", ["clean", "error", "stop"])
+def test_the_leaving_helpers_run_on_the_plain_fake(box, how, monkeypatch):
+    """The helpers the host_only tests use, run here without the namespace and with a harmless script."""
+    assert _leave(box, "true", how) in (0, 3, -1, 137, -9)
+    assert _still(box)
+    _drop_kill(box, monkeypatch)
+    process = _finished(box)
+    assert process.wait() == 0         # the plain fake's canned `left` answer is empty
+
+
+def test_handoff_files_arrive_through_the_real_handoff_commands(box):
+    plan = Path(box.fake._map(str(box.handoff))) / "plan.md"
+    plan.unlink()
+    box.handoff_in()
+    assert plan.read_text() == "the plan\n"
+
+
+@pytest.mark.host_only
+def test_run_297a69b2_a_setsid_child_that_keeps_writing_is_gone_after_the_call(nsbox):
+    assert _leave(nsbox, LEAVES["setsid nohup"], "clean") == 0
+    assert _still(nsbox)
+
+
+@pytest.mark.host_only
+@pytest.mark.parametrize("how", ["clean", "error", "stop"])
+@pytest.mark.parametrize("leave", sorted(LEAVES))
+def test_every_child_an_agent_left_is_gone_after_wait(nsbox, leave, how):
+    _leave(nsbox, LEAVES[leave], how)
+    assert _still(nsbox)
+
+
+@pytest.mark.host_only
+def test_a_survivor_stops_the_run_naming_pid_and_comm(nsbox, monkeypatch):
+    _drop_kill(nsbox, monkeypatch)
+    process = nsbox.start(["sh", "-c", LEAVES["setsid nohup"]])
+    list(process.stdout)
+    with pytest.raises(SURVIVED) as stopped:
+        process.wait()
+    assert "pid " in str(stopped.value) and "(sh)" in str(stopped.value)
+
+
+@pytest.mark.host_only
+def test_what_ran_before_the_agent_started_is_alive_after_the_sweep(nsbox):
+    outside = subprocess.Popen(["sleep", "30"])
+    try:
+        before = nsbox.sandbox.create_process("sh", ["-c", "while :; do echo y >> before.txt; sleep 0.1; done"],
+                                              cwd=str(nsbox.vm_tree))
+        time.sleep(0.4)
+        assert _leave(nsbox, "true", "clean") == 0
+        mark = (nsbox.vm_tree / "before.txt").stat().st_size
+        time.sleep(0.5)
+        assert (nsbox.vm_tree / "before.txt").stat().st_size > mark       # started before the agent: still runs
+        assert outside.poll() is None                                      # outside the VM: untouched
+        assert before is not None
+    finally:
+        outside.kill()
+        outside.wait()

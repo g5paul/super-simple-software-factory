@@ -1275,3 +1275,18 @@ def test_create_refuses_a_folder_that_holds_the_refusal_files(cli, tmp_path, mon
 def test_the_outer_exec_shell_is_vm_sh():
     argv = osh._exec_argv("n", None, None)
     assert argv[-4:] == [sandbox_remote.VM_SH, "-c", osh._SHELL, "sh"]
+
+
+# The image is unchanged by spec 0cd7b8a3, so no `just openshell-setup` is needed: these two values were
+# taken from the modules before the change, for folder /work/proj and Python 3.12.
+def test_the_image_tag_and_containerfile_are_what_they_were_before_the_sweep_change():
+    import hashlib
+    folder = Path("/work/proj")
+    assert osh.image_tag(folder, "3.12") == "localhost/sssf-openshell:e997c04a8ca2"
+    assert hashlib.sha256(osh.containerfile(folder, "3.12").encode()).hexdigest() == \
+        "e997c04a8ca26410130d58363717230d12a98e10436d8dc1241b9afcf89221c1"
+
+
+def test_the_exec_shell_names_base64_and_rm_by_absolute_path():
+    assert "| /usr/bin/base64 -d" in osh._SHELL and "/usr/bin/rm -f" in osh._SHELL
+    assert " base64 " not in osh._SHELL and " rm " not in osh._SHELL

@@ -1360,3 +1360,24 @@ def test_a_refused_install_stops_the_call_before_pi_starts(tmp_path, monkeypatch
     monkeypatch.setattr(agent_pi.agentsh_guard, "start", lambda *a, **k: pytest.fail("pi started"))
     with pytest.raises(sandbox.SandboxFailed, match="missing or differs"):
         agent_pi.run(request)
+
+
+def test_a_leftover_stop_out_of_wait_comes_out_of_run_on_a_clean_call(tmp_path, monkeypatch):
+    """The sweep's LeftoverSurvived is raised by process.wait() after a call that ended cleanly;
+    run() lets it out, so the phase and the run stop."""
+    from adw_modules import agentsh_guard, sandbox_remote
+    request = _fake_pi(tmp_path, monkeypatch, _turn("stop", text="done", cost=0.01))
+    real = agentsh_guard.start
+
+    def start(*args, **kwargs):
+        process = real(*args, **kwargs)
+        wait = process.wait
+
+        def stopped():
+            wait()
+            raise getattr(sandbox_remote, "LeftoverSurvived", RuntimeError)("pid 7 (sleep) was left alive")
+        process.wait = stopped
+        return process
+    monkeypatch.setattr(agentsh_guard, "start", start)
+    with pytest.raises(getattr(sandbox_remote, "LeftoverSurvived", RuntimeError), match="pid 7"):
+        agent_pi.run(request)

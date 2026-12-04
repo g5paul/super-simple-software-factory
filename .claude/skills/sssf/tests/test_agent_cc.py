@@ -1671,3 +1671,24 @@ def test_a_clean_host_relaunch_does_not_stop(tmp_path, fake):
     _call(tmp_path, fake, cwd=str(tree))
     assert len(fake.log()) == 1
     assert (stored.read_bytes(), stored.stat().st_mtime_ns) == was
+
+
+def test_a_leftover_stop_out_of_wait_comes_out_of_run_on_a_clean_call(tmp_path, fake, monkeypatch):
+    """The sweep's LeftoverSurvived is raised by process.wait() after a call that ended cleanly;
+    run() lets it out, so the phase and the run stop (agents.py re-raises every exception)."""
+    from adw_modules import agentsh_guard, sandbox_remote
+    fake(FIXTURES / "cc_turn1.jsonl")
+    real = agentsh_guard.start
+
+    def start(*args, **kwargs):
+        process = real(*args, **kwargs)
+        wait = process.wait
+
+        def stopped():
+            wait()
+            raise getattr(sandbox_remote, "LeftoverSurvived", RuntimeError)("pid 7 (sleep) was left alive")
+        process.wait = stopped
+        return process
+    monkeypatch.setattr(agentsh_guard, "start", start)
+    with pytest.raises(getattr(sandbox_remote, "LeftoverSurvived", RuntimeError), match="pid 7"):
+        agent_cc.run(request(tmp_path))

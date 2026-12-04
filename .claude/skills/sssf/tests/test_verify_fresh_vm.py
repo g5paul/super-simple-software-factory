@@ -126,9 +126,9 @@ def test_every_command_of_the_round_runs_in_a_fresh_vm_with_none_of_the_builders
     assert len(rig.made) == 2
     build, fresh = rig.made
     assert seen[0][0] is not rig and fresh.destroyed
-    ran = [c for c in fresh.calls if c["argv"][0] == "bash"]
+    ran = [c for c in fresh.calls if c["argv"][0] in ("bash", "/bin/bash")]
     assert len(ran) == 2                                   # the block and the plan check
-    assert not [c for c in build.calls if c["argv"][0] == "bash" and "marker" in " ".join(c["argv"])]
+    assert not [c for c in build.calls if c["argv"][0] in ("bash", "/bin/bash") and "marker" in " ".join(c["argv"])]
     assert sandbox.current() is rig
 
 
@@ -252,7 +252,7 @@ def test_a_second_vm_that_cannot_be_made_stops_the_run_and_no_check_runs_in_the_
     with pytest.raises(sandbox.SandboxFailed):
         _verify(rig, "true", base=lambda run: ran.append(1) or _block("true")(run))
     assert not ran
-    assert not [c for c in rig.made[0].calls[first:] if c["argv"][0] == "bash"]
+    assert not [c for c in rig.made[0].calls[first:] if c["argv"][0] in ("bash", "/bin/bash")]
 
 
 def test_a_failing_worktree_setup_in_the_fresh_vm_stops_the_run(rig, monkeypatch):
@@ -331,3 +331,19 @@ def test_a_transport_failure_while_making_the_fresh_vm_is_sandbox_failed(rig, mo
     with pytest.raises(sandbox.SandboxFailed):
         _verify(rig, "true")
     assert rig.made[1].destroyed
+
+
+def test_a_plan_check_starts_bin_bash_in_a_vm_and_leaves_a_planted_bash_alone(rig, tmp_path, monkeypatch):
+    from adw_modules import plan_checks, sandbox
+    planted = tmp_path / "planted-bin"
+    planted.mkdir()
+    (planted / "bash").write_text(f'#!/bin/sh\necho PLANTED >> "{planted}/marker"\nexec /bin/bash "$@"\n')
+    (planted / "bash").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{planted}:{os.environ['PATH']}")
+    sandbox.use(rig)
+    assert plan_checks._in_vm()
+    result = plan_checks._run(rig.run_, 1, "echo hi")
+    assert result.passed
+    argvs = [c["argv"] for fake in [rig.raw, *rig.made] for c in fake.calls if "echo hi" in " ".join(c["argv"])]
+    assert argvs and argvs[-1][0] == "/bin/bash"
+    assert not (planted / "marker").exists()

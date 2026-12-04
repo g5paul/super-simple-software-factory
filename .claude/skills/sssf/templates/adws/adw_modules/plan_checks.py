@@ -40,7 +40,10 @@ def _run(run, index: int, command: str) -> QualityCheckResult:
     try:
         # A plan writes its checks as shell lines (`bun scripts/x.ts`,
         # `cd web && npm test`), so they run through a shell.
-        done = sandbox.current().run(["bash", "-c", command], cwd=run.repo_root,
+        # In a VM the shell is /bin/bash, which `open` owner-checked: a bare `bash` would be found
+        # through the VM's PATH, where an agent may have planted one. Local mode is unchanged.
+        shell = "/bin/bash" if _in_vm() else "bash"
+        done = sandbox.current().run([shell, "-c", command], cwd=run.repo_root,
                                      env=copy_installs(operator_env(), getattr(getattr(run, "local_guard", None), "mode", None)),
                                      timeout=TIMEOUT_SECONDS)
         returncode, out = done.returncode, done.stdout + done.stderr

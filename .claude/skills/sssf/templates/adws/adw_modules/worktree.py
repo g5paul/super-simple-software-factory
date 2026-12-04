@@ -359,27 +359,56 @@ class SetupFailed(RuntimeError):
     """A worktree_setup command failed, so the run stops before any agent."""
 
 
-def run_setup(commands: list[str], cwd: Path, timeout: int, log_dir: Path, root: Path, box=None, copy: bool = False) -> str:
+RETRY_WAIT = 5
+
+
+def _pause(seconds: float) -> None:
+    """The wait before a second try. Tests replace this; never patch time.sleep."""
+    time.sleep(seconds)
+
+
+def run_setup(commands: list[str], cwd: Path, timeout: int, log_dir: Path, root: Path, box=None, copy: bool = False,
+              retried: list | None = None) -> str:
     """Run repo.yaml's worktree_setup in a worktree. Returns "" when every
     command passed, or why the first that failed did, with its output's tail.
     Each command's output goes to `log_dir/NN.log`, written under `root`, the
     run's data root, so a link an agent left there is replaced. `box` is the run's sandbox;
     a rebase, which runs after the run has ended, sets up on this machine.
-    `copy` (under local_guard: agentsh) sets uv and pnpm to install by copy, so the tree shares no file with a cache."""
+    `copy` (under local_guard: agentsh) sets uv and pnpm to install by copy, so the tree shares no file with a cache.
+    In a VM, a command that exits non-zero (not a time-out) runs once more after
+    RETRY_WAIT seconds; the first try's failure is the one reported. Each retry is
+    appended to `retried` as {"command", "first_exit", "passed"}."""
     from . import sandbox
     from .utils import copy_installs, operator_env
+    in_vm = box is not None and box is not sandbox.LOCAL
     box = box or sandbox.LOCAL
-    for n, command in enumerate(commands, 1):
+
+    def attempt() -> tuple[int, str, bool]:
         try:
             done = box.run(["sh", "-c", command], cwd=cwd, env=copy_installs(operator_env(), "agentsh" if copy else None), timeout=timeout)
-            code, out = done.returncode, done.stdout + done.stderr
+            return done.returncode, done.stdout + done.stderr, False
         except subprocess.TimeoutExpired as error:
             # Its output comes back as bytes even with text=True.
-            code = 124
             out = "".join(part.decode(errors="replace") if isinstance(part, bytes) else part
                           for part in (error.stdout or "", error.stderr or ""))
-            out += f"\nTimed out after {timeout}s."
+            return 124, out + f"\nTimed out after {timeout}s.", True
+
+    for n, command in enumerate(commands, 1):
+        code, out, timed_out = attempt()
         log = log_dir / f"{n:02d}.log"
+        if code != 0 and in_vm and not timed_out:
+            session_files.write(log, f"$ {command}\nexit: {code}\n\n--- first try: exit {code} ---\n{out}", root)
+            _pause(RETRY_WAIT)
+            code2, out2, _ = attempt()
+            if retried is not None:
+                retried.append({"command": command, "first_exit": code, "passed": code2 == 0})
+            session_files.write(log, f"$ {command}\nexit: {code2}\n\n--- first try: exit {code} ---\n{out}\n"
+                                     f"--- second try: exit {code2} ---\n{out2}", root)
+            if code2 != 0:
+                tail = "\n".join(out.strip().splitlines()[-15:])
+                return (f"`{command}` exited {code}, and its second try failed too (exit {code2}). "
+                        f"The last of the first try's output ({log}):\n{tail}")
+            continue
         session_files.write(log, f"$ {command}\nexit: {code}\n\n{out}", root)
         if code != 0:
             tail = "\n".join(out.strip().splitlines()[-15:])
@@ -396,9 +425,14 @@ def set_up(run) -> None:
         return
     with run.phase(PhaseParams(name="setup", kind="code", owner="worktree",
                                description="Run repo.yaml's worktree_setup in the new worktree")) as ph:
+        retried: list = []
         why = run_setup(settings.worktree_setup, Path.cwd(), settings.worktree_setup_timeout,
                         run.context_handoff_dir / "setup", run.data_root, sandbox.current(),
-                        copy=getattr(getattr(run, "local_guard", None), "mode", None) == "agentsh")
+                        copy=getattr(getattr(run, "local_guard", None), "mode", None) == "agentsh",
+                        retried=retried)
+        for r in retried:
+            run.tracer.event(EventRecord(adw_id=run.adw_id, phase_id=ph.phase.phase_id, type="log",
+                                         name="setup_retry", payload={**r, "phase": "setup"}))
         ph.log(commands=len(settings.worktree_setup), passed=not why)
         if why:
             raise SetupFailed(f"worktree_setup failed, so no agent started. {why}\n"

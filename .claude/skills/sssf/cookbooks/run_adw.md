@@ -87,7 +87,7 @@ Without it, a chain works and commits on the branch that is checked out, in the 
 - If `~/.config/sssf/limits.yaml` sets `max_daily_cost`, every registered repo's runs share it. The stop is `MachineBudgetStop`; it lists each repo's share and when it drops under. Report both. Only the engineer raises it: the file is theirs, not the repo's.
 - `--adw-id` resumes a worktree run inside its own folder, with or without the flag, and refuses once it has been merged or discarded.
 - The trace stays in the main checkout, so watching it works the same.
-- If `repo.yaml` has `worktree_setup`, the run's first phase is `setup`, which installs what a fresh checkout lacks. When it fails, no agent has started: report its message, and the log it names, to the engineer. A resume on the host skips it. A resume of a VM run makes a new VM and runs it again, so a set-up failure or a set-up stop shows up on the resume too. `just rebase` runs it again.
+- If `repo.yaml` has `worktree_setup`, the run's first phase is `setup`, which installs what a fresh checkout lacks. When it fails, no agent has started: report its message, and the log it names, to the engineer. A resume on the host skips it. A resume of a VM run makes a new VM and runs it again, so a set-up failure or a set-up stop shows up on the resume too. `just rebase` runs it again. In a VM, a command that exits non-zero is tried once more after 5 seconds; when both tries fail, the message shows the first failure, the log it names holds both tries, and the trace has a `setup_retry` event for each command tried again.
 
 ```bash
 sh adws/sssf_run.sh adws/<chain>.py "<prompt>" --worktree

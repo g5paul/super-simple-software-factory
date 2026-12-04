@@ -485,6 +485,127 @@ def test_setup_runs_each_command_in_order_and_stops_at_the_first_failure(tmp_pat
     assert "exit: 3" in (logs / "02.log").read_text()
 
 
+class _VmBox:
+    """A stand-in VM: runs commands on this machine but is not sandbox.LOCAL.
+    `raise_on` is the call number (1-based) that raises RuntimeError, as a VM fault would."""
+    def __init__(self, timeout=False, raise_on=0):
+        self.calls, self.timeout, self.raise_on = [], timeout, raise_on
+
+    def run(self, argv, cwd=None, env=None, timeout=None):
+        self.calls.append(argv[-1])
+        if len(self.calls) == self.raise_on:
+            raise RuntimeError("the VM is gone")
+        if self.timeout:
+            raise subprocess.TimeoutExpired(argv, timeout, output=b"slow")
+        return subprocess.run(argv, cwd=cwd, capture_output=True, text=True)
+
+
+def _set_up(tmp_path, monkeypatch, commands):
+    """Run worktree.set_up in a stand-in VM; return the events its tracer got."""
+    import types
+    from adw_modules import repo_settings, sandbox
+    monkeypatch.setattr(worktree, "_pause", lambda s: None)
+    monkeypatch.setattr(worktree, "main_checkout", lambda: tmp_path)
+    monkeypatch.setattr(repo_settings, "load", lambda root: types.SimpleNamespace(
+        worktree_setup=commands, worktree_setup_timeout=10))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sandbox, "current", lambda: _VmBox())
+    events: list = []
+    phase = types.SimpleNamespace(log=lambda **kw: None, phase=types.SimpleNamespace(phase_id="p1"))
+
+    class _Phase:
+        def __enter__(self): return phase
+        def __exit__(self, *a): return False
+    run = types.SimpleNamespace(phase=lambda params: _Phase(), adw_id="a", data_root=tmp_path,
+                                context_handoff_dir=tmp_path / "h", tracer=types.SimpleNamespace(
+                                    event=lambda e: events.append((e.name, e.payload))))
+    return run, events
+
+
+def test_set_up_in_a_vm_writes_setup_retry_once_for_a_command_that_passed_the_second_time(tmp_path, monkeypatch):
+    cmd = "if [ -e seen ]; then exit 0; fi; touch seen; exit 1"
+    run, events = _set_up(tmp_path, monkeypatch, [cmd])
+    worktree.set_up(run)
+    assert events == [("setup_retry", {"command": cmd, "first_exit": 1, "passed": True, "phase": "setup"})]
+
+
+def test_set_up_writes_no_setup_retry_when_every_command_passes_first_time(tmp_path, monkeypatch):
+    run, events = _set_up(tmp_path, monkeypatch, ["true", "true"])
+    worktree.set_up(run)
+    assert events == []
+
+
+def test_set_up_stops_with_the_first_output_when_the_second_try_fails_too(tmp_path, monkeypatch):
+    cmd = "if [ -e seen ]; then echo second >&2; exit 4; fi; touch seen; echo first >&2; exit 3"
+    run, events = _set_up(tmp_path, monkeypatch, [cmd])
+    with pytest.raises(worktree.SetupFailed) as stop:
+        worktree.set_up(run)
+    assert "first" in str(stop.value) and "second try failed too" in str(stop.value)
+    assert events == [("setup_retry", {"command": cmd, "first_exit": 3, "passed": False, "phase": "setup"})]
+
+
+def test_each_setup_command_gets_its_own_second_try(tmp_path, monkeypatch):
+    waits: list = []
+    monkeypatch.setattr(worktree, "_pause", waits.append)
+    retried: list = []
+    one = "if [ -e one ]; then exit 0; fi; touch one; exit 1"
+    two = "if [ -e two ]; then exit 0; fi; touch two; exit 2"
+    box = _VmBox()
+    assert worktree.run_setup([one, two], tmp_path, 10, tmp_path / "logs", tmp_path, box, retried=retried) == ""
+    assert box.calls == [one, one, two, two] and waits == [5, 5]
+    assert [r["first_exit"] for r in retried] == [1, 2] and all(r["passed"] for r in retried)
+
+
+def test_an_exception_from_the_vm_ends_setup_with_no_second_try_and_keeps_the_first_log(tmp_path, monkeypatch):
+    waits: list = []
+    monkeypatch.setattr(worktree, "_pause", waits.append)
+    box = _VmBox(raise_on=1)
+    with pytest.raises(RuntimeError):
+        worktree.run_setup(["true"], tmp_path, 10, tmp_path / "logs", tmp_path, box)
+    assert box.calls == ["true"] and waits == []
+    # A fault on the second try leaves the first try's log on disk.
+    box = _VmBox(raise_on=2)
+    with pytest.raises(RuntimeError):
+        worktree.run_setup(["echo first >&2; exit 3"], tmp_path, 10, tmp_path / "logs2", tmp_path, box)
+    assert len(box.calls) == 2 and waits == [5]
+    log = (tmp_path / "logs2/01.log").read_text()
+    assert "exit: 3" in log and "first" in log
+
+
+def test_a_setup_command_that_fails_once_in_a_vm_is_tried_again(tmp_path, monkeypatch):
+    waits: list = []
+    monkeypatch.setattr(worktree, "_pause", waits.append)
+    retried: list = []
+    cmd = "if [ -e seen ]; then exit 0; fi; touch seen; echo refused >&2; exit 1"
+    box = _VmBox()
+    assert worktree.run_setup([cmd, "true"], tmp_path, 10, tmp_path / "logs", tmp_path, box, retried=retried) == ""
+    assert waits == [5] and box.calls == [cmd, cmd, "true"]
+    assert retried == [{"command": cmd, "first_exit": 1, "passed": True}]
+    log = (tmp_path / "logs/01.log").read_text()
+    assert log.startswith(f"$ {cmd}\nexit: 0\n")
+    assert "--- first try: exit 1 ---" in log and "refused" in log and "--- second try: exit 0 ---" in log
+
+
+def test_a_setup_command_that_fails_twice_reports_the_first_output(tmp_path, monkeypatch):
+    monkeypatch.setattr(worktree, "_pause", lambda s: None)
+    box = _VmBox()
+    cmd = "if [ -e seen ]; then echo second >&2; exit 4; fi; touch seen; echo first >&2; exit 3"
+    why = worktree.run_setup([cmd, "touch never"], tmp_path, 10, tmp_path / "logs", tmp_path, box)
+    assert "exited 3" in why and "second try failed too" in why and "first" in why and "second\n" not in why
+    assert box.calls == [cmd, cmd] and not (tmp_path / "never").exists()
+    log = (tmp_path / "logs/01.log").read_text()
+    assert "first" in log and "second" in log
+
+
+def test_a_timed_out_command_in_a_vm_and_a_failing_one_here_run_once(tmp_path, monkeypatch):
+    monkeypatch.setattr(worktree, "_pause", lambda s: pytest.fail("a time-out gets no second try"))
+    box = _VmBox(timeout=True)
+    assert "exited 124" in worktree.run_setup(["x"], tmp_path, 1, tmp_path / "logs", tmp_path, box)
+    assert box.calls == ["x"]
+    why = worktree.run_setup(["echo n >> count; exit 2"], tmp_path, 10, tmp_path / "logs", tmp_path)
+    assert "exited 2" in why and (tmp_path / "count").read_text() == "n\n"
+
+
 def test_a_setup_command_over_its_time_fails(tmp_path):
     why = worktree.run_setup(["echo started; sleep 5"], tmp_path, 1, tmp_path / "logs", tmp_path)
     assert "exited 124" in why and "Timed out after 1s" in why and "started" in why
@@ -503,6 +624,18 @@ def test_a_rebase_reruns_setup_and_a_failed_setup_puts_the_branch_back(repo, mon
     settings.write_text("worktree_setup:\n  - touch set_up.marker\n")
     assert "checks passed" in worktree.rebase(cfg, "wt000021")
     assert (repo / "adws/adw_data/worktrees/wt000021/set_up.marker").exists()
+
+
+def test_a_failing_setup_command_runs_once_in_a_rebase(repo, monkeypatch):
+    monkeypatch.setattr(worktree, "_recheck", lambda *a: True)
+    monkeypatch.setattr(worktree, "_pause", lambda s: pytest.fail("a rebase waits for no second try"))
+    cfg = two_from_one_tip(repo, "two\n", "new\n")
+    (repo / "adws/adw_sssf_config").mkdir(parents=True, exist_ok=True)
+    (repo / "adws/adw_sssf_config/repo.yaml").write_text("worktree_setup:\n  - echo n >> count.txt; exit 7\n")
+    with pytest.raises(worktree.WorktreeError, match="worktree_setup failed.*back at.*exited 7"):
+        worktree.rebase(cfg, "wt000021")
+    counts = list((repo / "adws/adw_data/worktrees/wt000021").glob("count.txt"))
+    assert not counts or counts[0].read_text() == "n\n"
 
 
 def test_messages_name_recipes_with_the_sssf_prefix_when_the_repo_loads_the_module(repo):

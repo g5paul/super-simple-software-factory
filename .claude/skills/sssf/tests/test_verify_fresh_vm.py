@@ -256,13 +256,59 @@ def test_a_second_vm_that_cannot_be_made_stops_the_run_and_no_check_runs_in_the_
 
 
 def test_a_failing_worktree_setup_in_the_fresh_vm_stops_the_run(rig, monkeypatch):
-    from adw_modules import repo_settings, sandbox
+    from adw_modules import repo_settings, sandbox, worktree
+    monkeypatch.setattr(worktree, "_pause", lambda seconds: None)
     monkeypatch.setattr(repo_settings, "load", lambda root: types.SimpleNamespace(
         worktree_setup=["exit 3"], worktree_setup_timeout=60))
     ran: list = []
     with pytest.raises(sandbox.SandboxFailed):
         _verify(rig, "true", base=lambda run: ran.append(1) or _block("true")(run))
     assert not ran and rig.made[1].destroyed
+
+
+def test_a_worktree_setup_that_fails_once_in_the_fresh_vm_is_tried_again(rig, monkeypatch):
+    from adw_modules import repo_settings, worktree
+    monkeypatch.setattr(worktree, "_pause", lambda seconds: None)
+    cmd = 'if [ -e "$TMPDIR/seen" ]; then exit 0; fi; touch "$TMPDIR/seen"; exit 3'
+    monkeypatch.setattr(repo_settings, "load", lambda root: types.SimpleNamespace(
+        worktree_setup=[cmd], worktree_setup_timeout=60))
+    events: list = []
+    rig.run_.tracer = types.SimpleNamespace(event=lambda e: events.append((e.name, e.payload)))
+    assert _verify(rig, "true").passed
+    retries = [p for n, p in events if n == "setup_retry"]
+    assert len(retries) == 1
+    assert retries[0]["phase"] == "verify" and retries[0]["first_exit"] == 3 and retries[0]["passed"] is True
+    assert retries[0]["command"] == cmd
+
+
+def test_a_worktree_setup_that_fails_twice_in_the_fresh_vm_stops_with_the_first_output(rig, monkeypatch):
+    from adw_modules import repo_settings, sandbox, worktree
+    monkeypatch.setattr(worktree, "_pause", lambda seconds: None)
+    cmd = ('echo x >> "$TMPDIR/count"; if [ -e "$TMPDIR/seen" ]; then echo second >&2; exit 4; fi; '
+           'touch "$TMPDIR/seen"; echo first >&2; exit 3')
+    monkeypatch.setattr(repo_settings, "load", lambda root: types.SimpleNamespace(
+        worktree_setup=[cmd], worktree_setup_timeout=60))
+    events: list = []
+    rig.run_.tracer = types.SimpleNamespace(event=lambda e: events.append((e.name, e.payload)))
+    ran: list = []
+    with pytest.raises(sandbox.SandboxFailed) as stop:
+        _verify(rig, "true", base=lambda run: ran.append(1) or _block("true")(run))
+    assert "first" in str(stop.value) and "second try failed too" in str(stop.value)
+    assert "second\n" not in str(stop.value)
+    assert not ran and rig.made[1].destroyed
+    assert (rig.made[1].tmp / "count").read_text() == "x\nx\n"
+    retries = [p for n, p in events if n == "setup_retry"]
+    assert len(retries) == 1 and retries[0]["passed"] is False and retries[0]["first_exit"] == 3
+
+
+def test_a_verify_whose_setup_passes_first_time_writes_no_setup_retry(rig, monkeypatch):
+    from adw_modules import repo_settings
+    monkeypatch.setattr(repo_settings, "load", lambda root: types.SimpleNamespace(
+        worktree_setup=["true"], worktree_setup_timeout=60))
+    events: list = []
+    rig.run_.tracer = types.SimpleNamespace(event=lambda e: events.append((e.name, e.payload)))
+    assert _verify(rig, "true").passed
+    assert not [n for n, _ in events if n == "setup_retry"]
 
 
 # --- the verify VM's limits ---------------------------------------------------

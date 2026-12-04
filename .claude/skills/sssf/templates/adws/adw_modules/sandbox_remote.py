@@ -49,7 +49,7 @@ SSSF_SANDBOX_SESSION_MINUTES shortens the session, for tests.
 After every agent call in a VM (`RemoteProcess.wait`), SSSF kills each process alive that was not
 running when the agent started (a baseline of `pid:starttime` the host keeps in memory) and raises
 `LeftoverSurvived` for a survivor or a sweep that can't run. SSSF's own VM commands run with
-`PATH` = SYSTEM_PATH (`Remote._own`), the relay starts with `/usr/bin/setsid` and the resolved
+`PATH` = SYSTEM_PATH (`Remote._own`); on a stop `stop_tree` runs the session `pkill`, then a sweep, and only one sweep runs at a time on a box, the relay starts with `/usr/bin/setsid` and the resolved
 `node`, `bash` is resolved and owner-checked at `open`, and an agent's `PATH` starts with SYSTEM_PATH.
 """
 
@@ -78,7 +78,7 @@ import uuid
 from pathlib import Path
 
 from . import obs_relay, session_files
-from .sandbox import SandboxFailed
+from .sandbox import LeftoverSurvived, SandboxFailed
 
 TOKEN_FILE = Path.home() / ".config" / "sssf-sandbox" / "token.env"
 # Where a VM holds SSSF's refusal files: under /usr, which the OpenShell policy reads and never writes.
@@ -168,24 +168,26 @@ RELAY_STOP = ('up() { p=$(cat "$1" 2>/dev/null) || return 1; '
 # prints "pid base64(comm)" for each remaining, then done.
 SWEEP_ROUNDS = 5
 SWEEP_SECONDS = 60
-_INFO = ('info() { s=$(cat "/proc/$1/stat" 2>/dev/null) || return 1; r=${s##*) }; set -- $r; '
-         'st=$1; pp=$2; start=${20}; }; ')
+# info PID sets st (state), pp (parent) and start (field 22) from /proc/PID/stat, read with builtins only
+# (no program per pid, so a leftover that kills every `cat` can't blind the sweep); it fails when the file
+# can't be read. dead PID: a zombie with at most one entry in /proc/PID/task (a zombie leader whose other
+# threads still run is alive). Both are tested under dash and bash.
+_INFO = ('info() { s=; { while IFS= read -r l || [ -n "$l" ]; do s="$s $l"; done < "/proc/$1/stat"; } 2>/dev/null\n'
+         '         [ -n "$s" ] || return 1; r=${s##*) }; set -- "$1" $r; st=$2; pp=$3; start=${21}; }\n'
+         'dead() { [ "$st" = Z ] || return 1; set -- /proc/$1/task/[0-9]*; [ $# -le 1 ]; }\n')
 _PROCS = (_INFO + 'for d in /proc/[0-9]*; do p=${d#/proc/}; info "$p" || continue; '
-          '[ "$st" = Z ] && continue; [ -n "$start" ] && echo "$p:$start"; done; echo done')
+          'dead "$p" && continue; [ -n "$start" ] && echo "$p:$start"; done; echo done')
+# `targets` fills t (readable, alive, not baseline, not an ancestor) and u (a /proc folder whose stat can't
+# be read: reported as "<pid> ?", never killed).
 _SWEEP = (_INFO + 'mode=$1; shift; base=" $* "; anc=" "; q=$$; '
-          'while [ -n "$q" ] && [ "$q" != 0 ]; do anc="$anc$q "; info "$q" || break; q=$pp; done; '
-          'targets() { t=; for d in /proc/[0-9]*; do p=${d#/proc/}; case $anc in *" $p "*) continue;; esac; '
-          'info "$p" || continue; [ "$st" = Z ] && continue; '
-          'case $base in *" $p:$start "*) continue;; esac; t="$t $p"; done; }; '
+          'while [ -n "$q" ] && [ "$q" != 0 ]; do anc="$anc$q "; info "$q" || break; q=$pp; done\n'
+          'targets() { t=; u=; for d in /proc/[0-9]*; do p=${d#/proc/}; case $anc in *" $p "*) continue;; esac; '
+          'if info "$p"; then dead "$p" && continue; case $base in *" $p:$start "*) continue;; esac; t="$t $p"; '
+          'else [ -e "/proc/$p" ] && u="$u $p"; fi; done; }\n'
           'if [ "$mode" = kill ]; then n=0; while [ $n -lt ROUNDS ]; do targets; [ -z "$t" ] && break; '
-          'for p in $t; do kill -KILL "$p" 2>/dev/null; done; n=$((n+1)); sleep 0.2; done; exit 0; fi; '
+          'for p in $t; do kill -KILL "$p" 2>/dev/null; done; n=$((n+1)); sleep 0.2; done; exit 0; fi\n'
           'targets; for p in $t; do printf "%s " "$p"; base64 -w0 < "/proc/$p/comm" 2>/dev/null; echo; done; '
-          'echo done').replace("ROUNDS", str(SWEEP_ROUNDS))
-
-
-class LeftoverSurvived(SandboxFailed):
-    """A process an agent call started was still alive after the kill, or the sweep that looks for
-    them couldn't run. Raised out of `RemoteProcess.wait`, so the run stops before the next agent."""
+          'for p in $u; do echo "$p ?"; done; echo done').replace("ROUNDS", str(SWEEP_ROUNDS))
 
 
 # The tools a VM must have, by what the roster runs (docs/designs/remote-sandboxes.md,
@@ -667,6 +669,7 @@ class RemoteProcess:
         self._silent = False          # the VM didn't answer the probe
         self._dog = None
         self._done = False
+        self._ending = False          # wait() has begun its end-of-call work: stop_tree runs no sweep
         self.started = time.time()
         threading.Thread(target=self._pump, args=(process.stdout,), daemon=True,
                          name=f"sssf-{box.name}-stream").start()
@@ -750,6 +753,7 @@ class RemoteProcess:
                                    deadline=CALL_SECONDS if quick else self._box.limit + CALL_SECONDS)
         except Exception:
             reach = False                   # the VM may be gone: ask it nothing more for obs
+            self._begin_ending()
             if not quick:
                 self._close_relay(reach)
                 if not self._done:
@@ -757,6 +761,7 @@ class RemoteProcess:
                     self._sweep()           # try; the error below already stops the run
                 raise
             code = -1
+        self._begin_ending()
         self._close_relay(reach)            # the agent has exited, so its extension has flushed
         if not self._done:
             self._done = True
@@ -772,6 +777,7 @@ class RemoteProcess:
                     raise           # a call that keeps its result needs its handoff
             if failure:
                 self._box._log("sandbox_leftovers", {"vm": self._box.vm, "why": failure}, type="error")
+                self._box.leftovers = failure
                 raise LeftoverSurvived(f"{self._box.name} VM {self._box.vm}: {failure}. SSSF stops the run; "
                                        "the VM's deletion at the run's close ends them.")
         return code
@@ -784,11 +790,19 @@ class RemoteProcess:
     def kill(self) -> None:
         self.stop_tree()
 
+    def _begin_ending(self) -> None:
+        with self._box._sweep_lock:         # a stop_tree sweep in flight finishes first
+            self._ending = True
+
     def stop_tree(self) -> None:
-        # Started under setsid, so the agent and everything it ran share its session.
+        """The baseline's session `pkill` first (what the sweep misses ends as it did), then the sweep, so
+        a child that left the session is ended too. After `wait()` began its end-of-call work only the
+        `pkill` runs, so no sweep meets another and a late stop never kills a command `wait()` runs."""
         self._stopped.set()
-        # The sweep, not the session: a child that left the session is ended too.
-        self._box.sweep("kill", self._baseline)
+        self._box._own(VM_SH, ["-c", 'pkill -KILL -s "$(cat "$0")"', self._sid_file])
+        with self._box._sweep_lock:
+            if not self._ending:
+                self._box._sweep_now("kill", self._baseline)
 
     def _sweep(self) -> str | None:
         """Kill, then look for what is left. None when clean, else why the call can't be trusted."""
@@ -803,10 +817,11 @@ class RemoteProcess:
                 continue
             pid, _, b64 = line.strip().partition(" ")
             try:
-                comm = base64.b64decode(b64).decode("latin-1").removesuffix("\n") if b64 else ""
+                comm = base64.b64decode(b64).decode("latin-1").removesuffix("\n") if b64 not in ("", "?") else ""
             except Exception:
                 return f"the sweep's answer couldn't be read: {line[:100]!r}"
-            left.append(f"pid {pid} ({repr(comm.encode('latin-1'))[2:-1]})")
+            left.append(f"pid {pid} (unreadable, not killed)" if b64 == "?" else
+                        f"pid {pid} ({repr(comm.encode('latin-1'))[2:-1]})")
         return f"left alive after the kill: {', '.join(left)}" if left else None
 
 
@@ -979,6 +994,8 @@ class Remote:
         self.python = ""
         self.python_problem = ""
         self.tools: dict[str, str] = {}
+        self._sweep_lock = threading.Lock()      # one sweep at a time on this box
+        self.leftovers = ""                      # why a sweep stopped the run; no agent starts after
         self.node = ""                           # node's path under SYSTEM_PATH, once open resolved it
         self.bins: dict[str, list[str]] = {}    # claude and pi: the argv prefix open resolved and checked
         self._token = ""
@@ -1292,7 +1309,7 @@ class Remote:
         # check) starts as VM_SH here, so none on the VM's PATH runs first. Only the program word changes.
         program, rest = (VM_SH if argv[0] == "sh" else argv[0]), argv[1:]
         if program == "git":    # a bare git, and what it starts, get PATH = SYSTEM_PATH, as SSSF's own commands do
-            program, rest = VM_SH, ["-c", OWN, SYSTEM_PATH, "git", *rest]
+            program, rest = VM_SH, ["-c", OWN_THEN, SYSTEM_PATH, "git", *rest]
         done = self._call(self.sandbox.run_process, program, rest, cwd=self._cwd(cwd),
                           env=self._env(env), capture_output=True, kill_after=timeout,
                           deadline=(timeout or COMMAND_SECONDS) + CALL_SECONDS)
@@ -1306,6 +1323,8 @@ class Remote:
         return subprocess.CompletedProcess(command, done.returncode, out, err)
 
     def start(self, command: list[str], *, cwd=None, env=None) -> RemoteProcess:
+        if self.leftovers:       # a recorded stop may have left the call in place of LeftoverSurvived
+            raise LeftoverSurvived(f"{self.name} VM {self.vm}: no agent starts after {self.leftovers}")
         name = Path(command[0]).name
         if name in AGENT_BINS and name not in self.bins:
             raise SandboxFailed(f"{self.name} VM {self.vm}: {name} wasn't checked when the VM opened, "
@@ -1365,7 +1384,12 @@ class Remote:
         return words[:-1]
 
     def sweep(self, mode: str, baseline: list[str]) -> str:
-        """Run the sweep script in the VM; its output, with `done` read. Raises if it can't run or be read."""
+        """Run the sweep script in the VM, one at a time on this box; its output, with `done` read.
+        Raises if it can't run or be read."""
+        with self._sweep_lock:
+            return self._sweep_now(mode, baseline)
+
+    def _sweep_now(self, mode: str, baseline: list[str]) -> str:
         done = self._own(VM_SH, ["-c", _SWEEP, "sh", mode, *baseline], deadline=SWEEP_SECONDS)
         out = done.stdout or ""
         if done.returncode != 0 or (mode == "left" and out.split()[-1:] != ["done"]):

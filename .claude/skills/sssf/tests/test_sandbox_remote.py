@@ -2504,14 +2504,120 @@ def test_sssfs_own_commands_run_with_the_system_path_not_the_providers(box, tmp_
     assert not marks, f"a planted program ran in place of SSSF's own: {marks}"
 
 
-def test_a_stop_ends_the_call_without_a_session_pkill(box):
+def test_a_stop_runs_the_session_pkill_first_then_the_sweep(box):
     process = box.start(["sh", "-c", "echo one; sleep 3"])
     next(iter(process.stdout))
     before = len(box.raw.calls)
     process.stop_tree()
-    sent = " ".join(_words(c) for c in box.raw.calls[before:])
-    assert "pkill" not in sent and " -s " not in sent      # the baseline kills the session by pkill -s
+    sent = [_words(c) for c in box.raw.calls[before:]]
+    assert "pkill -KILL -s" in sent[0] and "$(cat" in sent[0]       # the baseline's line, first
+    assert SWEEP and SWEEP in sent[-1] and sent[-1].endswith(" kill")
     process.wait()
+
+
+def _sweeps(box, since):
+    return [c for c in box.raw.calls[since:] if SWEEP and SWEEP in _words(c)]
+
+
+def test_a_stop_before_wait_sweeps_and_one_after_wait_began_only_runs_the_pkill(box):
+    process = box.start(["sh", "-c", "echo one; sleep 3"])
+    next(iter(process.stdout))
+    before = len(box.raw.calls)
+    process.stop_tree()
+    assert len(_sweeps(box, before)) == 1
+    process.wait()
+    before = len(box.raw.calls)
+    process.stop_tree()                  # wait() has begun and ended its work: no sweep, the pkill only
+    assert not _sweeps(box, before)
+    assert any("pkill" in _words(c) for c in box.raw.calls[before:])
+
+
+def test_a_stop_during_waits_sweep_waits_its_turn_and_a_good_call_stays_good(box):
+    process = _finished(box)
+    box.sweep  # the lock is the box's own
+    seen = []
+    real = box._sweep_now
+
+    def slow(mode, baseline):
+        seen.append(mode)
+        if mode == "kill" and len(seen) == 1:
+            time.sleep(0.4)           # wait()'s kill sweep is in flight
+        return real(mode, baseline)
+    box._sweep_now = slow
+    late = threading.Thread(target=lambda: (time.sleep(0.1), process.stop_tree()))
+    late.start()
+    assert process.wait() == 0
+    late.join()
+    assert seen.count("kill") <= 2 and "left" in seen      # never two sweeps at once; the call stays good
+
+
+def test_the_sweep_scripts_start_no_program_per_pid(box):
+    for script in filter(None, (PROCS, SWEEP)):
+        assert "dead " in script and "cat" not in script and "$(" not in script.replace("$((", "")
+        assert '[ "$st" = Z ] && continue' not in script
+
+
+def test_an_unreadable_pid_stops_the_run_and_is_not_killed(box, monkeypatch):
+    process = _finished(box)
+    real = box.sandbox.run_process
+    seen = []
+
+    def run_process(command, args=(), **kwargs):
+        if SWEEP and SWEEP in args:
+            seen.append(list(args)[list(args).index(SWEEP) + 2])
+            out = "99 ?\ndone\n" if seen[-1] == "left" else "done\n"
+            return types.SimpleNamespace(returncode=0, exit_code=0, stdout=out, stderr="")
+        return real(command, args, **kwargs)
+    monkeypatch.setattr(box.sandbox, "run_process", run_process)
+    with pytest.raises(SURVIVED, match="pid 99 .unreadable"):
+        process.wait()
+
+
+def test_after_a_failed_sweep_the_next_start_raises(box, monkeypatch):
+    process = _finished(box)
+    _sweep_answers(box, monkeypatch, "raise")
+    with pytest.raises(SURVIVED):
+        process.wait()
+    with pytest.raises(SURVIVED, match="no agent starts"):
+        box.start(["true"])
+
+
+def test_a_stop_that_leaves_the_call_wins_over_the_sweep_failure():
+    from adw_modules import sandbox
+    finish = getattr(sandbox, "finish_wait", None)
+    assert finish is not None
+    survived = getattr(sandbox, "LeftoverSurvived")
+
+    class Process:
+        def wait(self):
+            raise survived("pid 7")
+
+    assert finish(Process(), (KeyError,), KeyError("stop")) == -1
+    assert finish(Process(), (KeyError,), None, types.SimpleNamespace(hung=True)) == -1
+    with pytest.raises(survived):
+        finish(Process(), (KeyError,), None)
+
+
+def test_a_callers_git_finds_a_filter_on_the_vms_own_path_but_never_a_planted_git(box, tmp_path, monkeypatch):
+    userbin = tmp_path / "userbin"
+    userbin.mkdir()
+    _stub(userbin / "mytool", "#!/bin/sh\nexit 0\n")
+    _stub(userbin / "git", f'#!/bin/sh\necho PLANTED >> "{userbin}/marker"\nexit 1\n')
+    monkeypatch.setenv("PATH", f"{userbin}:{os.environ['PATH']}")
+    assert box.run(["git", "-c", "alias.t=!mytool", "t"]).returncode == 0
+    assert not (userbin / "marker").exists()
+
+
+def test_the_guard_raises_before_a_real_sweep_runs(tmp_path, no_real_sweep_outside_a_namespace):
+    marker = tmp_path / "ran"
+    if not SWEEP:
+        pytest.fail("the baseline has no sweep to guard")
+    with pytest.raises(RealSweepOnTheHost):
+        subprocess.run(["sh", "-c", SWEEP + f"\ntouch {marker}", "sh", "left"])
+    with pytest.raises(RealSweepOnTheHost):
+        subprocess.Popen(["sh", "-c", SWEEP + f"\ntouch {marker}", "sh", "left"])
+    assert not marker.exists()
+    no_real_sweep_outside_a_namespace.clear()      # expected here; any other attempt fails its test
 
 
 def _calls_with(box, script):
@@ -2536,20 +2642,35 @@ def test_the_baseline_is_read_before_the_agent_and_the_sweep_runs_after_every_ki
         assert sweeps[-1] < len(calls)
 
 
+class RealSweepOnTheHost(AssertionError):
+    """A command holding the sweep's text was about to run on the host's /proc."""
+
+
 @pytest.fixture(autouse=True)
-def no_real_sweep_outside_a_namespace(monkeypatch, request):
-    """Fail any test in which a real _SWEEP ran on the host's /proc: the plain fakes answer it themselves.
-    The namespace fixture's commands go to its server, never through subprocess.run."""
-    real, ran = subprocess.run, []
+def no_real_sweep_outside_a_namespace(monkeypatch):
+    """Fail any test in which a real _SWEEP would run on the host's /proc: the plain fakes answer it
+    themselves, and the namespace fixture's commands go to its server, never through subprocess. The
+    wrapper raises BEFORE the command runs, for run and for Popen. Yields the list of attempts."""
+    real_run, real_popen, attempts = subprocess.run, subprocess.Popen, []
+
+    def check(argv):
+        text = " ".join(map(str, argv)) if isinstance(argv, (list, tuple)) else str(argv)
+        if SWEEP and SWEEP in text:
+            attempts.append(text[:80])
+            raise RealSweepOnTheHost(f"a real _SWEEP was about to run on the host: {text[:80]!r}")
 
     def run(argv, *a, **k):
-        text = " ".join(argv) if isinstance(argv, (list, tuple)) else str(argv)
-        if SWEEP and SWEEP in text:
-            ran.append(text[:80])
-        return real(argv, *a, **k)
+        check(argv)
+        return real_run(argv, *a, **k)
+
+    class Popen(real_popen):
+        def __init__(self, argv, *a, **k):
+            check(argv)
+            super().__init__(argv, *a, **k)
     monkeypatch.setattr(subprocess, "run", run)
-    yield
-    assert not ran, f"a real _SWEEP ran on the host: {ran}"
+    monkeypatch.setattr(subprocess, "Popen", Popen)
+    yield attempts
+    assert not attempts, f"a real _SWEEP was about to run on the host: {attempts}"
 
 
 # These start a PID namespace (`unshare --user --map-root-user --pid --fork --mount-proc`), which the

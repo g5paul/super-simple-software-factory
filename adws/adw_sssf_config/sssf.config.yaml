@@ -126,7 +126,7 @@ observability:
 agents:
   - name: planner
     model: anthropic/claude-fable-5-2  # the plan sets the ceiling for everything after it
-    max_call_cost: 4.00                # one call stops itself here (claude --max-budget-usd); about twice the most one has cost
+    max_call_cost: 6.00                # one call stops itself here (claude --max-budget-usd); a first plan on Fable 5.2 has cost up to $3.90, and a rejoined one $4.00 (2026-12-03)
     thinking: medium
     color: "#a78bfa"
     purpose: Turn a request into a plan the builder can implement without asking questions.
@@ -275,7 +275,7 @@ agents:
   # these entries name. Only adws/adw_guard_change.py uses it. The entries appear twice
   # because YAML can't share a list, and each must equal its protected_files entry.
   - name: guard_builder
-    max_call_cost: 1.50
+    max_call_cost: 2.50
     color: "#22d3ee"
     purpose: Implement a guard change's spec exactly; report every changed file in the envelope.
     prompt_engineering:

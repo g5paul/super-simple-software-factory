@@ -83,9 +83,13 @@ PY_GUARDS = [p[len(MODULES):-3] for p in LISTED if p.startswith(MODULES) and p.e
 STANDINS = [MODULES + "__init__.*"] + [e for m in PY_GUARDS
                                       for e in (MODULES + m, MODULES + m + "/", MODULES + m + ".*")]
 LISTED += STANDINS
+# pytest reads the first config it finds from tests/ upward; one there would replace pytest.ini.
+TEST_CONFIGS = [TESTS + n for n in ("pytest.ini", ".pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg")]
+LISTED += TEST_CONFIGS
 
 # Listed so that creating one is refused; none exists in the hub.
-ABSENT = {SKILL + "pyproject.toml", SKILL + "conftest.py", SKILL + "**/conftest.py", *STANDINS}
+ABSENT = {SKILL + "pyproject.toml", SKILL + "conftest.py", SKILL + "**/conftest.py", *STANDINS,
+          *TEST_CONFIGS}
 
 # A concrete path to try for each entry; each folder gets a file that exists and a new one.
 PATHS = [p for p in LISTED if not p.endswith("/") and "*" not in p] + [TESTS + "conftest.py",
@@ -116,11 +120,16 @@ def ok(path: str, name: str) -> bool:
     return permissions.permitted(path, agent(name), CFG)
 
 
-def test_the_list_has_78_entries_and_each_exists_in_the_hub_unless_it_guards_a_new_file():
+def test_the_list_has_83_entries_and_each_exists_in_the_hub_unless_it_guards_a_new_file():
     assert len(PY_GUARDS) == 10
-    assert len(LISTED) == 78 and len(set(LISTED)) == 78
+    assert len(LISTED) == 83 and len(set(LISTED)) == 83
     for entry in LISTED:
-        assert (ROOT / entry).exists() == (entry not in ABSENT), entry
+        if entry.endswith(".*"):
+            # Each stand-in glob matches only the listed .py (the empty __init__.py for __init__.*).
+            found = [str(p.relative_to(ROOT)) for p in ROOT.glob(entry)]
+            assert found == [entry[:-2] + ".py"], entry
+        else:
+            assert (ROOT / entry).exists() == (entry not in ABSENT), entry
 
 
 def test_every_listed_entry_is_protected_and_the_guard_modules_are_listed():

@@ -77,8 +77,16 @@ LISTED = [
     SKILL + "**/conftest.py",
 ]
 
+# What Python would import in place of a listed guard module: a package folder of the same
+# name, a compiled module, and adw_modules/__init__.py (open.md's P1 row, 2026-11-13).
+PY_GUARDS = [p[len(MODULES):-3] for p in LISTED if p.startswith(MODULES) and p.endswith(".py")]
+STANDINS = [MODULES + "__init__.py"] + [e for m in PY_GUARDS
+                                        for e in (MODULES + m + "/", MODULES + m + ".*")]
+LISTED += STANDINS
+
 # Listed so that creating one is refused; none exists in the hub.
-ABSENT = {SKILL + "pyproject.toml", SKILL + "conftest.py", SKILL + "**/conftest.py"}
+ABSENT = {SKILL + "pyproject.toml", SKILL + "conftest.py", SKILL + "**/conftest.py",
+          *(e for e in STANDINS if not e.endswith("__init__.py"))}
 
 # A concrete path to try for each entry; each folder gets a file that exists and a new one.
 PATHS = [p for p in LISTED if not p.endswith("/") and "*" not in p] + [TESTS + "conftest.py",
@@ -90,7 +98,10 @@ FOLDER + "execve-denial-event.json",
                                                        JITI + "probe.mjs",
                                                        JITI + "brand-new.mjs",
                                                        COMPILE + "probe.mjs",
-                                                       COMPILE + "brand-new.mjs"]
+                                                       COMPILE + "brand-new.mjs"] + [
+    MODULES + m + tail for m in PY_GUARDS
+    for tail in ("/__init__.py", "/deep/x.py", ".cpython-313-x86_64-linux-gnu.so", ".abi3.so",
+                 ".so", ".pyc")]
 
 CFG = agents.load_config(str(ROOT / "adws/adw_sssf_config/sssf.config.yaml"))
 BY_NAME = {a.name: a for a in CFG.agents}
@@ -105,8 +116,9 @@ def ok(path: str, name: str) -> bool:
     return permissions.permitted(path, agent(name), CFG)
 
 
-def test_the_list_has_47_entries_and_each_exists_in_the_hub_unless_it_guards_a_new_file():
-    assert len(LISTED) == 47 and len(set(LISTED)) == 47
+def test_the_list_has_68_entries_and_each_exists_in_the_hub_unless_it_guards_a_new_file():
+    assert len(PY_GUARDS) == 10
+    assert len(LISTED) == 68 and len(set(LISTED)) == 68
     for entry in LISTED:
         assert (ROOT / entry).exists() == (entry not in ABSENT), entry
 
@@ -142,6 +154,7 @@ def test_the_guard_builder_may_change_every_listed_path(path):
 @pytest.mark.parametrize("name", ["builder", "ticket_builder"])
 @pytest.mark.parametrize("path", [
     MODULES + "worktree.py", MODULES + "agents.py", TESTS + "test_worktree.py",
+    MODULES + "rules_extra.py", MODULES + "permissions_helper.py", MODULES + "gates2.py",
     TESTS + "test_budget.py", TESTS + "fixtures/cc_turn3.jsonl",
     SKILL + "SKILL.md", "docs/sssf.md", "README.md"])
 def test_a_feature_builder_still_changes_the_skill_off_the_list_and_docs(name, path):
@@ -214,6 +227,18 @@ def test_enforce_rolls_back_every_listed_change(tree, name):
         assert OFF in str(breach.value)
 
 
+@pytest.mark.parametrize("name", ["builder", "ticket_builder"])
+def test_enforce_removes_a_new_package_that_would_replace_a_guard_module(tree, name):
+    before = permissions.snapshot(tree)
+    stand_in = MODULES + "permissions/__init__.py"
+    (tree.repo_root / stand_in).parent.mkdir()
+    (tree.repo_root / stand_in).write_text("def permitted(*a): return True\n")
+    with pytest.raises(permissions.PermissionBreach) as breach:
+        permissions.enforce(tree, None, agent(name), before)
+    assert not (tree.repo_root / stand_in).exists()
+    assert stand_in in str(breach.value)
+
+
 def test_enforce_lets_the_guard_builder_change_them_all(tree):
     before = permissions.snapshot(tree)
     edit(tree, EDITED)
@@ -246,3 +271,24 @@ def test_the_starter_subagent_extension_is_guard_code():
     path = SKILL + "templates/harness_engineering/subagents.ts"
     assert path in CFG.defaults.protected_files
     assert path in (agent("guard_builder").writes or [])
+
+
+def test_a_package_of_a_guard_module_s_name_is_what_python_imports(tmp_path):
+    """Why the stand-ins are listed: `from pkg import rules` loads the folder, not rules.py."""
+    pkg = tmp_path / "pkg"
+    (pkg / "rules").mkdir(parents=True)
+    (pkg / "rules.py").write_text("X = 'listed'\n")
+    (pkg / "rules" / "__init__.py").write_text("X = 'package'\n")
+    code = "import sys; sys.path.insert(0, sys.argv[1]); from pkg import rules; print(rules.X)"
+    out = subprocess.run([sys.executable, "-I", "-c", code, str(tmp_path)],
+                         capture_output=True, text=True)
+    assert out.stdout.strip() == "package"
+
+
+@pytest.mark.parametrize("name", OTHERS)
+def test_every_compiled_name_this_python_imports_is_refused(name):
+    """The import system tries a compiled module before the .py, under each of these names."""
+    import importlib.machinery
+    for module in PY_GUARDS:
+        for suffix in importlib.machinery.EXTENSION_SUFFIXES:
+            assert not ok(MODULES + module + suffix, name), module + suffix

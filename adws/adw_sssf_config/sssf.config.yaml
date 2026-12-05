@@ -113,6 +113,32 @@ defaults:
     - .claude/skills/sssf/pyproject.toml
     - .claude/skills/sssf/conftest.py
     - .claude/skills/sssf/**/conftest.py
+    # What Python would import in place of a listed guard module: a package folder of the same
+    # name, which wins over the .py file, and a compiled module (`rules.cpython-313-x86_64-linux-gnu.so`,
+    # `rules.abi3.so`), which also wins. `.*` covers each compiled form; it matches the listed .py too.
+    # adw_modules/__init__.py runs before every guard module. sssf_rules.ts is read by its full path
+    # (agent_pi.REFUSE_EXTENSION), so it has no stand-in. None of these exists in the hub (2026-12-04).
+    - .claude/skills/sssf/templates/adws/adw_modules/__init__.py
+    - .claude/skills/sssf/templates/adws/adw_modules/rules/
+    - .claude/skills/sssf/templates/adws/adw_modules/rules.*
+    - .claude/skills/sssf/templates/adws/adw_modules/sssf_refuse/
+    - .claude/skills/sssf/templates/adws/adw_modules/sssf_refuse.*
+    - .claude/skills/sssf/templates/adws/adw_modules/secret_files/
+    - .claude/skills/sssf/templates/adws/adw_modules/secret_files.*
+    - .claude/skills/sssf/templates/adws/adw_modules/permissions/
+    - .claude/skills/sssf/templates/adws/adw_modules/permissions.*
+    - .claude/skills/sssf/templates/adws/adw_modules/agent_cc/
+    - .claude/skills/sssf/templates/adws/adw_modules/agent_cc.*
+    - .claude/skills/sssf/templates/adws/adw_modules/agent_pi/
+    - .claude/skills/sssf/templates/adws/adw_modules/agent_pi.*
+    - .claude/skills/sssf/templates/adws/adw_modules/gates/
+    - .claude/skills/sssf/templates/adws/adw_modules/gates.*
+    - .claude/skills/sssf/templates/adws/adw_modules/sandbox_openshell/
+    - .claude/skills/sssf/templates/adws/adw_modules/sandbox_openshell.*
+    - .claude/skills/sssf/templates/adws/adw_modules/agentsh_guard/
+    - .claude/skills/sssf/templates/adws/adw_modules/agentsh_guard.*
+    - .claude/skills/sssf/templates/adws/adw_modules/checkout/
+    - .claude/skills/sssf/templates/adws/adw_modules/checkout.*
   rate_limit_stop: 0.8                 # stop before an agent starts once a usage window (5-hour, where the plan has one, or 7-day) is this full, and stop any call once the account moves onto usage credits; null = off for both
   # Hub: a guard run makes up to three Opus bypass reviews at up to $5 each, and from 2026-11-13
   # its planner is Fable at up to $4 a call, so the cap went from $20 to $30.
@@ -331,6 +357,27 @@ agents:
       - .claude/skills/sssf/pyproject.toml
       - .claude/skills/sssf/conftest.py
       - .claude/skills/sssf/**/conftest.py
+      - .claude/skills/sssf/templates/adws/adw_modules/__init__.py
+      - .claude/skills/sssf/templates/adws/adw_modules/rules/
+      - .claude/skills/sssf/templates/adws/adw_modules/rules.*
+      - .claude/skills/sssf/templates/adws/adw_modules/sssf_refuse/
+      - .claude/skills/sssf/templates/adws/adw_modules/sssf_refuse.*
+      - .claude/skills/sssf/templates/adws/adw_modules/secret_files/
+      - .claude/skills/sssf/templates/adws/adw_modules/secret_files.*
+      - .claude/skills/sssf/templates/adws/adw_modules/permissions/
+      - .claude/skills/sssf/templates/adws/adw_modules/permissions.*
+      - .claude/skills/sssf/templates/adws/adw_modules/agent_cc/
+      - .claude/skills/sssf/templates/adws/adw_modules/agent_cc.*
+      - .claude/skills/sssf/templates/adws/adw_modules/agent_pi/
+      - .claude/skills/sssf/templates/adws/adw_modules/agent_pi.*
+      - .claude/skills/sssf/templates/adws/adw_modules/gates/
+      - .claude/skills/sssf/templates/adws/adw_modules/gates.*
+      - .claude/skills/sssf/templates/adws/adw_modules/sandbox_openshell/
+      - .claude/skills/sssf/templates/adws/adw_modules/sandbox_openshell.*
+      - .claude/skills/sssf/templates/adws/adw_modules/agentsh_guard/
+      - .claude/skills/sssf/templates/adws/adw_modules/agentsh_guard.*
+      - .claude/skills/sssf/templates/adws/adw_modules/checkout/
+      - .claude/skills/sssf/templates/adws/adw_modules/checkout.*
     tools:
       - read
       - grep

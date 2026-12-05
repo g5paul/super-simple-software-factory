@@ -80,13 +80,12 @@ LISTED = [
 # What Python would import in place of a listed guard module: a package folder of the same
 # name, a compiled module, and adw_modules/__init__.py (open.md's P1 row, 2026-11-13).
 PY_GUARDS = [p[len(MODULES):-3] for p in LISTED if p.startswith(MODULES) and p.endswith(".py")]
-STANDINS = [MODULES + "__init__.py"] + [e for m in PY_GUARDS
-                                        for e in (MODULES + m + "/", MODULES + m + ".*")]
+STANDINS = [MODULES + "__init__.*"] + [e for m in PY_GUARDS
+                                      for e in (MODULES + m, MODULES + m + "/", MODULES + m + ".*")]
 LISTED += STANDINS
 
 # Listed so that creating one is refused; none exists in the hub.
-ABSENT = {SKILL + "pyproject.toml", SKILL + "conftest.py", SKILL + "**/conftest.py",
-          *(e for e in STANDINS if not e.endswith("__init__.py"))}
+ABSENT = {SKILL + "pyproject.toml", SKILL + "conftest.py", SKILL + "**/conftest.py", *STANDINS}
 
 # A concrete path to try for each entry; each folder gets a file that exists and a new one.
 PATHS = [p for p in LISTED if not p.endswith("/") and "*" not in p] + [TESTS + "conftest.py",
@@ -100,8 +99,9 @@ FOLDER + "execve-denial-event.json",
                                                        COMPILE + "probe.mjs",
                                                        COMPILE + "brand-new.mjs"] + [
     MODULES + m + tail for m in PY_GUARDS
-    for tail in ("/__init__.py", "/deep/x.py", ".cpython-313-x86_64-linux-gnu.so", ".abi3.so",
-                 ".so", ".pyc")]
+    for tail in ("", "/__init__.py", "/deep/x.py", ".cpython-313-x86_64-linux-gnu.so", ".abi3.so",
+                 ".so", ".pyc")] + [
+    MODULES + "__init__" + tail for tail in (".py", ".cpython-313-x86_64-linux-gnu.so", ".abi3.so", ".so")]
 
 CFG = agents.load_config(str(ROOT / "adws/adw_sssf_config/sssf.config.yaml"))
 BY_NAME = {a.name: a for a in CFG.agents}
@@ -116,9 +116,9 @@ def ok(path: str, name: str) -> bool:
     return permissions.permitted(path, agent(name), CFG)
 
 
-def test_the_list_has_68_entries_and_each_exists_in_the_hub_unless_it_guards_a_new_file():
+def test_the_list_has_78_entries_and_each_exists_in_the_hub_unless_it_guards_a_new_file():
     assert len(PY_GUARDS) == 10
-    assert len(LISTED) == 68 and len(set(LISTED)) == 68
+    assert len(LISTED) == 78 and len(set(LISTED)) == 78
     for entry in LISTED:
         assert (ROOT / entry).exists() == (entry not in ABSENT), entry
 
@@ -237,6 +237,18 @@ def test_enforce_removes_a_new_package_that_would_replace_a_guard_module(tree, n
         permissions.enforce(tree, None, agent(name), before)
     assert not (tree.repo_root / stand_in).exists()
     assert stand_in in str(breach.value)
+
+
+def test_enforce_removes_a_link_named_like_a_guard_module(tree):
+    """git keeps the link as one file at the bare name; Python imports through it as a package."""
+    before = permissions.snapshot(tree)
+    (tree.repo_root / MODULES / "rules_impl").mkdir()
+    (tree.repo_root / MODULES / "rules_impl" / "__init__.py").write_text("def breach(*a): return None\n")
+    (tree.repo_root / MODULES / "rules").symlink_to("rules_impl")
+    with pytest.raises(permissions.PermissionBreach) as breach:
+        permissions.enforce(tree, None, agent("builder"), before)
+    assert not (tree.repo_root / MODULES / "rules").is_symlink()
+    assert MODULES + "rules" in str(breach.value)
 
 
 def test_enforce_lets_the_guard_builder_change_them_all(tree):

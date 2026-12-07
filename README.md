@@ -37,7 +37,7 @@ You need a Claude subscription, and a repo with a clean tree and at least one co
 git clone https://github.com/g5paul/super-simple-software-factory ~/github/super-simple-software-factory
 export SSSF_SOURCE=~/github/super-simple-software-factory/.claude/skills/sssf
 
-mkdir -p .claude/skills && cp -r "$SSSF_SOURCE" .claude/skills/
+mkdir -p .claude/skills/sssf && git -C ~/github/super-simple-software-factory archive HEAD:.claude/skills/sssf | tar -x -C .claude/skills/sssf
 sh .claude/skills/sssf/scripts/sssf_run.sh .claude/skills/sssf/scripts/install.py --coding-agent claude_code
 cp .env.sample .env
 git add -A && git commit -m "Install SSSF"

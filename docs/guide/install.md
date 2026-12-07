@@ -66,9 +66,11 @@ The repo needs at least one commit, because worktree runs and ADWs that end in a
 From the root of the target repo, run:
 
 ```bash
-mkdir -p .claude/skills
-cp -r ~/github/super-simple-software-factory/.claude/skills/sssf .claude/skills/
+mkdir -p .claude/skills/sssf
+git -C ~/github/super-simple-software-factory archive HEAD:.claude/skills/sssf | tar -x -C .claude/skills/sssf
 ```
+
+This copies the skill as your clone's last commit holds it, so a file git ignores or nobody committed stays behind. `just sssf-update` copies the same way.
 
 Use the path of your own clone of super-simple-software-factory. Whenever you run the installer, set `SSSF_SOURCE` to the same skill folder, so the installer records which commit you installed. Without it, the installer prints `skill: unknown (no git source)` and `stamp.json` has no `skill` key.
 

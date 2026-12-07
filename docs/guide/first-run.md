@@ -31,9 +31,11 @@ Don't run it in a repo that already has commits.
 2. From the root of your repo, copy the skill in:
 
    ```bash
-   mkdir -p .claude/skills
-   cp -r ~/github/super-simple-software-factory/.claude/skills/sssf .claude/skills/
+   mkdir -p .claude/skills/sssf
+   git -C ~/github/super-simple-software-factory archive HEAD:.claude/skills/sssf | tar -x -C .claude/skills/sssf
    ```
+
+   This copies the skill as the hub's last commit holds it, so a file git ignores or nobody committed stays behind.
 
    If you cloned the hub somewhere else, use the path of your own clone here and in the next step.
 3. Run the installer, and copy the sample `.env`:

@@ -213,8 +213,6 @@ def test_update_refuses_a_source_that_is_not_a_git_checkout(repo, tmp_path):
                     ignore=shutil.ignore_patterns("node_modules", "dist", "__pycache__", ".pytest_cache"))
     (plain / "cookbooks/install.md").write_text("different\n")
     (repo / ".env").write_text(f"SSSF_SOURCE={plain}\n")
-    git(repo, "add", "-A")
-    git(repo, "commit", "-qm", "point at a plain folder")
     result = run_env(repo, {"GIT_CEILING_DIRECTORIES": str(tmp_path)}, "just", "sssf-update")
     assert result.returncode != 0
     assert "SSSF_SOURCE" in result.stderr and "git checkout" in result.stderr
@@ -235,8 +233,6 @@ def test_update_refuses_a_source_whose_skill_is_not_committed(repo, tmp_path):
     shutil.copytree(SKILL, skill,
                     ignore=shutil.ignore_patterns("node_modules", "dist", "__pycache__", ".pytest_cache"))
     (repo / ".env").write_text(f"SSSF_SOURCE={skill}\n")
-    git(repo, "add", "-A")
-    git(repo, "commit", "-qm", "point at an uncommitted skill")
     result = run(repo, "just", "sssf-update")
     assert result.returncode != 0
     assert "SSSF_SOURCE" in result.stderr and "committed" in result.stderr

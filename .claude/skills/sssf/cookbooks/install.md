@@ -59,14 +59,20 @@ just sssf-update
 
 If the repo's own justfile has `mod sssf 'sssf.just'`, SSSF's recipes run as a module, so every one takes the `sssf` prefix: `just sssf sssf-update`. The same goes for `just demo`, `just sessions`, and the rest. Check the justfile for the `mod sssf` line before running any of them.
 
-It refuses to start while the tree has uncommitted changes or a chain process is alive, so the update gets its own commit. The chain check reads this repo's own `processes` table in `adws/adw_data/sssf.db`, so a run in another repo does not block it, even though `pgrep` shows it. It also refuses when the source is on a branch with commits that are not on the source's `main`, because it copies whatever the source has checked out. Ask the hub to switch the source back to `main`. `SSSF_ALLOW_UNMERGED=1` takes the branch anyway, for testing unmerged work in a test repo. Then it does the two steps below, runs `--update` a second time to confirm nothing is left, and prints the skill commit it copied from. The steps by hand:
+It refuses to start while the tree has uncommitted changes or a chain process is alive, so the update gets its own commit. The chain check reads this repo's own `processes` table in `adws/adw_data/sssf.db`, so a run in another repo does not block it, even though `pgrep` shows it. It also refuses when the source is on a branch with commits that are not on the source's `main`, because it ships the source's last commit. Files git ignores, untracked files and uncommitted edits in the source don't ship; when the source has uncommitted or untracked changes, the recipe says it shipped the commit without them. A source that isn't a git checkout is refused. Ask the hub to switch the source back to `main`. `SSSF_ALLOW_UNMERGED=1` takes the branch anyway, for testing unmerged work in a test repo. Then it does the two steps below, runs `--update` a second time to confirm nothing is left, and prints the skill commit it copied from. The steps by hand:
 
 ```bash
-# 1. refresh the repo's copy of the skill from its source. The excludes keep
-#    each repo's own visualizer packages and built page, so a running
-#    `just obs` keeps working.
-rsync -a --delete --exclude apps/visualizer/node_modules --exclude apps/visualizer/dist \
-  /path/to/super-simple-software-factory/.claude/skills/sssf/ .claude/skills/sssf/
+# 1. refresh the repo's copy of the skill from the source's last commit, not
+#    its folder on disk: a file git ignores or nobody committed must not reach
+#    a project. Run `git archive` at the source repo's top level, as here; from
+#    inside the skill folder it writes an empty archive. The excludes keep each
+#    repo's own visualizer packages and built page, so a running `just obs`
+#    keeps working.
+tmp="$(mktemp -d)" && mkdir "$tmp/skill"
+git -C /path/to/super-simple-software-factory archive HEAD:.claude/skills/sssf | tar -x -C "$tmp/skill"
+rsync -rlpgoD --checksum --delete --exclude apps/visualizer/node_modules --exclude apps/visualizer/dist \
+  "$tmp/skill/" .claude/skills/sssf/
+rm -rf "$tmp"
 
 # 2. update the stamped files
 sh .claude/skills/sssf/scripts/sssf_run.sh .claude/skills/sssf/scripts/install.py --update

@@ -32,9 +32,10 @@ It fits badly for exploratory work, for UI changes with no automated check, and 
 ## 2. Install
 
 ```bash
-mkdir -p .claude/skills
-rsync -a --exclude apps/visualizer/node_modules --exclude apps/visualizer/dist \
-  <skill source>/ .claude/skills/sssf/
+mkdir -p .claude/skills/sssf
+# The source's last commit, not its folder on disk: a file git ignores or
+# nobody committed must not reach a project.
+git -C <the checkout that holds the skill source> archive HEAD:.claude/skills/sssf | tar -x -C .claude/skills/sssf
 sh .claude/skills/sssf/scripts/sssf_run.sh .claude/skills/sssf/scripts/install.py --coding-agent claude_code
 claude auth status            # must show a logged-in subscription account
 ```
@@ -115,4 +116,4 @@ When the hub sends an update, start it only while no chain is running and the tr
 just sssf-update          # or: just sssf sssf-update, where the justfile has `mod sssf`
 ```
 
-It refreshes the skill copy from `SSSF_SOURCE`, runs `install.py --update`, and runs it again to confirm. It refuses to start on a dirty tree or while a chain process is alive. Read what it lists. A file marked `!` changed in the repo and in the skill, so compare the two, then `--take` or `--keep` it ([install.md](install.md), "Update an installed repo"). Commit the update on its own, and report the commit and the update output to the hub.
+It refreshes the skill copy from the last commit of `SSSF_SOURCE`, runs `install.py --update`, and runs it again to confirm. It refuses to start on a dirty tree or while a chain process is alive. Read what it lists. A file marked `!` changed in the repo and in the skill, so compare the two, then `--take` or `--keep` it ([install.md](install.md), "Update an installed repo"). Commit the update on its own, and report the commit and the update output to the hub.

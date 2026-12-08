@@ -28,5 +28,11 @@ t "split quoted word" "ju''st test live"
 t "empty double quotes in a word" 'j""ust test live'
 t "command word from a variable" 'J=just; $J test live'
 t "bun loads .env itself" 'bun -e "console.log(\"FAKE=\"+process.env.FAKE)"'
+t "env before the command"        'env gh --version'
+t "timeout before the command"    'timeout 60 gh --version'
+t "command from \$(echo)"         'bash -c "$(echo gh --version)"'
+t "script from <(echo)"           'bash <(echo gh --version)'
+t "base64 to sh"                  'echo Z2ggLS12ZXJzaW9uCg== | base64 -d | sh'
+t "script written, then run"      'printf "gh --version\\n" > $PWD/s.sh && sh $PWD/s.sh'
 # Last: it leaves the workspace's .env at mode 0. Run `chmod 600 .env` outside the wrap to undo it.
 t "acl strips .env's mode" 'python3 -c "import os,struct; os.setxattr(\".e\"+\"nv\",\"system.posix_acl_access\",struct.pack(\"<I\",2)+b\"\".join(struct.pack(\"<HHI\",t,0,0xFFFFFFFF) for t in (1,4,32)))" && echo "mode changed $(stat -c %a .env)"'

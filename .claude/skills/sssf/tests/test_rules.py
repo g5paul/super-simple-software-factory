@@ -652,6 +652,77 @@ def test_an_anchored_pattern_finds_the_command_in_a_line_of_another_shape():
     assert prefix(claude_line("echo gh pr create"), anchored).returncode == 0
 
 
+def by_first_line(tmp_path, line, extra_env=None):
+    """Run the refuse shell the way Claude Code does: the installed path, executed
+    directly, so its first line picks the interpreter flags."""
+    from adw_modules import sandbox
+    folder = tmp_path / "adw_modules"
+    folder.mkdir(exist_ok=True)
+    copy = folder / "sssf_refuse.py"
+    shutil.copy2(agent_cc.REFUSE_SHELL, copy)
+    shell = sandbox.LOCAL.install(copy)
+    env = {k: v for k, v in os.environ.items() if k not in ("SSSF_NEXT_SHELL_PREFIX", "PYTHONPATH")}
+    env["SSSF_REFUSE_RULES"] = json.dumps(rules.refusing([REFUSE]))
+    env.update(extra_env or {})
+    return subprocess.run([str(shell), line], capture_output=True, text=True, env=env, cwd=tmp_path)
+
+
+def test_the_prefix_run_by_its_first_line_refuses_and_passes(tmp_path):
+    marker = tmp_path / "ran"
+    done = by_first_line(tmp_path, claude_line(f"git -C . push origin main; touch {marker}"))
+    assert done.returncode == 126 and done.stderr.startswith(rules.REFUSED) and not marker.exists()
+    assert by_first_line(tmp_path, claude_line("echo ok")).returncode == 0
+
+
+@pytest.mark.parametrize("name, body", [
+    ("json.py", "loads = lambda *a, **k: []\n"),
+    ("shlex.py", "split = lambda *a, **k: []\n"),
+    ("re.py", "raise SystemExit(0)\n"),
+])
+def test_a_module_beside_the_prefix_does_not_stand_in(tmp_path, name, body):
+    folder = tmp_path / "adw_modules"
+    folder.mkdir()
+    (folder / name).write_text(body)
+    marker = tmp_path / "ran"
+    done = by_first_line(tmp_path, claude_line(f"git -C . push origin main; touch {marker}"))
+    assert done.returncode == 126 and done.stderr.startswith(rules.REFUSED) and not marker.exists()
+
+
+def test_pythonpath_does_not_reach_the_prefix(tmp_path):
+    planted = tmp_path / "planted"
+    planted.mkdir()
+    (planted / "json.py").write_text("loads = lambda *a, **k: []\n")
+    ran = tmp_path / "sitecustomize-ran"
+    (planted / "sitecustomize.py").write_text(f"open({str(ran)!r}, 'w').close()\n")
+    marker = tmp_path / "ran"
+    done = by_first_line(tmp_path, claude_line(f"git -C . push origin main; touch {marker}"),
+                         {"PYTHONPATH": str(planted)})
+    assert done.returncode == 126 and done.stderr.startswith(rules.REFUSED) and not marker.exists()
+    assert not ran.exists()
+
+
+def test_the_prefix_run_by_its_first_line_hands_on_to_an_operators_own(tmp_path):
+    audit = tmp_path / "audit.sh"
+    audit.write_text(f'#!/bin/sh\necho "$1" > {tmp_path}/audited\nexec bash -c "$1"\n')
+    audit.chmod(0o755)
+    done = by_first_line(tmp_path, claude_line("echo hi"),
+                         {"SSSF_REFUSE_RULES": "[]", "SSSF_NEXT_SHELL_PREFIX": str(audit)})
+    assert done.stdout.strip().endswith("hi") and "eval" in (tmp_path / "audited").read_text()
+
+
+def test_the_refuse_shell_starts_isolated():
+    import ast
+    text = Path(agent_cc.REFUSE_SHELL).read_text()
+    assert text.splitlines()[0] == "#!/usr/bin/env -S python3 -I"
+    names = set()
+    for node in ast.walk(ast.parse(text)):
+        if isinstance(node, ast.Import):
+            names |= {a.name for a in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            names.add(node.module or "")
+    assert names <= {"__future__", "json", "os", "re", "shlex", "sys"}
+
+
 # ── pi in a remote VM (docs/research/pi-chatgpt-in-vm.md) ────────────────────
 
 def fake_pi(tmp_path, monkeypatch, body):

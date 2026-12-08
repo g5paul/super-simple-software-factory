@@ -298,6 +298,94 @@ def test_the_skill_commit_is_recorded(repo):
     assert f"skill: {version}" in install("--update").stdout
 
 
+@pytest.fixture
+def shipped(tmp_path):
+    """A source repo holding the skill, and a shop holding a copy of its last commit,
+    as an update's git archive gives it. Returns (source skill, shop, short hash)."""
+    import shutil
+    ident = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+
+    def git(*args, cwd):
+        subprocess.run(["git", *ident, *args], cwd=cwd, check=True, capture_output=True)
+
+    factory = tmp_path / "factory"
+    source = factory / ".claude" / "skills" / "sssf"
+    shutil.copytree(SKILL, source, ignore=shutil.ignore_patterns(
+        "node_modules", "dist", "__pycache__", ".pytest_cache"))
+    git("init", "-q", "-b", "main", cwd=factory)
+    git("add", "-A", cwd=factory)
+    git("commit", "-qm", "skill", cwd=factory)
+    git("clone", "-q", str(factory), str(tmp_path / "export"), cwd=tmp_path)
+    shop = tmp_path / "shop"
+    shutil.copytree(tmp_path / "export" / ".claude" / "skills" / "sssf",
+                    shop / ".claude" / "skills" / "sssf")
+    git("init", "-q", cwd=shop)
+    want = subprocess.run(["git", "-C", str(factory), "log", "-1", "--format=%h", "--", ".claude/skills/sssf"],
+                          capture_output=True, text=True, check=True).stdout.strip()
+    return source, shop, want
+
+
+def run_shop(shop: Path, source: Path, *args: str) -> subprocess.CompletedProcess:
+    env = {**os.environ, "SSSF_SOURCE": str(source)}
+    result = subprocess.run([sys.executable, str(shop / ".claude/skills/sssf/scripts/install.py"), *args],
+                            cwd=shop, env=env, capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+    return result
+
+
+def shop_skill(shop: Path) -> str:
+    return json.loads((shop / STAMP).read_text())["skill"]
+
+
+def test_the_stamp_names_the_commit_whatever_the_sources_tree_holds(shipped):
+    source, shop, want = shipped
+    with (source / "templates" / "justfile").open("a") as f:
+        f.write("\n# uncommitted\n")
+    (source / "templates" / "adws" / "adw_modules" / "extra.py").write_text("x = 1\n")
+    run_shop(shop, source, "--coding-agent", "claude_code")
+    assert shop_skill(shop) == want
+    out = run_shop(shop, source, "--update").stdout
+    assert shop_skill(shop) == want
+    assert f"skill: {want}" in out and "+dirty" not in out
+
+
+def test_a_template_the_commit_does_not_hold_stamps_dirty(shipped):
+    source, shop, want = shipped
+    run_shop(shop, source, "--coding-agent", "claude_code")
+    with (shop / ".claude/skills/sssf/templates/adws/adw_modules/utils.py").open("a") as f:
+        f.write("\n# not in the commit\n")
+    run_shop(shop, source, "--update")
+    assert shop_skill(shop) == want + "+dirty"
+
+
+def test_a_template_missing_from_the_copy_stamps_dirty(shipped):
+    source, shop, want = shipped
+    run_shop(shop, source, "--coding-agent", "claude_code")
+    (shop / ".claude/skills/sssf/templates/prompt_engineering/reviewer/user.md").unlink()
+    run_shop(shop, source, "--update")
+    assert shop_skill(shop) == want + "+dirty"
+
+
+@pytest.mark.parametrize("victim, target", [
+    ("adws/adw_modules/utils.py", "adws/adw_modules/rules.py"),
+    ("adws/adw_modules/sssf_refuse.py", "adws/adw_modules/utils.py"),
+    ("prompt_engineering/reviewer", "prompt_engineering/builder"),
+])
+def test_a_template_replaced_by_a_link_to_another_stamps_dirty(shipped, victim, target):
+    import shutil
+    source, shop, want = shipped
+    run_shop(shop, source, "--coding-agent", "claude_code")
+    templates = shop / ".claude/skills/sssf/templates"
+    link = templates / victim
+    if link.is_dir():
+        shutil.rmtree(link)
+    else:
+        link.unlink()
+    link.symlink_to((templates / target).resolve())
+    run_shop(shop, source, "--update")
+    assert shop_skill(shop) == want + "+dirty"
+
+
 def test_a_copy_inside_the_repo_is_not_taken_for_the_source(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("SSSF_SOURCE", str(tmp_path / ".claude" / "skills" / "sssf"))

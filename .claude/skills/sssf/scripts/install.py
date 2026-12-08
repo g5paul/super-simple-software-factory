@@ -379,11 +379,51 @@ def read_stamp(root: Path) -> tuple[dict, list[str]]:
     return record, problems
 
 
-def skill_version(root: Path) -> str | None:
+def differs_from_commit(source: Path, pairs: list) -> bool:
+    """True when a template this run read is not the one `source`'s HEAD holds,
+    or a template HEAD holds is missing from the skill folder this script is in.
+    A failed git call counts as differing."""
+    ls = subprocess.run(["git", "-C", str(source), "ls-tree", "-r", "-z", "HEAD", "--", "templates"],
+                        capture_output=True, text=True, check=False)
+    if ls.returncode != 0:
+        return True
+    committed: dict[str, str] = {}
+    for entry in ls.stdout.split("\0"):
+        meta, _, path = entry.partition("\t")
+        if path:
+            committed[path] = meta.split()[2]
+    if any(not (TEMPLATES.parent / path).exists() for path in committed):
+        return True
+    srcs = [src for src, _dst in pairs]
+    rels = []
+    for src in srcs:
+        try:
+            # the path install.py read, not where a link points: TEMPLATES is already resolved
+            rels.append(Path(src).relative_to(TEMPLATES.parent).as_posix())
+        except ValueError:
+            return True
+    if not srcs:
+        return False
+    hashed = subprocess.run(["git", "-C", str(source), "hash-object", "--no-filters", "--stdin-paths"],
+                            input="".join(f"{src}\n" for src in srcs),
+                            capture_output=True, text=True, check=False)
+    ids = hashed.stdout.split()
+    if hashed.returncode != 0 or len(ids) != len(srcs):
+        return True
+    return any(committed.get(rel) != blob for rel, blob in zip(rels, ids))
+
+
+def skill_version(root: Path, pairs: list) -> str | None:
     """The last commit that changed the skill this install or update came
-    from, "+dirty" when its tree has changes. A later commit outside the skill
-    folder, a hub doc, would name a skill the repo didn't get anything from. Without it, a docs-only update leaves stamp.json as it
-    was, and only a commit message says which skill the repo is on.
+    from, "+dirty" when a template this run read is not that commit's. A later
+    commit outside the skill folder, a hub doc, would name a skill the repo
+    didn't get anything from. Without it, a docs-only update leaves stamp.json
+    as it was, and only a commit message says which skill the repo is on.
+
+    "+dirty" happens when install.py runs from a working tree with uncommitted
+    template changes (the hub's hub-update, or a first install run straight
+    from a checkout). The source's own uncommitted changes don't count:
+    `just sssf-update` leaves them out.
 
     The source is SSSF_SOURCE when set, else the skill this script lives in.
     A copy inside the repo being stamped is not a source: its git history is
@@ -393,15 +433,12 @@ def skill_version(root: Path) -> str | None:
     if source == root.resolve() or root.resolve() in source.parents:
         return None
 
-    def git(*args: str) -> str:
-        result = subprocess.run(["git", "-C", str(source), *args],
-                                capture_output=True, text=True, check=False)
-        return result.stdout.strip() if result.returncode == 0 else ""
-
-    sha = git("log", "-1", "--format=%h", "--", ".")
+    log = subprocess.run(["git", "-C", str(source), "log", "-1", "--format=%h", "--", "."],
+                         capture_output=True, text=True, check=False)
+    sha = log.stdout.strip() if log.returncode == 0 else ""
     if not sha:
         return None
-    return sha + ("+dirty" if git("status", "--porcelain", "--", ".") else "")
+    return sha + ("+dirty" if differs_from_commit(source, pairs) else "")
 
 
 def skill_change(root: Path, src: Path, base_sha256: str) -> str | None:
@@ -539,7 +576,7 @@ def install(root: Path, roster: Path, force: bool, container: bool = False) -> i
         record["files"][rel] = entry
         stamped.append(str(dest))
     keep_executable(root, pairs)
-    version = skill_version(root)
+    version = skill_version(root, pairs)
     if version:
         record["skill"] = version
     save_stamp(root, record)
@@ -626,7 +663,7 @@ def update(root: Path, default_roster: Path, take: set[str], keep: set[str]) -> 
             continue
         files[rel] = entry
     made_executable = keep_executable(root, pairs)
-    version = skill_version(root)
+    version = skill_version(root, pairs)
     if version:
         record["skill"] = version
     sources = {src.relative_to(TEMPLATES).as_posix() for src, _ in pairs}

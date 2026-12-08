@@ -613,7 +613,8 @@ def test_containerfile_without_a_python_installs_none():
     text = osh.containerfile(F, "")
     assert "uv python" not in text
     # the tag once the image holds rsync, SSSF's refusal files and the launcher
-    assert osh.image_tag(F, "") == "localhost/sssf-openshell:956aa709dfa1"
+    # (3734f5a066e0 since sssf_refuse.py starts with `env -S python3 -I`, run 1120fc6e)
+    assert osh.image_tag(F, "") == "localhost/sssf-openshell:3734f5a066e0"
 
 
 def test_two_pythons_give_two_image_tags():
@@ -1277,14 +1278,15 @@ def test_the_outer_exec_shell_is_vm_sh():
     assert argv[-4:] == [sandbox_remote.VM_SH, "-c", osh._SHELL, "sh"]
 
 
-# The image is unchanged by spec 0cd7b8a3, so no `just openshell-setup` is needed: these two values were
-# taken from the modules before the change, for folder /work/proj and Python 3.12.
+# The image was unchanged by spec 0cd7b8a3: these two values were taken from the modules before that
+# change, for folder /work/proj and Python 3.12. Run 1120fc6e changed sssf_refuse.py's first line, so
+# they moved once, to the values below (`just openshell-setup` after that update).
 def test_the_image_tag_and_containerfile_are_what_they_were_before_the_sweep_change():
     import hashlib
     folder = Path("/work/proj")
-    assert osh.image_tag(folder, "3.12") == "localhost/sssf-openshell:e997c04a8ca2"
+    assert osh.image_tag(folder, "3.12") == "localhost/sssf-openshell:6cacee7659fa"
     assert hashlib.sha256(osh.containerfile(folder, "3.12").encode()).hexdigest() == \
-        "e997c04a8ca26410130d58363717230d12a98e10436d8dc1241b9afcf89221c1"
+        "6cacee7659fa0a7040611c7cb45f525eab0d8ad7e2514c406bfa44985524bdca"
 
 
 def test_the_exec_shell_names_base64_and_rm_by_absolute_path():

@@ -1,7 +1,7 @@
 {
   "files": {
     ".env.sample": {
-      "sha256": "cb558310803619c4a236b8e1f45839e558569141fb44c2fa131b856879358cc9",
+      "sha256": "826b174cbc34a9cdf86eca22e9e78b0d04af93606be6ad1ab33e712c184a2ab3",
       "source": "env.sample"
     },
     ".githooks/pre-push": {
@@ -349,9 +349,9 @@
       "source": "adws/sssf_run.sh"
     },
     "justfile": {
-      "sha256": "c02748cda0f2a9b42cbe9ebfbdc7f74e08199fa18652688a418679d222b1a0fb",
+      "sha256": "c553a7804a2ceecdea4d591cad9847bf8dca9a8e00094a32c08acad9e859c554",
       "source": "justfile"
     }
   },
-  "skill": "123b708"
+  "skill": "922dc20"
 }

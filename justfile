@@ -334,7 +334,7 @@ login-check:
     @{{uv_run}} -q --with pydantic --with pyyaml --with python-dotenv --with rich \
       python -I -c "import sys; sys.path.insert(0, 'adws'); from adw_modules import agent_cc; agent_cc.check_login(); print('login ok: Claude Code agents can sign in')"
 
-# update SSSF from the skill source in SSSF_SOURCE
+# update SSSF from the last commit of the skill source in SSSF_SOURCE
 sssf-update:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -354,10 +354,23 @@ sssf-update:
         echo "SSSF_SOURCE points at this repo's own copy; point it at the skill's source" >&2
         exit 1
     fi
-    # The source is a working tree, so it ships whatever branch it has checked
-    # out. pi-agent-observability once got a hub commit that was not merged yet.
+    # An update ships the source's last commit, not its folder on disk: a file
+    # git ignores, or one nobody committed, is in no commit and no `git status`,
+    # and Python would import it in a project all the same.
+    if ! top="$(git -C "$src" rev-parse --show-toplevel 2>/dev/null)"; then
+        echo "SSSF_SOURCE=$src is not a git checkout. SSSF_SOURCE must be one: an update ships the skill's last commit" >&2
+        exit 1
+    fi
+    prefix="$(git -C "$src" rev-parse --show-prefix)"
+    commit="$(git -C "$src" rev-parse --verify -q HEAD || true)"
+    if [ -z "$commit" ] || ! git -C "$top" cat-file -e "$commit:${prefix}scripts/install.py" 2>/dev/null; then
+        echo "SSSF_SOURCE=$src has no committed scripts/install.py. SSSF_SOURCE must be a git checkout with the skill committed" >&2
+        exit 1
+    fi
+    # The source ships the last commit of the branch it has checked out.
+    # pi-agent-observability once got a hub commit that was not merged yet.
     if git -C "$src" rev-parse --verify -q main >/dev/null \
-        && ! git -C "$src" merge-base --is-ancestor HEAD main \
+        && ! git -C "$src" merge-base --is-ancestor "$commit" main \
         && [ -z "${SSSF_ALLOW_UNMERGED:-}" ]; then
         echo "the skill source is on $(git -C "$src" branch --show-current || echo a detached HEAD), with commits not on its main;" >&2
         echo "ask the hub to switch it back to main, or set SSSF_ALLOW_UNMERGED=1 to take them anyway" >&2
@@ -376,13 +389,30 @@ sssf-update:
             fi
         done
     fi
+    # The skill folder as $commit holds it. Run from the top level: from the skill
+    # folder, `git archive <commit>:<prefix>` writes an empty archive and exits 0.
+    # The export goes into a subfolder because mktemp's folder is mode 700 and
+    # rsync would copy that mode onto $dest.
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "$tmp"' EXIT
+    mkdir "$tmp/skill"
+    git -C "$top" archive --format=tar "$commit:$prefix" | tar -x -C "$tmp/skill"
+    if [ ! -f "$tmp/skill/scripts/install.py" ]; then
+        echo "the export of the skill at $commit is missing scripts/install.py; nothing was copied" >&2
+        exit 1
+    fi
     # The excludes keep this repo's visualizer packages and built page, so a
-    # running `just obs` keeps working.
-    rsync -a --delete --exclude apps/visualizer/node_modules --exclude apps/visualizer/dist "$src/" "$dest/"
+    # running `just obs` keeps working. -rlpgoD is -a without -t: the export's
+    # files all carry the time of the export, so --checksum decides what changed.
+    rsync -rlpgoD --checksum --delete --exclude apps/visualizer/node_modules --exclude apps/visualizer/dist "$tmp/skill/" "$dest/"
     find "$dest" -name __pycache__ -prune -exec rm -rf {} +
-    rev=$(git -C "$src" log -1 --format=%h -- . 2>/dev/null || echo unknown)
-    if [ -n "$(git -C "$src" status --porcelain -- . 2>/dev/null)" ]; then rev="$rev+uncommitted"; fi
+    rev="$(git -C "$src" log -1 --format=%h "$commit" -- .)"
     echo "skill copy refreshed from $src (skill $rev)"
+    left="$(git -C "$src" status --porcelain -- .)"
+    if [ -n "$left" ]; then
+        echo "shipped commit $rev; the source's uncommitted and untracked changes were left out:"
+        printf '%s\n' "$left"
+    fi
     {{uv_run}} "$dest/scripts/install.py" --update
     echo
     echo "second pass (expect updated: 0, added: 0):"

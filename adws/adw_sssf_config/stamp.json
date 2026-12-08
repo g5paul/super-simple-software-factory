@@ -121,7 +121,7 @@
       "source": "adws/adw_modules/account.py"
     },
     "adws/adw_modules/agent_cc.py": {
-      "sha256": "79bce41ee3cc0692ef27347ddfc845adff7c0507f4a7f6ef94db00c82d1138a8",
+      "sha256": "95b64226925129e904e09888f5b02c6906aeda9d2d724d414807c1dfe5d8dae8",
       "source": "adws/adw_modules/agent_cc.py"
     },
     "adws/adw_modules/agent_pi.py": {
@@ -257,7 +257,7 @@
       "source": "adws/adw_modules/sssf_obs_relay.cjs"
     },
     "adws/adw_modules/sssf_refuse.py": {
-      "sha256": "00a0bd620645869d4b0a5b9a0ebc4b2d888b90f0af3a2c0ba347753fd678979e",
+      "sha256": "f0673910ac5d8cad497c33400df64132facd2aca72be74c3c36cf929dc8a80e3",
       "source": "adws/adw_modules/sssf_refuse.py"
     },
     "adws/adw_modules/sssf_rules.ts": {
@@ -353,5 +353,5 @@
       "source": "justfile"
     }
   },
-  "skill": "922dc20"
+  "skill": "69bc2e3"
 }

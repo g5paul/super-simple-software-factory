@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S python3 -I
 """SSSF's refuse mode for a repo's agent_rules, and SSSF's built-in secret-file rule, on Claude Code agents.
 
 Claude Code agents run with --safe-mode, which ignores every hook, so the pi
@@ -12,6 +12,12 @@ to stderr, the script exits 126 and nothing runs. The agent reads "Exit code
 126" and the refusal as the call's result, and the run goes on. Anything
 else runs as Claude Code meant it to, through an operator's own prefix if
 they had one (SSSF_NEXT_SHELL_PREFIX).
+
+Under `sandbox: none` Claude Code runs this file by its first line, which
+starts Python with -I, so this script's folder, the working folder, the PYTHON*
+variables and the user's site-packages are never on the path, and a json.py
+beside this file can't stand in for json. In a VM the launcher passes -I
+itself. The script imports only the standard library and must stay that way.
 
 SSSF's stream check counts this script's refusal by its text, since Claude
 Code's stream gives it the same result as a command that printed it and exited

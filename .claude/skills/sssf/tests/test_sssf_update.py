@@ -17,6 +17,7 @@ Run from the skill root:
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import sqlite3
@@ -202,6 +203,8 @@ def test_update_leaves_out_uncommitted_and_untracked_changes(repo, source):
     assert not (dest / "cookbooks/new.md").exists()
     assert f"shipped commit {rev}" in result.stdout and "left out" in result.stdout
     assert "+uncommitted" not in result.stdout
+    assert json.loads((repo / "adws/adw_sssf_config/stamp.json").read_text())["skill"] == rev
+    assert "+dirty" not in result.stdout
     assert (source / "cookbooks/install.md").read_text() == "uncommitted edit\n"
 
 

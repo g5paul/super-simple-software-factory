@@ -108,7 +108,7 @@ Under `mod sssf` the recipes are `just sssf take <path>` and `just sssf keep <pa
 
 A repo installed before `stamp.json` existed has no record. Its first update replaces SSSF's own code (`adws/adw_modules/` except `quality.py`, and the starter `adw_*.py`), because a repo is not meant to edit it. It keeps every other file that differs, prompts included, because it cannot tell an edit from an older template. The output marks those replacements `(SSSF code, no stamp record yet)`. Check each `!` file with the printed `diff` command: `--take` the ones you never changed, and `--keep` the ones you did, such as `quality.py`. After that, each file has a record, and `!` means the skill changed something you also changed.
 
-`stamp.json` also records the skill commit the update came from, under `skill`, with `+dirty` when the source had uncommitted changes. It is the repo's record of which skill it is on, so it changes even when an update only touches docs.
+`stamp.json` also records the skill commit, under `skill`: the last skill commit of the source the install or update came from. `just sssf-update` copies that commit, so the stamp has no `+dirty` even when the source has uncommitted changes, which the update lists as left out. `+dirty` appears only when a template install.py read is not that commit's, or one the commit holds is missing from the skill copy: install.py run from a working tree with uncommitted template changes. `just agentsh-install` refuses a `+dirty` stamp. It is the repo's record of which skill it is on, so it changes even when an update only touches docs.
 
 ### Finish the update
 

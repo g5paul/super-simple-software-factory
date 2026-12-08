@@ -189,8 +189,9 @@ def _with_refusals(env: dict[str, str], refuse_rules: list[dict], tree) -> dict[
     which runs the protected script on a fixed `python3 -I`; the agent can't
     write it on OpenShell, and can't without `sudo` on Vercel and E2B. Under
     `sandbox: none` it is this machine's own sssf_refuse.py, started by
-    `env python3`, and agentsh is the guard there. An operator's own prefix
-    still runs after SSSF's on this machine."""
+    its first line, `env -S python3 -I`, so nothing beside it or on
+    `PYTHONPATH` loads first, and agentsh is the guard there. An operator's own
+    prefix still runs after SSSF's on this machine."""
     if not refuse_rules:
         return env
     shell = str(tree.install(REFUSE_SHELL))

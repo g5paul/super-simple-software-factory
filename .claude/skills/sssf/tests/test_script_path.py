@@ -408,3 +408,10 @@ def test_a_script_started_without_its_package_fails(tmp_path):
                           env=clean_env(), capture_output=True, text=True, timeout=600)
     assert done.returncode != 0
     assert "PROBE " not in done.stdout
+
+
+def test_no_script_in_the_repos_adws_is_missing_the_header():
+    folder = SKILL.parents[2] / "adws"
+    if not folder.is_dir():
+        pytest.skip("the skill isn't installed in a repo")
+    assert scripts_missing_the_header(folder) == []

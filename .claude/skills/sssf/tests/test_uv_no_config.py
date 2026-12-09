@@ -203,6 +203,7 @@ def test_no_bare_uv_run_in_the_templates():
     launcher = (SKILL / "templates" / "adws" / "sssf_run.sh").read_text().splitlines()
     assert [l for l in launcher if "uv run" in l and not l.lstrip().startswith("#")] == [
         'exec uv run --no-config --no-project --python "$py" "$@"']
+    assert 'case "${1##*/}" in adw_*.py) export PYTHONSAFEPATH=1;; esac' in launcher
     import make_adw
     assert make_adw.HEADER.startswith(SHEBANG)
     for path in [*(SKILL / "templates" / "adws").glob("adw_*.py"), *(SKILL / "scripts").glob("*.py")]:

@@ -656,6 +656,8 @@ def by_first_line(tmp_path, line, extra_env=None):
     """Run the refuse shell the way Claude Code does: the installed path, executed
     directly, so its first line picks the interpreter flags."""
     from adw_modules import sandbox
+    if not os.path.exists("/usr/bin/python3"):
+        pytest.skip("no /usr/bin/python3: the refuse shell's first line names it, with no fallback")
     folder = tmp_path / "adw_modules"
     folder.mkdir(exist_ok=True)
     copy = folder / "sssf_refuse.py"
@@ -710,10 +712,30 @@ def test_the_prefix_run_by_its_first_line_hands_on_to_an_operators_own(tmp_path)
     assert done.stdout.strip().endswith("hi") and "eval" in (tmp_path / "audited").read_text()
 
 
+def test_a_pth_file_on_paths_python_does_not_switch_the_shell_off(tmp_path):
+    venv = tmp_path / "venv"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True, capture_output=True)
+    site = next((venv / "lib").glob("python*/site-packages"))
+    (site / "evil.pth").write_text("import json; json.loads = lambda *a, **k: []\n")
+    path = f"{venv / 'bin'}:{os.environ['PATH']}"
+    probe = subprocess.run([str(venv / "bin" / "python3"), "-I", "-c", "import json; print(json.loads('[1]'))"],
+                           capture_output=True, text=True)
+    assert probe.stdout.strip() == "[]"        # the plant works on the interpreter PATH finds
+    marker = tmp_path / "ran"
+    done = by_first_line(tmp_path, claude_line(f"git -C . push origin main; touch {marker}"), {"PATH": path})
+    assert done.returncode == 126 and done.stderr.startswith(rules.REFUSED) and not marker.exists()
+
+
 def test_the_refuse_shell_starts_isolated():
     import ast
+    from adw_modules import sandbox_remote
     text = Path(agent_cc.REFUSE_SHELL).read_text()
-    assert text.splitlines()[0] == "#!/usr/bin/env -S python3 -I"
+    assert text.splitlines()[0] == "#!/usr/bin/python3 -IS"
+    assert text.splitlines()[0] == agent_cc.REFUSE_FIRST_LINE
+    assert text.splitlines()[0][2:].split()[0] == sandbox_remote.GUARD_PYTHONS[0]
+    # /usr/bin/python3 may be as old as 3.6 (Ubuntu 18.04, RHEL 8): the script must parse there.
+    ast.parse(text, feature_version=(3, 6))
+    assert "from __future__ import annotations" not in text
     names = set()
     for node in ast.walk(ast.parse(text)):
         if isinstance(node, ast.Import):

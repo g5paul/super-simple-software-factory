@@ -20,6 +20,10 @@ To run every agent on Claude Code instead of Pi, add `--coding-agent claude_code
 
 To run every agent on Pi signed into a ChatGPT subscription, add `--chatgpt`. The installer stamps `templates/sssf.config.chatgpt.yaml`: the same prompts, purposes, and `writes` as the Pi roster, with gpt-6.1-sol for the planner, builders, and reviewers, and gpt-6.1-terra for the scout and documenter. Sign Pi in first with `pi`, then `/login`, then `openai`, and check it with `pi auth check --provider openai --json`, which must report `"authType": "oauth"`. Set `SSSF_PI_AUTH=subscription` in `.env` so a lapsed sign-in fails the run instead of billing an API key.
 
+### Requirement: a root-owned system Python
+
+Under `sandbox: none`, Claude Code agents need a `/usr/bin/python3` that root owns, with no folder above it that another user can write, whenever the repo has an `on_match: refuse` rule or a protected secret file (a `.env` is enough, so in practice most repos). Without one those agents don't start, and the message says why. Install it with `sudo apt install python3` (Debian, Ubuntu) or `xcode-select --install` (macOS), or run in a VM with `--sandbox`.
+
 ## What gets stamped
 
 `install.py` copies `templates/` into the cwd:
@@ -153,6 +157,18 @@ Run the update the way the repo takes any change: on a short branch cut from the
    `rules.breach` is the check on every agent's stream, and `refusal` is the one that refuses a command before it runs. On a pi roster, the extension `sssf_rules.ts` compiles the same patterns with the `m` flag; run the cases through it under `bun` too if the update changed it. Every line must say `ok`. If a command the repo's rules refused before the update now passes, the update weakened a rule: don't commit. Put the tree back (`git checkout -- .`, and remove any file the update added, by name), and send the hub the failing commands. A rule that was already weak before the update, such as a pattern anchored with `^` that misses the second line, is the repo's to fix in `repo.yaml`, in the update commit; say so in your report.
 5. Commit the update on its own: `git add -A && git commit -m "Update SSSF to skill <sha>"`, with the sha the update printed. A file the update just added (`+`) that you edit straight away, such as `repo.yaml`, can go into this commit with your edit, since it never existed without it.
 6. Run `sh adws/sssf_run.sh adws/adw_quality.py "check after the SSSF update"`. A block reported as `not configured` is still on its placeholder, and checks nothing until you wire it in `quality.py`.
+   A project's own `adws/adw_*.py` must carry the path header right after its docstring, before every import, or it fails with `ModuleNotFoundError: adw_modules` when started through the launcher:
+
+   ```python
+   import sys  # SSSF path header: stays above every other import (tests/test_script_path.py).
+   if __name__ == "__main__":
+       if not sys.flags.safe_path:
+           sys.path.pop(0)                      # started without sssf_run.sh: Python put this folder first
+       import os
+       os.environ.pop("PYTHONSAFEPATH", None)   # sssf_run.sh set it for this process only
+       sys.path.append(os.path.dirname(os.path.realpath(__file__)))
+   ```
+
    To run the skill's own tests too, such as the guard tests after a guard change, run this from `.claude/skills/sssf`: `uv run --python 3.13 --with pytest --with pydantic --with pyyaml --with python-dotenv --with rich pytest tests -q -p no:cacheprovider`. The tests import `adw_modules`, which needs every one of those packages. `--python 3.13` is the Python the hub tests the skill on. Without it, uv picks one from the repo's own pin or `requires-python`, and under 3.10 `test_openshell_gateway.py` can't import `tomllib`. The whole suite takes about 15 minutes, longer than a 10-minute tool call, so run it in the background, or run only the test files the update changed.
    Quality never starts an agent, so it cannot tell you the agents can still sign in. On a Claude Code roster, check that too, with the agents' own environment: `just login-check` (`just sssf login-check` with `mod sssf`). It runs the same check a chain runs before its first agent.
 7. If `repo.yaml` has `sandbox: openshell`, check the image: `podman image exists "$(sh adws/sssf_run.sh .claude/skills/sssf/scripts/openshell_image.py --tag)"` says whether the image this skill needs is built. The tag hashes the Containerfile, so an update can change it. If the image isn't built, tell the engineer to run `just openshell-setup` before the next run; don't run it yourself.

@@ -16,4 +16,7 @@ case "$py" in *"
 "*) refuse "uv printed more than one line.";; esac
 # --no-project: a script with no `# /// script` block would otherwise make uv sync and build
 # the project in the folder (.venv, uv.lock, its build backend).
+# An adw_*.py keeps its own folder off the front of sys.path; its header removes the variable,
+# so nothing the script starts inherits it.
+case "${1##*/}" in adw_*.py) export PYTHONSAFEPATH=1;; esac
 exec uv run --no-config --no-project --python "$py" "$@"

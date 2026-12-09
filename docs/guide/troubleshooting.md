@@ -37,6 +37,14 @@ If Claude moves your account onto usage credits, which bill at API rates, SSSF s
 
 **A run stops with "SSSF checks each Bash call against this repo's refuse rules".** A Claude agent on this machine runs each Bash call through SSSF's refuse shell when the repo has refuse rules or a protected secret file; a `.env` is enough. The shell starts on `/usr/bin/python3`, and SSSF wouldn't start it there: the file is missing or isn't an executable file, it or a folder above it isn't root's or another user can write it, or the first line of `adws/adw_modules/sssf_refuse.py` isn't `#!/usr/bin/python3 -IS`. The message names the path. Install the system Python (Debian or Ubuntu: `sudo apt install python3`; macOS: `xcode-select --install`), or run in a VM with `--sandbox`. No agent started.
 
+**Every recipe stops with "SSSF: uv found no Python 3.11 or later outside the repo".** SSSF's scripts need Python 3.11 or later, and the system Python on Ubuntu 22.04 and Debian 11 is 3.10. Run `uv python install 3.12`, then run the recipe again. A Python in the repo's `.venv` or named by its `.python-version` doesn't count.
+
+**A launch stops with "host_agents: false, and this launch would put its agents on this machine".** The repo keeps every agent in a VM. Use an ADW that takes `--sandbox`, or see [run.md](run.md#keeping-every-agent-in-a-vm) for what still runs.
+
+**A run stops because a Claude Code settings file changed "since the run's first snapshot".** SSSF takes a snapshot of the Claude Code settings when a run starts: `.claude/settings.json` and `.claude/settings.local.json` in the run's folder and the main checkout, `settings.json` in the Claude config folder, and the `env` keys of the global config. Before each agent call it compares them, and any change stops the run, a change you made yourself included. Look at what wrote the file first. Once it's as you want it, delete the snapshot file the message names and relaunch. Leave these files alone while a run is going.
+
+**A run ends with "This run reached its own limit of 4000 processes".** On Linux each run gets a systemd scope that holds it to 4000 processes, so a runaway agent can't exhaust the machine. Other terminals weren't affected. Look in the run's trace for what started so many. `SSSF_TASK_SCOPE=off` turns the scope off.
+
 ## A run that hangs
 
 A hung agent writes no events, so the trace goes quiet instead of red. `SilentStop` catches the hang after 15 minutes. To look sooner:
@@ -73,7 +81,8 @@ A big store also slows agentsh's writes. On 2026-11-11, on a 5.7 GB store, one p
 - the run succeeded;
 - the run's launch branch is checked out;
 - your checkout is clean;
-- the run's worktree has nothing uncommitted.
+- the run's worktree has nothing uncommitted;
+- no `just quality --adw-id` recheck of the run is going.
 
 The message names the one that failed. [run.md](run.md#on-its-own-branch) shows an example.
 

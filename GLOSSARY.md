@@ -31,7 +31,7 @@ SSSF's own checks on every agent, in every run on the host or in a VM: the write
 _Avoid_: text guard (for the whole set), local guard
 
 **Local guard**:
-The optional layer around the base guards for runs on the host, chosen by `local_guard`. `text` means none, so the base guards run alone; `agentsh` means agentsh.
+The optional layer around the base guards for runs on the host, chosen by `local_guard`. `none` means none, so the base guards run alone (`text` is its old name); `agentsh` means agentsh.
 _Avoid_: base guards, sandbox
 
 **Sandbox**:

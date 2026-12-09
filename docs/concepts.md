@@ -28,7 +28,7 @@ The agents in an ADW are separate processes, each with its own system prompt, to
   <img src="../images/08_operator.svg" alt="The engineer's request goes through the operator session's sssf skill and cookbook, which launches an ADW of agent and code phases; every event goes to the trace, which the operator session reads to report status, cost, findings and commits" width="850">
 </p>
 
-You can also start runs yourself, without the operator session. Every ADW is a `just` recipe, or a `uv run` line where there's no recipe, and [run.md](guide/run.md) shows each request both ways.
+You can also start runs yourself, without the operator session. Every ADW is a `just` recipe, and [run.md](guide/run.md) shows each request both ways.
 
 The operator session runs in one of two places:
 
@@ -56,7 +56,7 @@ The skill ships these ADWs, each in `adws/adw_<name>.py`:
 | `adw_tickets` | scout, then for each ticket: build test-first, verify, commit; then two reviews and docs | the feature has a spec and tickets |
 | `adw_trial` | one `adw_simple_sdlc` per roster, then a panel of referees | you want to compare rosters on one request |
 
-Three more scripts manage runs rather than build anything: `adw_kill`, `adw_worktree` for merge, discard and rebase, and `adw_sandbox_usage`.
+Four more scripts manage runs rather than build anything: `adw_kill`, `adw_worktree` for merge, discard and rebase, `adw_sandbox_usage`, and `adw_export`, which puts a feature's product changes on a branch for upstream.
 
 `adw_guard_change` is the hub's guard-change chain, for changes to guard code. It plans, builds, verifies and commits like the others, and adds a bypass review against the old code. It lives only in this repo, and an install never copies it.
 

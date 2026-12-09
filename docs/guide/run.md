@@ -58,7 +58,7 @@ The session picks an ADW from what you ask for, or you can name one. To run it y
 | a feature with a spec and tickets | `/sssf build the case-convert tickets` | `just tickets .scratch/<feature>/` |
 | two rosters on one request | `/sssf race main and chatgpt on adding a /health endpoint` | `just trial "..." main chatgpt` |
 
-To make it a worktree run, add "on its own branch" to the request, or `--worktree` to the recipe. A prompt can be a string or a path to a Markdown file.
+To make it a worktree run, add "on its own branch" to the request, or `--worktree` to a recipe that takes it ([the list](#on-its-own-branch)). A prompt can be a string or a path to a Markdown file.
 
 For a bug fix, a rename, or a change that follows an existing pattern, use `just simple-sdlc`. For a new mode, a new file format, or work that splits into slices you can check one at a time, use tickets. [choose_a_flow.md](../../.claude/skills/sssf/cookbooks/choose_a_flow.md) has the two questions that decide it.
 
@@ -114,7 +114,8 @@ merged sssf/8b8c596c into master (fast-forward), now at 085a13e; removed its wor
 - the run succeeded;
 - you have its launch branch checked out;
 - your checkout is clean;
-- the run's worktree holds nothing uncommitted.
+- the run's worktree holds nothing uncommitted;
+- no `just quality --adw-id` recheck of the run is going.
 
 In this run, a stray file in the worktree stopped the merge:
 
@@ -348,9 +349,21 @@ just kill <adw_id>     # stop the chain first, so it can't retry, then its agent
 
 A killed run marks itself `fail` in the trace. In Claude Code, "stop run a1b2c3d4" does the same. [watch.md](watch.md) shows how to follow a run while it goes.
 
+## Keeping every agent in a VM
+
+With `host_agents: false` in `repo.yaml`, SSSF refuses at launch anything that would put an agent on this machine:
+
+- `--sandbox none`, and an ADW that takes no `--sandbox`: `demo`, `prompt`, `scout`, `plan`, `plan-build`, `build` and the rest;
+- a resume of a run that started on this machine;
+- every trial, because its reviewers work on this machine;
+- `just rebase`, which runs `worktree_setup` and your checks on the run's code;
+- `just quality` on a run's code: in its worktree, on its `sssf/...` branch, or with `--adw-id` naming a run that worked on this machine.
+
+`merge`, `discard`, `kill`, the trace recipes, and `just quality` on your own branch still work. `just quality "<why>" --adw-id <id>` rechecks a VM run in a new VM. The setting needs `sandbox: openshell`, `vercel` or `e2b`. [config.md](../../.claude/skills/sssf/references/config.md#keeping-every-agent-in-the-vm-host_agents) gives the details and what it doesn't close.
+
 ## Every recipe
 
-`just` with no arguments lists the recipes. Each wraps one line, which you can run yourself when `just` isn't there. In a repo that loads SSSF as a module, put `sssf` before each name, as in `just sssf sdlc`.
+`just` with no arguments lists the recipes. Each wraps one line. Without `just`, start the ADW through SSSF's launcher, `sh adws/sssf_run.sh adws/adw_<name>.py ...`. A bare `uv run` of the script reads the repo's uv config, `.python-version` and `.venv`, which the launcher skips. In a repo that loads SSSF as a module, put `sssf` before each name, as in `just sssf sdlc`.
 
 | Recipe | What it does | Runs |
 |---|---|---|
@@ -373,6 +386,7 @@ A killed run marks itself `fail` in the trace. In Claude Code, "stop run a1b2c3d
 | `e2b-template` | SSSF's E2B VM template, once per team | `scripts/e2b_template.py` |
 | `sandbox-usage` | what VM runs used of the free allowances | `adw_sandbox_usage.py` |
 | `agentsh-install` | this repo's agentsh policy, and the `sudo` lines to install it | the hub's `scripts/agentsh_install.py` |
+| `export` | a local branch, `export/<name>`, on `upstream/main` with only a feature's product changes; see [Send a feature upstream](../../.claude/skills/sssf/cookbooks/run_adw.md#send-a-feature-upstream) | `adw_export.py` |
 | `sssf-update`, `take`, `keep` | update to a newer skill, and settle a flagged file | `scripts/install.py --update` |
 
 `container`, `openshell-setup`, `e2b-template` and `agentsh-install` refuse inside a run, because they're the engineer's to run.

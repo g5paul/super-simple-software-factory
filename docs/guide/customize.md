@@ -88,6 +88,8 @@ SSSF prices each call from `adws/adw_modules/prices.json`, and a run warns about
 
 Most repos set a few keys: `merge`, `max_worktree_runs`, `worktree_setup`, and the two cost caps `max_live_cost` and `max_daily_cost`. The config reference's [table of `repo.yaml` settings](../../.claude/skills/sssf/references/config.md#repo-settings-in-repoyaml) gives every key, its default and what it does.
 
+`host_agents: false` keeps every agent in a VM. [run.md](run.md#keeping-every-agent-in-a-vm) lists what it refuses.
+
 To cap every repo on the host together, write `max_daily_cost: 40.00`, with your own number, in `~/.config/sssf/limits.yaml`.
 
 ### Rules for every agent
@@ -148,8 +150,8 @@ Pi agents can load TypeScript extensions from `adws/adw_data/harness_engineering
 
 The hub is built to be cut down. These parts serve only the hub, and you can delete them in your fork:
 
-- the guard-change chain, which reviews changes to SSSF's own guard code: `adws/adw_guard_change.py`, `.claude/agents/bypass-reviewer.md`, `adws/tests/test_guard_change.py`, `docs/designs/hub-guard-chain.md`, the guard section of `CLAUDE.md`, and the run specs it left in `specs/`;
-- the hub's read-only reports on its projects: `adws/check_projects.py`, `adws/levers.py`, `adws/features.py`, and their tests `adws/tests/test_check_projects.py`, `adws/tests/test_levers.py` and `adws/tests/test_features.py`;
+- the guard-change chain, which reviews changes to SSSF's own guard code: `adws/adw_guard_change.py`, `.claude/agents/bypass-reviewer.md`, `adws/tests/test_guard_change.py`, `adws/tests/test_guard_paths.py`, `docs/designs/hub-guard-chain.md`, the guard section of `CLAUDE.md`, and the run specs it left in `specs/`;
+- the hub's read-only reports on its projects: `adws/check_projects.py`, `adws/levers.py`, `adws/features.py`, `adws/phase_times.py`, and their tests `adws/tests/test_check_projects.py`, `adws/tests/test_levers.py`, `adws/tests/test_features.py` and `adws/tests/test_phase_times.py`;
 - `local.just`, the hub's recipes for those reports and the guard-change chain;
 - `docs/projects.md`, the repos this hub runs;
 - `docs/sssf.md`, how the hub runs SSSF on itself;

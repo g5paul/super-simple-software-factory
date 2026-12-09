@@ -19,11 +19,12 @@ The last column is the version on the machine where SSSF is built and tested, a 
 | Tool | Why | Check | Tested |
 |---|---|---|---|
 | [uv](https://docs.astral.sh/uv/) | runs every ADW | `uv --version` | 0.10.3 |
+| Python 3.11 or later | every ADW. SSSF's launcher runs each script on the first one `uv python find --system` finds outside the repo, and one uv installed counts. Ubuntu 22.04 and Debian 11 ship 3.10: run `uv python install 3.12` | `uv python find --system '>=3.11'` | 3.12.3 |
 | git 2.32 or later | branches, worktrees, commits | `git --version` | 2.43.0 |
 | sqlite3 | reading the trace by hand | `sqlite3 --version` | 3.45.1 |
-| python3 at `/usr/bin/python3` | the billing check below, `container/run.sh`, and the shell that checks each Bash call of a Claude agent on this machine. That shell starts only on a `/usr/bin/python3` that root owns, with no folder above it that another user can write. A Python only you installed, such as uv's or pyenv's, doesn't count | `ls -l /usr/bin/python3` shows `root` | 3.12.3 |
+| python3 at `/usr/bin/python3` | every `just` recipe, which loads `.env` with the `python3` on `PATH` (3.9 or later); the billing check below, `container/run.sh`, and the shell that checks each Bash call of a Claude agent on this machine. That shell starts only on a `/usr/bin/python3` that root owns, with no folder above it that another user can write. A Python only you installed, such as uv's or pyenv's, doesn't count | `ls -l /usr/bin/python3` shows `root` | 3.12.3 |
 | rsync | `just sssf-update` | `rsync --version` | 3.2.7 |
-| [just](https://github.com/casey/just) | the recipes in this guide. Without it, run the line each recipe wraps | `just --version` | 1.59.0 |
+| [just](https://github.com/casey/just) | the recipes in this guide. Without it, start each ADW with `sh adws/sssf_run.sh adws/adw_<name>.py` | `just --version` | 1.59.0 |
 | [Claude Code](https://docs.claude.com/en/docs/claude-code) | the [operator session](../concepts.md#the-operator-session), and the agents on a Claude roster | `claude --version`, then `claude auth status` | 2.1.321 |
 | [pi](https://github.com/earendil-works/pi) | the agents on a ChatGPT or API-key roster | `pi --version` | 1.4.0 |
 | Node.js 22 or later | pi | `node --version` | 24.11.1 |

@@ -48,7 +48,7 @@ from typing import Callable, Optional
 from . import account, agentsh_guard, budget, prices, rules, sandbox, session_files, silence, utils
 from .agent_pi import ToolCallTracker as _PiToolCallTracker
 from .data_types import AgentRequest, AgentResult, UsageBreakdown
-from .sandbox_remote import VM_SH
+from .sandbox_remote import GUARD_PYTHONS, VM_SH
 from .utils import agent_env, mark_agent, operator_env
 
 # In a VM only this value's file name crosses. When it is `claude`, `Remote.start` runs the `claude` it
@@ -179,21 +179,98 @@ def child_env(agent_name: str = "", adw_id: str = "", allowed=(), *, guard=None,
 
 # SSSF's refusing shell for agent_rules marked `on_match: refuse` (rules.py).
 REFUSE_SHELL = Path(__file__).with_name("sssf_refuse.py")
+# Its first line names one interpreter; no PATH lookup, and root must own it.
+REFUSE_PYTHON = GUARD_PYTHONS[0]
+REFUSE_FIRST_LINE = f"#!{REFUSE_PYTHON} -IS"
+
+
+def refuse_python_problem(python: str) -> str | None:
+    """Why `python` isn't an interpreter only root can change, or None.
+
+    Walks the path from `/` one component at a time, following every link (at
+    most 40). Each folder walked through and the file reached must be owned by
+    uid 0 with no group or other write bit; the file must be a regular file with
+    an exec bit. A link needs no check of its own: the folder holding it was
+    checked. Starts no program."""
+    def bad(path: str, st: os.stat_result) -> str | None:
+        if st.st_uid != 0:
+            return f"{path} is owned by uid {st.st_uid}"
+        if st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+            return f"{path} is writable by group or others"
+        return None
+
+    cur = "/"
+    problem = bad(cur, os.lstat(cur))
+    if problem:
+        return problem
+    parts = [p for p in python.split("/") if p]
+    links = 0
+    while parts:
+        name = parts.pop(0)
+        if name == ".":
+            continue
+        if name == "..":
+            cur = os.path.dirname(cur)
+            continue
+        path = os.path.join(cur, name)
+        try:
+            st = os.lstat(path)
+        except OSError:
+            return f"{path} is missing"
+        if stat.S_ISLNK(st.st_mode):
+            links += 1
+            if links > 40:
+                return f"{python} is a loop of links"
+            target = os.readlink(path)
+            if target.startswith("/"):
+                cur = "/"
+            parts = [p for p in target.split("/") if p] + parts
+            continue
+        problem = bad(path, st)
+        if problem:
+            return problem
+        if parts:
+            if not stat.S_ISDIR(st.st_mode):
+                return f"{path} is not a folder"
+            cur = path
+        elif not stat.S_ISREG(st.st_mode) or not st.st_mode & 0o111:
+            return f"{path} is not an executable file"
+    return None
 
 
 def _with_refusals(env: dict[str, str], refuse_rules: list[dict], tree) -> dict[str, str]:
-    """Run every Bash call through sssf_refuse.py when the repo has refuse rules.
+    """Run every Bash call through sssf_refuse.py when the repo has refuse rules
+    or a protected secret file (SSSF's built-in secret-file rule is one).
     Claude Code takes the prefix as one path, not a command line, and a prefix
     it can't run fails every call, so the tree installs it first and the
     prefix is the path install returns. In a VM that is the tree's launcher,
     which runs the protected script on a fixed `python3 -I`; the agent can't
     write it on OpenShell, and can't without `sudo` on Vercel and E2B. Under
     `sandbox: none` it is this machine's own sssf_refuse.py, started by
-    its first line, `env -S python3 -I`, so nothing beside it or on
-    `PYTHONPATH` loads first, and agentsh is the guard there. An operator's own
-    prefix still runs after SSSF's on this machine."""
+    its first line, `/usr/bin/python3 -IS`, so nothing beside it, on
+    `PYTHONPATH` or in site-packages loads, and agentsh is the guard there. The
+    call is refused when that Python isn't owned by root, with no folder above
+    it another user can write, for the repo's refuse rules and the built-in
+    secret-file rule alike. An operator's own prefix still runs after SSSF's
+    on this machine."""
     if not refuse_rules:
         return env
+    if tree is sandbox.LOCAL:
+        problem = refuse_python_problem(REFUSE_PYTHON)
+        if problem is None:
+            try:
+                first = Path(REFUSE_SHELL).read_text().splitlines()[0]
+            except (OSError, IndexError):
+                first = ""
+            if first != REFUSE_FIRST_LINE:
+                problem = f"the first line of {REFUSE_SHELL} is not {REFUSE_FIRST_LINE}"
+        if problem:
+            raise sandbox.SandboxFailed(
+                "SSSF checks each Bash call against this repo's refuse rules and its secret-file rule "
+                f"(a .env is enough to have one) on {REFUSE_PYTHON}, which must be owned by root with no "
+                f"folder above it that another user can write: {problem}. Install the system Python "
+                "(Debian/Ubuntu: `sudo apt install python3`; macOS: `xcode-select --install`), or run in "
+                "a VM with `--sandbox`. No agent started.")
     shell = str(tree.install(REFUSE_SHELL))
     env["SSSF_REFUSE_RULES"] = json.dumps(refuse_rules)
     previous = env.get("CLAUDE_CODE_SHELL_PREFIX")

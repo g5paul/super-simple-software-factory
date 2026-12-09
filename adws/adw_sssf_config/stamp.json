@@ -9,15 +9,15 @@
       "source": "githooks/pre-push"
     },
     "adws/adw_build.py": {
-      "sha256": "717aefdd799609c8a4ddd76ff61dc59c80874ffd39ee4bb1a73839e87fe3d618",
+      "sha256": "5a60209b4d201e50a8b73f39ab6fed06e09c48da4ca677456d1c3d63e18c5b84",
       "source": "adws/adw_build.py"
     },
     "adws/adw_build_review.py": {
-      "sha256": "c2f4188d0bd5c23cae8ba350cebe1c0884e902fac233fdb5eb0c5f3cee5bc6df",
+      "sha256": "6b82579b038eb495f81d729a351ac2e59c11d29bcf87684559d93ab3c2ffcabc",
       "source": "adws/adw_build_review.py"
     },
     "adws/adw_build_test.py": {
-      "sha256": "b4e534a0024a64c6affcf4738c274aa183373afaa3f9b5b7614b539653a9e51d",
+      "sha256": "9b535e988c31b28587557c91419f341439d145d41bdbc3d890cf65b2cc75feb9",
       "source": "adws/adw_build_test.py"
     },
     "adws/adw_data/harness_engineering/subagents.ts": {
@@ -101,15 +101,15 @@
       "source": "prompt_engineering/ticket_builder/user.md"
     },
     "adws/adw_document.py": {
-      "sha256": "d30bf67ef3da50c93f2b4e5e104891ff814bb22a7f5fd289bac5dec52d71b1d2",
+      "sha256": "5de264e32cba4523b23e727ea275585a229e996e9f2427addc49cc84add2bb11",
       "source": "adws/adw_document.py"
     },
     "adws/adw_export.py": {
-      "sha256": "da4a6f43b4e3b5f598929acbab0efca4922cef3e85600e9e2d5c4a31a6384633",
+      "sha256": "198d8a42ab44435217ee960583aea8a5f8811d7a84238c3751e26eea515e5bc0",
       "source": "adws/adw_export.py"
     },
     "adws/adw_kill.py": {
-      "sha256": "58ded056a335594f849da55d701ea37d1e8d7582b2a0cc924ba3b8f7adec8aec",
+      "sha256": "4c21a174ddb747d7459051ec1140b9e5be773e1e84d36cc9aff6baa1002db32c",
       "source": "adws/adw_kill.py"
     },
     "adws/adw_modules/__init__.py": {
@@ -121,7 +121,7 @@
       "source": "adws/adw_modules/account.py"
     },
     "adws/adw_modules/agent_cc.py": {
-      "sha256": "95b64226925129e904e09888f5b02c6906aeda9d2d724d414807c1dfe5d8dae8",
+      "sha256": "ce2ad99b25f5c88807d4e9b3684838047ecc715ebc2da3caffe8b14f75e54054",
       "source": "adws/adw_modules/agent_cc.py"
     },
     "adws/adw_modules/agent_pi.py": {
@@ -257,7 +257,7 @@
       "source": "adws/adw_modules/sssf_obs_relay.cjs"
     },
     "adws/adw_modules/sssf_refuse.py": {
-      "sha256": "f0673910ac5d8cad497c33400df64132facd2aca72be74c3c36cf929dc8a80e3",
+      "sha256": "3943e6081d9ef0a8827e195b0e86cf997843de32dda4a4e81f11aa99d15596fb",
       "source": "adws/adw_modules/sssf_refuse.py"
     },
     "adws/adw_modules/sssf_rules.ts": {
@@ -289,39 +289,39 @@
       "source": "adws/adw_modules/worktree.py"
     },
     "adws/adw_plan.py": {
-      "sha256": "ba5bc62fbd0787af9b9d4144ee6216ff4d28573ac31609aed2616c34d8415d86",
+      "sha256": "b9a744e4bfe506f0c95d1f8d02c8fca1c2e4fcd06c4989bc7191c0652315317d",
       "source": "adws/adw_plan.py"
     },
     "adws/adw_plan_build.py": {
-      "sha256": "e9313d937baafaa3a8b6232ff4c3ed266d0125728d01af78df45819b594c07bb",
+      "sha256": "31c1b63ece4489c769161f30082e7f2e4928c50e7489af8bd73ae8221e5a4c38",
       "source": "adws/adw_plan_build.py"
     },
     "adws/adw_plan_build_test.py": {
-      "sha256": "a72511dcf850c7bed3d95ee0d6387fb680197549a1911d39e6df0bba201c541c",
+      "sha256": "c43e5cea228829e7a9e2f9b6f4c4297e789604d2563df358db1104d183e7c68c",
       "source": "adws/adw_plan_build_test.py"
     },
     "adws/adw_plan_build_test_quality.py": {
-      "sha256": "97dc62796e264e952236be76600d7fe05e152792c26a7edceb185ca47e556c36",
+      "sha256": "ab6e84bc604af320421023d3d4596a4703d1aee9f8fd401111440d5f3d79496c",
       "source": "adws/adw_plan_build_test_quality.py"
     },
     "adws/adw_prompt.py": {
-      "sha256": "077159eb9502b3684cfeb18e154f2850a0034bd01d1e23d7feec78505fccd22e",
+      "sha256": "783747f5757de1e77a6164059c670d1fa6ab79ab39693e95f7e9fcf86710861b",
       "source": "adws/adw_prompt.py"
     },
     "adws/adw_quality.py": {
-      "sha256": "7a270453ff6380ac581fc929a6774e76aacd181ff6b1e9f70173b8ad93296a55",
+      "sha256": "822cd284f0b011ab3e00a08482bfa316e65f1cc8faa6b5e6b18e8ef0b74feb66",
       "source": "adws/adw_quality.py"
     },
     "adws/adw_sandbox_usage.py": {
-      "sha256": "21d53a7d6a971d9e8adde13bc2b9f0040605b75fb4d10c733ff8fe8e8e902543",
+      "sha256": "9abe41743f9463bd86bffc293554f1cedccedd66f7ab55c555e14ebf6e55d046",
       "source": "adws/adw_sandbox_usage.py"
     },
     "adws/adw_scout.py": {
-      "sha256": "167589a9c0b0521bf7a124de3fa6416c7a6a91877b918f2a92949c6ca7cace48",
+      "sha256": "ee7eb1f2c4ebbfa3b7d4ade0f8e0e91818be2b4075b53819d8c779273787d715",
       "source": "adws/adw_scout.py"
     },
     "adws/adw_simple_sdlc.py": {
-      "sha256": "79a1dac2755bcd7af183ba9fdcfe0fe6f0f77ed6c07704e8b92c08d12bd76713",
+      "sha256": "86cf781dc3d3f4794b45e06b26405fb25e35efd967af816c87f487e503fc25bf",
       "source": "adws/adw_simple_sdlc.py"
     },
     "adws/adw_sssf_config/repo.yaml": {
@@ -333,19 +333,19 @@
       "source": "sssf.config.claude_code.yaml"
     },
     "adws/adw_tickets.py": {
-      "sha256": "06fb2fe224c918a60b8d156f7d3edb6e88353d01268fac76ac31c09f213262a7",
+      "sha256": "97cf39031d8a4c76a0046e7d1ad83611c77ac12fa83a4a2ee4c9f354f3107382",
       "source": "adws/adw_tickets.py"
     },
     "adws/adw_trial.py": {
-      "sha256": "860eccb4e2af8755b5a16601595f0795be0dbdd80f916ddb518fdfae145d3cdf",
+      "sha256": "b878ea8008b9f771dba9f3dc5d252b0c76d32c2351eace95837d8fd5e0a75909",
       "source": "adws/adw_trial.py"
     },
     "adws/adw_worktree.py": {
-      "sha256": "29f8f4978730b06714d32e2747b2a9e81cd9976fe075f265a97636d0f7eb17c2",
+      "sha256": "746d8ed094ed9ec8c29f9f5012d4f61977c8e931cc3e315aeeba5f8a8372b841",
       "source": "adws/adw_worktree.py"
     },
     "adws/sssf_run.sh": {
-      "sha256": "3111caf626aa0af3054c06605be8f934bb27a40aa1cf5127055009ff415c3991",
+      "sha256": "1555cccf3db2c4eecbcc06a53fed468d28f0df82e0ff9e10370b7c53c721d9d8",
       "source": "adws/sssf_run.sh"
     },
     "justfile": {
@@ -353,5 +353,5 @@
       "source": "justfile"
     }
   },
-  "skill": "69bc2e3"
+  "skill": "1b11298"
 }

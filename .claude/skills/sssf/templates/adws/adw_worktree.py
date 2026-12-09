@@ -31,7 +31,12 @@ if __name__ == "__main__":
         sys.path.pop(0)                      # started without sssf_run.sh: Python put this folder first
     import os
     os.environ.pop("PYTHONSAFEPATH", None)   # sssf_run.sh set it for this process only
-    sys.path.append(os.path.dirname(os.path.realpath(__file__)))
+    import importlib.util                    # adws/ is never on sys.path: adw_modules loads by its path
+    _sssf_dir = os.path.join(os.path.dirname(os.path.realpath(__file__)), "adw_modules")
+    _sssf_spec = importlib.util.spec_from_file_location(
+        "adw_modules", os.path.join(_sssf_dir, "__init__.py"), submodule_search_locations=[_sssf_dir])
+    sys.modules["adw_modules"] = importlib.util.module_from_spec(_sssf_spec)
+    _sssf_spec.loader.exec_module(sys.modules["adw_modules"])
 
 import argparse
 import sys

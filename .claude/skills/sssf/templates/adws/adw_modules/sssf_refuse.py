@@ -1,4 +1,4 @@
-#!/usr/bin/env -S python3 -I
+#!/usr/bin/python3 -IS
 """SSSF's refuse mode for a repo's agent_rules, and SSSF's built-in secret-file rule, on Claude Code agents.
 
 Claude Code agents run with --safe-mode, which ignores every hook, so the pi
@@ -13,11 +13,16 @@ to stderr, the script exits 126 and nothing runs. The agent reads "Exit code
 else runs as Claude Code meant it to, through an operator's own prefix if
 they had one (SSSF_NEXT_SHELL_PREFIX).
 
-Under `sandbox: none` Claude Code runs this file by its first line, which
-starts Python with -I, so this script's folder, the working folder, the PYTHON*
-variables and the user's site-packages are never on the path, and a json.py
-beside this file can't stand in for json. In a VM the launcher passes -I
-itself. The script imports only the standard library and must stay that way.
+Under `sandbox: none` Claude Code runs this file by its first line, which names
+/usr/bin/python3, not whatever PATH finds, and agent_cc refuses to start an agent
+unless root owns that file and every folder above it. -I keeps this script's
+folder, the working folder and the PYTHON* variables off the path, so a json.py
+beside this file can't stand in for json. -S skips `site`, so no site-packages
+and no .pth file loads, the interpreter's own included. What they don't keep
+out: the system Python's own standard library, which root (or sudo) can change,
+and anything the command itself does once it passes. In a VM the launcher picks
+the interpreter and passes -I itself. The script imports only the standard
+library and must stay that way.
 
 SSSF's stream check counts this script's refusal by its text, since Claude
 Code's stream gives it the same result as a command that printed it and exited
@@ -39,8 +44,6 @@ the backstop either way. SSSF's built-in secret-file rule comes marked
 `builtin`, and its refusal names it as SSSF's.
 """
 
-from __future__ import annotations
-
 import json
 import os
 import re
@@ -57,14 +60,14 @@ CONTINUATION = re.compile(r"(?<!\\)\\+\n")   # rules._CONTINUATION, and the same
 CONTINUATION_TABS = re.compile(r"(?<!\\)\\+\n\t*")   # rules._CONTINUATION_TABS, and the same in sssf_rules.ts
 
 
-def _unquote(word: str) -> str | None:
+def _unquote(word):
     try:
         return " ".join(shlex.split(word))
     except ValueError:
         return None
 
 
-def commands(line: str) -> list[str]:
+def commands(line):
     """The agent's own command inside Claude Code's shell line or, for a line
     in another shape, the whole line and every eval argument in it."""
     found = EVAL.search(line)
@@ -75,7 +78,7 @@ def commands(line: str) -> list[str]:
     return [line, *filter(None, (_unquote(m.group(1)) for m in ANY_EVAL.finditer(line)))]
 
 
-def refusal(line: str, rules: list[dict]) -> str | None:
+def refusal(line, rules):
     texts = [*commands(line), *commands(CONTINUATION.sub("", line)), *commands(CONTINUATION_TABS.sub("", line))]
     for rule in rules:
         for pattern in rule.get("forbid") or []:
@@ -91,7 +94,7 @@ def refusal(line: str, rules: list[dict]) -> str | None:
     return None
 
 
-def main(argv: list[str]) -> int:
+def main(argv):
     line = argv[1] if len(argv) > 1 else ""
     try:
         rules = json.loads(os.environ.get("SSSF_REFUSE_RULES") or "[]")

@@ -10,6 +10,14 @@ Usage:
 Phases: engineer(request) -> <agent>
 """
 
+import sys  # SSSF path header: stays above every other import (tests/test_script_path.py).
+if __name__ == "__main__":
+    if not sys.flags.safe_path:
+        sys.path.pop(0)                      # started without sssf_run.sh: Python put this folder first
+    import os
+    os.environ.pop("PYTHONSAFEPATH", None)   # sssf_run.sh set it for this process only
+    sys.path.append(os.path.dirname(os.path.realpath(__file__)))
+
 import argparse
 import sys
 

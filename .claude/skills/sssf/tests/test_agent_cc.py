@@ -525,6 +525,103 @@ def test_a_copy_without_the_exec_bit_gets_it_back(tmp_path, monkeypatch):
     assert os.access(script, os.X_OK)
 
 
+SYSTEM_PYTHON = "/usr/bin/python3"
+needs_system_python = pytest.mark.skipif(not os.path.exists(SYSTEM_PYTHON), reason="no /usr/bin/python3")
+
+
+@needs_system_python
+def test_a_root_owned_python_has_no_problem():
+    assert agent_cc.refuse_python_problem(SYSTEM_PYTHON) is None
+
+
+@needs_system_python
+def test_a_user_owned_link_or_copy_is_a_problem(tmp_path):
+    link = tmp_path / "python3"
+    link.symlink_to(SYSTEM_PYTHON)
+    assert agent_cc.refuse_python_problem(str(link))   # /tmp, or the folder holding the link, is not root's
+    copy = tmp_path / "copy"
+    copy.write_bytes(Path(os.path.realpath(SYSTEM_PYTHON)).read_bytes())
+    copy.chmod(0o755)
+    assert agent_cc.refuse_python_problem(str(copy))
+
+
+def test_a_missing_python_or_a_link_loop_is_a_problem(tmp_path, monkeypatch):
+    import stat as st
+    assert "missing" in (agent_cc.refuse_python_problem("/usr/bin/no-such-python3") or "")
+    assert agent_cc.refuse_python_problem(str(tmp_path / "nope"))
+    # A loop of links under a root-owned "/", faked so the test needs no writable root.
+    def lstat(path):
+        mode = st.S_IFDIR | 0o755 if path == "/" else st.S_IFLNK | 0o777
+        return os.stat_result((mode, 0, 0, 1, 0, 0, 0, 0, 0, 0))
+    monkeypatch.setattr(os, "lstat", lstat)
+    monkeypatch.setattr(os, "readlink", lambda path: "/b" if path == "/a" else "/a")
+    assert "loop" in agent_cc.refuse_python_problem("/a")
+
+
+def user_python(tmp_path, monkeypatch):
+    from adw_modules import agentsh_guard
+    folder = tmp_path / "pybin"
+    folder.mkdir()
+    python = folder / "python3"
+    python.write_text("#!/bin/sh\nexit 0\n")
+    python.chmod(0o755)
+    monkeypatch.setattr(agent_cc, "REFUSE_PYTHON", str(python))
+    monkeypatch.setenv("PATH", str(folder))
+    monkeypatch.setattr(agentsh_guard, "start", lambda *a, **k: pytest.fail("the agent started"))
+    return python
+
+
+def test_no_start_on_a_user_owned_python(tmp_path, monkeypatch):
+    from adw_modules import sandbox
+    python = user_python(tmp_path, monkeypatch)
+    with pytest.raises(sandbox.SandboxFailed) as refused:
+        agent_cc.run(request(tmp_path, refuse_rules=RULES))
+    assert str(python) in str(refused.value) and "Install the system Python" in str(refused.value)
+
+
+def test_the_built_in_secret_file_rule_alone_runs_the_check(tmp_path, monkeypatch):
+    from adw_modules import sandbox
+    user_python(tmp_path, monkeypatch)
+    built_in = secret_files.shell_rule([".env"])
+    listed = rules.refusing([built_in], builtin=built_in)
+    assert len(listed) == 1 and listed[0]["builtin"] is True
+    with pytest.raises(sandbox.SandboxFailed, match="secret-file rule"):
+        agent_cc.run(request(tmp_path, refuse_rules=listed))
+
+
+@needs_system_python
+def test_the_built_in_rule_on_a_root_owned_python_starts_the_agent(tmp_path, fake, monkeypatch):
+    monkeypatch.delenv("CLAUDE_CODE_SHELL_PREFIX", raising=False)
+    fake(FIXTURES / "cc_turn1.jsonl")
+    built_in = secret_files.shell_rule([".env"])
+    agent_cc.run(request(tmp_path, refuse_rules=rules.refusing([built_in], builtin=built_in)))
+    assert fake.log()[0]["refuse"][0] == str(agent_cc.REFUSE_SHELL)
+
+
+def test_no_refuse_rules_runs_no_check(tmp_path, fake, monkeypatch):
+    fake(FIXTURES / "cc_turn1.jsonl")
+    monkeypatch.setattr(agent_cc, "REFUSE_PYTHON", str(tmp_path / "nope"))
+    agent_cc.run(request(tmp_path))
+    assert fake.log()
+
+
+def test_a_refuse_shell_with_another_first_line_is_refused(tmp_path, monkeypatch):
+    from adw_modules import sandbox
+    old = tmp_path / "sssf_refuse.py"
+    old.write_text(agent_cc.REFUSE_SHELL.read_text().replace(agent_cc.REFUSE_FIRST_LINE,
+                                                              "#!/usr/bin/env -S python3 -I", 1))
+    old.chmod(0o755)
+    monkeypatch.setattr(agent_cc, "REFUSE_SHELL", old)
+    with pytest.raises(sandbox.SandboxFailed, match="first line"):
+        agent_cc.run(request(tmp_path, refuse_rules=RULES))
+
+
+def test_a_vm_tree_is_not_checked(monkeypatch, tmp_path):
+    monkeypatch.setattr(agent_cc, "REFUSE_PYTHON", str(tmp_path / "nope"))
+    tree = SimpleNamespace(install=lambda p: "/usr/local/share/sssf/sssf_refuse.py")
+    assert agent_cc._with_refusals({}, RULES, tree)["CLAUDE_CODE_SHELL_PREFIX"].endswith("sssf_refuse.py")
+
+
 # ── Claude Code's own denials ────────────────────────────────────────────────
 
 DENIED_TEXT = "Permission to use Bash with command cat .env has been denied."

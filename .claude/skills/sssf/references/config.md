@@ -593,9 +593,10 @@ engineer's next session. `local.just` is imported by the justfile, so its
 `set shell` runs every recipe. Each shipped ADW script
 puts `adws/` last on `sys.path` (the launcher sets `PYTHONSAFEPATH=1` for an
 `adw_*.py`, and the script's header removes it, so nothing a run starts inherits
-it, and puts the folder last), so a module there no longer stands in for the
-standard library or a dependency. A name that is in neither still resolves from
-`adws/`, and a script in `adws/` without the header, or one not named
+it, and puts the folder last), so a module there no longer replaces a standard
+library module or a dependency that is installed. A name that is in neither still resolves from
+`adws/`, and the standard library asks for some on Linux (`nt`, `_winapi`, `msvcrt`), so a
+file with one of those names there still runs in the ADW process, and a script in `adws/` without the header, or one not named
 `adw_*.py`, still has its folder first. Claude Code and pi load `.claude/`, `.pi/`
 and `.mcp.json`. A repo whose own `justfile` holds product recipes
 unlocks it by naming `justfile` in the builder's `writes`, beside `**`:

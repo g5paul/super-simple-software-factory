@@ -35,6 +35,8 @@ A stop ends the run before a call that would go over a limit. SSSF keeps the wor
 
 If Claude moves your account onto usage credits, which bill at API rates, SSSF stops instead of spending them. If you want runs to spend credits, set `defaults.rate_limit_stop: null`.
 
+**A run stops with "SSSF checks each Bash call against this repo's refuse rules".** A Claude agent on this machine runs each Bash call through SSSF's refuse shell. That happens when the repo has refuse rules, and a `.env` is enough for one. The shell starts on `/usr/bin/python3`, and SSSF wouldn't start it there. Either the file is missing, or it or a folder above it isn't owned by root, or another user can write to it. The message names the path. Install the system Python (Debian or Ubuntu: `sudo apt install python3`; macOS: `xcode-select --install`), or run in a VM with `--sandbox`. No agent started.
+
 ## A run that hangs
 
 A hung agent writes no events, so the trace goes quiet instead of red. `SilentStop` catches the hang after 15 minutes. To look sooner:

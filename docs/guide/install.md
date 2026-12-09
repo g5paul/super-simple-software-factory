@@ -21,7 +21,7 @@ The last column is the version on the machine where SSSF is built and tested, a 
 | [uv](https://docs.astral.sh/uv/) | runs every ADW | `uv --version` | 0.10.3 |
 | git 2.32 or later | branches, worktrees, commits | `git --version` | 2.43.0 |
 | sqlite3 | reading the trace by hand | `sqlite3 --version` | 3.45.1 |
-| python3 | the billing check below, and `container/run.sh` | `python3 --version` | 3.12.3 |
+| python3 at `/usr/bin/python3` | the billing check below, `container/run.sh`, and the shell that checks each Bash call of a Claude agent on this machine. That shell starts only on a `/usr/bin/python3` that root owns, with no folder above it that another user can write. A Python only you installed, such as uv's or pyenv's, doesn't count | `ls -l /usr/bin/python3` shows `root` | 3.12.3 |
 | rsync | `just sssf-update` | `rsync --version` | 3.2.7 |
 | [just](https://github.com/casey/just) | the recipes in this guide. Without it, run the line each recipe wraps | `just --version` | 1.59.0 |
 | [Claude Code](https://docs.claude.com/en/docs/claude-code) | the [operator session](../concepts.md#the-operator-session), and the agents on a Claude roster | `claude --version`, then `claude auth status` | 2.1.321 |

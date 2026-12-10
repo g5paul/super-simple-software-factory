@@ -39,6 +39,8 @@ If Claude moves your account onto usage credits, which bill at API rates, SSSF s
 
 **Every recipe stops with "SSSF: uv found no Python 3.11 or later outside the repo".** SSSF's scripts need Python 3.11 or later, and the system Python on Ubuntu 22.04 and Debian 11 is 3.10. Run `uv python install 3.12`, then run the recipe again. A Python in the repo's `.venv` or named by its `.python-version` doesn't count.
 
+**A script stops with "SSSF: can't read .../adw_modules/_source_only.py".** Each script's header runs that file to load `adw_modules` from `.py` source only. Either the file is missing or unreadable, or the script's header is newer than the install. Run `git checkout -- adws/adw_modules/_source_only.py`, or `just sssf-update`.
+
 **A launch stops with "host_agents: false, and this launch would put its agents on this machine".** The repo keeps every agent in a VM. Use an ADW that takes `--sandbox`, or see [run.md](run.md#keeping-every-agent-in-a-vm) for what still runs.
 
 **A run stops because a Claude Code settings file changed "since the run's first snapshot".** SSSF takes a snapshot of the Claude Code settings when a run starts: `.claude/settings.json` and `.claude/settings.local.json` in the run's folder and the main checkout, `settings.json` in the Claude config folder, and the `env` keys of the global config. Before each agent call it compares them, and any change stops the run, a change you made yourself included. Look at what wrote the file first. Once it's as you want it, delete the snapshot file the message names and relaunch. Leave these files alone while a run is going.

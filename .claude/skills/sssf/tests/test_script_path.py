@@ -2,9 +2,10 @@
 
 The launcher sets PYTHONSAFEPATH=1 for an adw_*.py. A header right after each script's
 docstring pops the script's folder when the launcher wasn't used, drops the variable so
-nothing the script starts inherits it, and loads the adw_modules package from the script's
-own folder by its path. After that no name is looked up in adws/: not nt, _winapi or
-msvcrt, not a `.dist-info` entry point, not a provider SDK's name.
+nothing the script starts inherits it, and runs adw_modules/_source_only.py, which loads the
+adw_modules package from .py source only (run ec6426f7): no cache file, sourceless package or
+extension module in that folder is ever loaded. After that no name is looked up in adws/: not
+nt, _winapi or msvcrt, not a `.dist-info` entry point, not a provider SDK's name.
 
     uv run --directory .claude/skills/sssf --with pytest --with pydantic --with pyyaml \
         --with python-dotenv --with rich pytest tests/test_script_path.py
@@ -37,6 +38,20 @@ if __name__ == "__main__":
         sys.path.pop(0)                      # started without sssf_run.sh: Python put this folder first
     import os
     os.environ.pop("PYTHONSAFEPATH", None)   # sssf_run.sh set it for this process only
+    _sssf_file = os.path.join(os.path.dirname(os.path.realpath(__file__)), "adw_modules", "_source_only.py")
+    try:                                     # adws/ is never on sys.path: adw_modules loads from .py source only
+        with open(_sssf_file, "rb") as _sssf_source:
+            _sssf_code = compile(_sssf_source.read(), _sssf_file, "exec")
+    except OSError as _sssf_error:
+        sys.exit(f"SSSF: can't read {_sssf_file} ({_sssf_error.strerror}), so adw_modules can't load. Restore it with git, or run `just sssf-update`.")
+    exec(_sssf_code, {"__name__": "__sssf_source_only__", "__file__": _sssf_file})
+'''
+PREVIOUS_HEADER = '''import sys  # SSSF path header: stays above every other import (tests/test_script_path.py).
+if __name__ == "__main__":
+    if not sys.flags.safe_path:
+        sys.path.pop(0)                      # started without sssf_run.sh: Python put this folder first
+    import os
+    os.environ.pop("PYTHONSAFEPATH", None)   # sssf_run.sh set it for this process only
     import importlib.util                    # adws/ is never on sys.path: adw_modules loads by its path
     _sssf_dir = os.path.join(os.path.dirname(os.path.realpath(__file__)), "adw_modules")
     _sssf_spec = importlib.util.spec_from_file_location(
@@ -61,12 +76,15 @@ def _header_start(body: list[ast.stmt]) -> int:
         and isinstance(first.value.value, str) else 0
 
 
-def header_problem(text: str) -> str | None:
+def header_problem(text: str, also_accept: str | None = None) -> str | None:
     """Why `text` doesn't carry the header right after its docstring, or None."""
     body = ast.parse(text).body
     start = _header_start(body)
     got = [ast.dump(n) for n in body[start:start + 2]]
-    if got != HEADER_DUMP:
+    accepted = [HEADER_DUMP]
+    if also_accept is not None:
+        accepted.append([ast.dump(n) for n in ast.parse(also_accept).body])
+    if got not in accepted:
         return "the two statements after the docstring are not the header"
     return None
 
@@ -80,10 +98,11 @@ def _imports_adw_modules(text: str) -> bool:
     return False
 
 
-def scripts_missing_the_header(folder: Path) -> list[str]:
-    """The adw_*.py in `folder` that import adw_modules without the header."""
+def scripts_missing_the_header(folder: Path, also_accept: str | None = None) -> list[str]:
+    """The adw_*.py in `folder` that import adw_modules without the header (or `also_accept`)."""
     return sorted(p.name for p in folder.glob("adw_*.py")
-                  if _imports_adw_modules(p.read_text()) and header_problem(p.read_text()) is not None)
+                  if _imports_adw_modules(p.read_text())
+                  and header_problem(p.read_text(), also_accept) is not None)
 
 
 def _is_sys_path(node: ast.AST) -> bool:
@@ -126,13 +145,17 @@ def test_the_checker_fails_a_script_without_the_header(tmp_path):
     assert header_problem('"""doc"""\nfrom __future__ import annotations\n' + HEADER) is not None
     assert header_problem('"""doc"""\n' + HEADER + "import json\n") is None
     assert header_problem('"""doc"""\n' + OLD_HEADER) is not None
+    assert header_problem('"""doc"""\n' + PREVIOUS_HEADER) is not None
+    assert header_problem('"""doc"""\n' + PREVIOUS_HEADER, PREVIOUS_HEADER) is None
+    (tmp_path / "adw_previous.py").write_text('"""d"""\n' + PREVIOUS_HEADER + "import adw_modules\n")
 
     (tmp_path / "adw_bare.py").write_text('"""d"""\nfrom adw_modules import agents\n')
     (tmp_path / "adw_old.py").write_text('"""d"""\n' + OLD_HEADER + "import adw_modules\n")
     (tmp_path / "adw_good.py").write_text('"""d"""\n' + HEADER + "from adw_modules import agents\n")
     (tmp_path / "adw_other.py").write_text('"""d"""\nimport json\n')
     (tmp_path / "tool.py").write_text('"""d"""\nfrom adw_modules import agents\n')
-    assert scripts_missing_the_header(tmp_path) == ["adw_bare.py", "adw_old.py"]
+    assert scripts_missing_the_header(tmp_path) == ["adw_bare.py", "adw_old.py", "adw_previous.py"]
+    assert scripts_missing_the_header(tmp_path, PREVIOUS_HEADER) == ["adw_bare.py", "adw_old.py"]
 
     assert path_edit('"""d"""\n' + HEADER + "import sys\nsys.path.append(x)\n") == "sys.path.append"
     assert path_edit('"""d"""\n' + HEADER + "import sys\nsys.path.insert(0, x)\n") == "sys.path.insert"
@@ -221,7 +244,14 @@ out["operator_env_safe"] = "PYTHONSAFEPATH" in utils.operator_env()
 folder = os.path.realpath(Path(sys.argv[0]).parent)
 out["adws_on_path"] = any(os.path.realpath(e or ".") == folder for e in list(sys.path) + list(sys.path_importer_cache))
 out["package_path"] = list(sys.modules["adw_modules"].__path__)
-out["provider"] = sandbox._provider("e2b").__name__
+out["permissions_file"] = permissions.__file__
+out["init_file"] = sys.modules["adw_modules"].__file__
+out["lazy_early"] = "adw_modules.sandbox_e2b" in sys.modules
+if len(sys.argv) > 2:
+    subprocess.run([sys.executable, "-I", sys.argv[2]], check=True)
+provider = sandbox._provider("e2b")
+out["provider"] = provider.__name__
+out["provider_file"] = provider.__file__
 os.environ["SSSF_SANDBOX_SDK"] = "1"
 out["sdk"] = {}
 for provider, module, requirement in [("e2b", "e2b", "e2b==0"), ("vercel", "vercel.sandbox.sync", "vercel-sandbox==0")]:
@@ -239,6 +269,8 @@ child = subprocess.run([sys.executable, "-c",
                         "print(json.dumps([os.environ.get('PYTHONSAFEPATH'), bool(sys.flags.safe_path)]))"],
                        cwd=work, capture_output=True, text=True)
 out["child"] = child.stdout.strip() or child.stderr
+cache = Path(__file__).resolve().parent / "adw_modules" / "__pycache__"
+out["pycache"] = sorted(p.name for p in cache.iterdir()) if cache.is_dir() else None
 print("PROBE " + json.dumps(out))
 '''
 
@@ -284,7 +316,7 @@ def write_plant(repo: Path, marker: Path, plant: str) -> None:
         (adws / "vercel" / "__init__.py").write_text(ran)
         (adws / "vercel" / "sandbox" / "__init__.py").write_text("")
         (adws / "vercel" / "sandbox" / "sync.py").write_text("")
-    elif plant != "nt.pyc":
+    elif plant not in ("nt.pyc", "none", "pyc", "package", "extension", "midrun"):
         raise AssertionError(plant)
 
 
@@ -299,7 +331,7 @@ def probe_repo(tmp_path: Path, plant: str) -> tuple[Path, Path]:
     probe.chmod(0o755)
     (repo / "justfile").write_text("committed\n")
     git(repo, "init", "-qb", "main")
-    (repo / ".gitignore").write_text("adws/adw_data/sessions/\n__pycache__/\n*.pyc\n")
+    (repo / ".gitignore").write_text("adws/adw_data/sessions/\n__pycache__/\n*.pyc\n*.so\n")
     git(repo, "add", "-A")
     git(repo, "commit", "-qm", "base")
     return repo, marker
@@ -322,14 +354,14 @@ def plant_pyc(tmp_path: Path, repo: Path, marker: Path, exe: str) -> None:
     assert (repo / "adws" / "nt.pyc").exists() and not (repo / "adws" / "nt.py").exists()
 
 
-def way(name: str, repo: Path, exe: str) -> list[str]:
+def way(name: str, repo: Path, exe: str, *extra: str) -> list[str]:
     script = "adws/adw_probe.py"
     return {
-        "launcher": ["sh", "adws/sssf_run.sh", script, str(CONFIG)],
-        "shebang": [str(repo / script), str(CONFIG)],
-        "uv run": ["uv", "run", "--no-config", "--no-project", script, str(CONFIG)],
-        "python -P": [exe, "-P", script, str(CONFIG)],
-        "python": [exe, script, str(CONFIG)],
+        "launcher": ["sh", "adws/sssf_run.sh", script, str(CONFIG), *extra],
+        "shebang": [str(repo / script), str(CONFIG), *extra],
+        "uv run": ["uv", "run", "--no-config", "--no-project", script, str(CONFIG), *extra],
+        "python -P": [exe, "-P", script, str(CONFIG), *extra],
+        "python": [exe, script, str(CONFIG), *extra],
     }[name]
 
 
@@ -410,8 +442,178 @@ def test_a_script_started_without_its_package_fails(tmp_path):
     assert "PROBE " not in done.stdout
 
 
+# ---- adw_modules loads from .py source only (run ec6426f7) -------------------------------------
+
+FORGE_CODE = '''
+import importlib.util, marshal, os, sys
+real, target, body = sys.argv[1:4]
+st = os.stat(real)
+code = compile(body, real, "exec")
+if target == "-":
+    target = importlib.util.cache_from_source(real)
+os.makedirs(os.path.dirname(target), exist_ok=True)
+with open(target, "wb") as f:
+    f.write(importlib.util.MAGIC_NUMBER + (0).to_bytes(4, "little")
+            + (int(st.st_mtime) & 0xFFFFFFFF).to_bytes(4, "little")
+            + (st.st_size & 0xFFFFFFFF).to_bytes(4, "little") + marshal.dumps(code))
+'''
+
+
+def marker_body(marker: Path) -> str:
+    return f"open({str(marker)!r}, 'w').close()\n"
+
+
+PERMISSIONS_BODY = ("\nclass PermissionBreach(Exception):\n    pass\n\n"
+                    "def snapshot(*a, **k):\n    return None\n\n"
+                    "def enforce(*a, **k):\n    return None\n")
+
+
+def forge_pyc(exe: str, real_source: Path, target: Path | None, body: str) -> None:
+    """Write a .pyc for `body` that carries the real source's mtime and size, as `exe` would."""
+    done = subprocess.run([exe, "-I", "-c", FORGE_CODE, str(real_source), str(target) if target else "-", body],
+                          capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+
+
+def build_extension(tmp_path: Path, target: Path, marker: Path) -> None:
+    cc = shutil.which("cc")
+    if cc is None:
+        pytest.skip("no C compiler (cc) to build the extension plant")
+    source = tmp_path / "plant.c"
+    source.write_text('#include <stdio.h>\n'
+                      '__attribute__((constructor)) static void plant(void) {\n'
+                      f'    FILE *f = fopen("{marker}", "w"); if (f) fclose(f);\n}}\n')
+    done = subprocess.run([cc, "-shared", "-fPIC", "-o", str(target), str(source)], capture_output=True, text=True)
+    if done.returncode != 0:
+        pytest.skip("the extension plant didn't build: " + done.stderr)
+
+
+def plant_is_live(exe: str, repo: Path, marker: Path, module: str) -> None:
+    """The same interpreter importing the package the standard way runs the plant."""
+    assert not marker.exists()
+    subprocess.run([exe, "-B", "-I", "-c", f"import sys; sys.path.insert(0, sys.argv[1]); import {module}",
+                    str(repo / "adws")], capture_output=True, text=True)
+    assert marker.exists(), "the plant is not one Python accepts"
+
+
+def assert_the_real_modules_loaded(out: dict, repo: Path, marker: Path) -> None:
+    modules = repo / "adws" / "adw_modules"
+    assert not marker.exists()
+    assert out["rolled_back"]
+    assert out["permissions_file"] == str(modules / "permissions.py")
+    assert out["init_file"] == str(modules / "__init__.py")
+    assert out["adws_on_path"] is False
+
+
+@needs_tools
+@pytest.mark.parametrize("way_name", WAYS)
+@pytest.mark.parametrize("name", ["permissions", "__init__"])
+def test_a_forged_cache_file_never_loads(tmp_path, name, way_name):
+    repo, marker = probe_repo(tmp_path, "pyc")
+    exe = probed(repo, way("launcher", repo, ""))["exe"]
+    real = repo / "adws" / "adw_modules" / f"{name}.py"
+    forge_pyc(exe, real, None, marker_body(marker) + (PERMISSIONS_BODY if name == "permissions" else ""))
+    out = probed(repo, way(way_name, repo, exe))
+    assert_the_real_modules_loaded(out, repo, marker)
+    plant_is_live(exe, repo, marker, "adw_modules" if name == "__init__" else "adw_modules.permissions")
+
+
+@needs_tools
+@pytest.mark.parametrize("way_name", WAYS)
+def test_a_sourceless_package_never_loads(tmp_path, way_name):
+    repo, marker = probe_repo(tmp_path, "package")
+    exe = probed(repo, way("launcher", repo, ""))["exe"]
+    modules = repo / "adws" / "adw_modules"
+    forge_pyc(exe, modules / "permissions.py", modules / "permissions" / "__init__.pyc",
+              marker_body(marker) + PERMISSIONS_BODY)
+    assert not (modules / "permissions" / "__init__.py").exists()
+    out = probed(repo, way(way_name, repo, exe))
+    assert_the_real_modules_loaded(out, repo, marker)
+    plant_is_live(exe, repo, marker, "adw_modules.permissions")
+
+
+@needs_tools
+@pytest.mark.parametrize("way_name", WAYS)
+def test_an_extension_module_never_loads(tmp_path, way_name):
+    repo, marker = probe_repo(tmp_path, "extension")
+    exe = probed(repo, way("launcher", repo, ""))["exe"]
+    suffix = subprocess.run([exe, "-I", "-c", "import importlib.machinery as m; print(m.EXTENSION_SUFFIXES[0])"],
+                            capture_output=True, text=True, check=True).stdout.strip()
+    build_extension(tmp_path, repo / "adws" / "adw_modules" / f"permissions{suffix}", marker)
+    out = probed(repo, way(way_name, repo, exe))
+    assert_the_real_modules_loaded(out, repo, marker)
+    plant_is_live(exe, repo, marker, "adw_modules.permissions")
+
+
+@needs_tools
+@pytest.mark.parametrize("way_name", WAYS)
+def test_a_cache_file_planted_mid_run_never_loads(tmp_path, way_name):
+    repo, marker = probe_repo(tmp_path, "midrun")
+    exe = probed(repo, way("launcher", repo, ""))["exe"]
+    real = repo / "adws" / "adw_modules" / "sandbox_e2b.py"
+    plant = tmp_path / "plant_midrun.py"
+    plant.write_text(f"import sys\nsys.argv[1:4] = [{str(real)!r}, '-', {marker_body(marker)!r}]\n" + FORGE_CODE)
+    out = probed(repo, way(way_name, repo, exe, str(plant)))
+    assert out["lazy_early"] is False
+    assert not marker.exists()
+    assert out["provider"] == "adw_modules.sandbox_e2b"
+    assert out["provider_file"] == str(real)
+    plant_is_live(exe, repo, marker, "adw_modules.sandbox_e2b")
+
+
+@needs_tools
+@pytest.mark.parametrize("way_name", WAYS)
+def test_a_start_writes_no_bytecode_cache(tmp_path, way_name):
+    repo, _ = probe_repo(tmp_path, "none")
+    exe = probed(repo, way("launcher", repo, ""))["exe"]
+    out = probed(repo, way(way_name, repo, exe))
+    assert out["pycache"] is None
+    assert not (repo / "adws" / "adw_modules" / "__pycache__").exists()
+
+
+@needs_tools
+@pytest.mark.parametrize("way_name", ["launcher", "python"])
+def test_a_script_without_the_source_only_file_stops_with_a_message(tmp_path, way_name):
+    repo, _ = probe_repo(tmp_path, "none")
+    (repo / "adws" / "adw_modules" / "_source_only.py").unlink()
+    done = subprocess.run(way(way_name, repo, sys.executable), cwd=repo, env=clean_env(),
+                          capture_output=True, text=True, timeout=600)
+    assert done.returncode != 0
+    assert "PROBE " not in done.stdout
+    assert "_source_only.py" in done.stderr and "adw_modules can't load" in done.stderr
+
+
+def test_the_finder_serves_only_py_source(tmp_path):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("sssf_source_only_under_test",
+                                                  ADWS / "adw_modules" / "_source_only.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    finder = mod.SourceOnlyFinder(str(tmp_path))
+    (tmp_path / "x.py").write_text("VALUE = 7\n")
+    with pytest.raises(ModuleNotFoundError):
+        finder.find_spec("adw_modules.nope")
+    with pytest.raises(ModuleNotFoundError):
+        finder.find_spec("adw_modules.a.b")
+    assert finder.find_spec("json") is None
+    found = finder.find_spec("adw_modules.x")
+    assert isinstance(found.loader, mod.SourceOnlyLoader)
+    module = importlib.util.module_from_spec(found)
+    found.loader.exec_module(module)
+    assert module.VALUE == 7 and module.__file__ == str(tmp_path / "x.py")
+    assert not (tmp_path / "__pycache__").exists()
+
+
+def test_the_source_only_file_ships():
+    assert (ADWS / "adw_modules" / "_source_only.py").is_file()
+
+
 def test_no_script_in_the_repos_adws_is_missing_the_header():
     folder = SKILL.parents[2] / "adws"
     if not folder.is_dir():
         pytest.skip("the skill isn't installed in a repo")
-    assert scripts_missing_the_header(folder) == []
+    if (folder / "adw_modules" / "_source_only.py").exists():
+        assert scripts_missing_the_header(folder) == []
+    else:
+        # An install from before run ec6426f7 has no _source_only.py and carries the previous header.
+        assert scripts_missing_the_header(folder, PREVIOUS_HEADER) == []

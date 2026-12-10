@@ -593,15 +593,19 @@ engineer's next session. `local.just` is imported by the justfile, so its
 `set shell` runs every recipe. No shipped ADW script has `adws/` on
 `sys.path`. The launcher sets `PYTHONSAFEPATH=1` for an `adw_*.py`. The script's
 header takes the folder off the front when the launcher wasn't used, removes the
-variable so nothing a run starts inherits it, and loads the `adw_modules` package
-from the script's own folder by its path. It works the same through `sssf_run.sh`,
-by the script's first line, by plain `uv run`, and under `python -P`. So no file
-beside the script answers an import by name: not a standard library name, a
-dependency's name, a name Python asks for only on another system (`nt`, `_winapi`,
-`msvcrt`), a provider SDK's name, or a pydantic plugin declared in a `.dist-info`
-folder there. What it doesn't do: a forged `.pyc` in `adws/adw_modules/__pycache__/`
-still loads in place of its module, since that folder is gitignored and the package
-still loads from it; the header runs only when the script is started, so a script
+variable so nothing a run starts inherits it, and runs `adw_modules/_source_only.py`.
+That file loads the `adw_modules` package only from the folder's `.py` files,
+compiled from source at each start. A `.pyc` in `__pycache__/`, a sourceless
+`.pyc`, an extension module and a package folder there never load. A start writes
+no `__pycache__/` in that folder, and an old one stays on disk, unread. It works
+the same through `sssf_run.sh`, by the script's first line, by plain `uv run`, and
+under `python -P`. So no file beside the script answers an import by name: not a
+standard library name, a dependency's name, a name Python asks for only on another
+system (`nt`, `_winapi`, `msvcrt`), a provider SDK's name, or a pydantic plugin
+declared in a `.dist-info` folder there. What it doesn't do: the skill's own
+scripts and tests import the package the standard way; a project's own script with
+the older header still reads the cache; the header runs only when the script is
+started, so a script
 imported as a module uses whatever `adw_modules` its importer already has; a script
 in `adws/` without the header, or one not named `adw_*.py`, still has its folder
 first; the ADW's own interpreter and uv's cached environment belong to the user, so
@@ -620,7 +624,7 @@ that writes anywhere else, for example `writes: ["**", .claude/skills/myskill/]`
 
 The check never sees gitignored files. Python's `__pycache__/` and the skill's
 `node_modules/` are written during normal work, so a gitignored file in a fixed
-path isn't checked.
+path isn't checked. The shipped ADW scripts don't read `adw_modules/__pycache__/`.
 
 How the check sees a change: a rename counts as a delete and an add; index flags
 (`skip-worktree`, `assume-unchanged`) don't hide a change; a rewrite of an

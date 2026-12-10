@@ -157,7 +157,7 @@ Run the update the way the repo takes any change: on a short branch cut from the
    `rules.breach` is the check on every agent's stream, and `refusal` is the one that refuses a command before it runs. On a pi roster, the extension `sssf_rules.ts` compiles the same patterns with the `m` flag; run the cases through it under `bun` too if the update changed it. Every line must say `ok`. If a command the repo's rules refused before the update now passes, the update weakened a rule: don't commit. Put the tree back (`git checkout -- .`, and remove any file the update added, by name), and send the hub the failing commands. A rule that was already weak before the update, such as a pattern anchored with `^` that misses the second line, is the repo's to fix in `repo.yaml`, in the update commit; say so in your report.
 5. Commit the update on its own: `git add -A && git commit -m "Update SSSF to skill <sha>"`, with the sha the update printed. A file the update just added (`+`) that you edit straight away, such as `repo.yaml`, can go into this commit with your edit, since it never existed without it.
 6. Run `sh adws/sssf_run.sh adws/adw_quality.py "check after the SSSF update"`. A block reported as `not configured` is still on its placeholder, and checks nothing until you wire it in `quality.py`.
-   A project's own `adws/adw_*.py` must carry this path header right after its docstring, before every import (a `from __future__` import included), or it fails with `ModuleNotFoundError: adw_modules` when started through the launcher. A script with the older header, the one that ends in `sys.path.append(...)`, still runs but keeps `adws/` on `sys.path`; replace its header with this one:
+   A project's own `adws/adw_*.py` must carry this path header right after its docstring, before every import (a `from __future__` import included), or it fails with `ModuleNotFoundError: adw_modules` when started through the launcher. A script with the older header, the one that ends in `sys.path.append(...)`, still runs but keeps `adws/` on `sys.path`. A script with the header that ends in `exec_module(...)` still runs but loads `adw_modules` through Python's cache, so a forged `.pyc` in `adws/adw_modules/__pycache__/` can replace a module. Replace either with this header:
 
    ```python
    import sys  # SSSF path header: stays above every other import (tests/test_script_path.py).
@@ -166,12 +166,13 @@ Run the update the way the repo takes any change: on a short branch cut from the
            sys.path.pop(0)                      # started without sssf_run.sh: Python put this folder first
        import os
        os.environ.pop("PYTHONSAFEPATH", None)   # sssf_run.sh set it for this process only
-       import importlib.util                    # adws/ is never on sys.path: adw_modules loads by its path
-       _sssf_dir = os.path.join(os.path.dirname(os.path.realpath(__file__)), "adw_modules")
-       _sssf_spec = importlib.util.spec_from_file_location(
-           "adw_modules", os.path.join(_sssf_dir, "__init__.py"), submodule_search_locations=[_sssf_dir])
-       sys.modules["adw_modules"] = importlib.util.module_from_spec(_sssf_spec)
-       _sssf_spec.loader.exec_module(sys.modules["adw_modules"])
+       _sssf_file = os.path.join(os.path.dirname(os.path.realpath(__file__)), "adw_modules", "_source_only.py")
+       try:                                     # adws/ is never on sys.path: adw_modules loads from .py source only
+           with open(_sssf_file, "rb") as _sssf_source:
+               _sssf_code = compile(_sssf_source.read(), _sssf_file, "exec")
+       except OSError as _sssf_error:
+           sys.exit(f"SSSF: can't read {_sssf_file} ({_sssf_error.strerror}), so adw_modules can't load. Restore it with git, or run `just sssf-update`.")
+       exec(_sssf_code, {"__name__": "__sssf_source_only__", "__file__": _sssf_file})
    ```
 
    To run the skill's own tests too, such as the guard tests after a guard change, run this from `.claude/skills/sssf`: `uv run --python 3.13 --with pytest --with pydantic --with pyyaml --with python-dotenv --with rich pytest tests -q -p no:cacheprovider`. The tests import `adw_modules`, which needs every one of those packages. `--python 3.13` is the Python the hub tests the skill on. Without it, uv picks one from the repo's own pin or `requires-python`, and under 3.10 `test_openshell_gateway.py` can't import `tomllib`. The whole suite takes about 15 minutes, longer than a 10-minute tool call, so run it in the background, or run only the test files the update changed.

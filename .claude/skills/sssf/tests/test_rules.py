@@ -27,7 +27,7 @@ from pydantic import ValidationError
 SKILL = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SKILL / "templates" / "adws"))
 
-from adw_modules import agent_cc, agent_pi, agents, repo_settings, rules, secret_files
+from adw_modules import agent_cc, agent_pi, agents, guard_run, repo_settings, rules, secret_files
 from adw_modules.data_types import AgentRequest, LocalGuard
 
 PUSH = rules.AgentRule(rule="Never run `git push`.", forbid=[r"\bgit\b(\s+-[cC]\s+\S+|\s+--?[\w-]+(=\S+)?)*\s+push\b"])
@@ -337,7 +337,7 @@ def test_the_refuse_extension_loads_after_every_user_extension(tmp_path, monkeyp
     asked = []
     vm = SimpleNamespace(install=lambda path: str(path), start=start, name="vercel",
                          relay_obs=asked.append)
-    monkeypatch.setattr(sandbox, "current", lambda: vm)
+    monkeypatch.setattr(guard_run, "_current", vm)
     monkeypatch.setattr(agent_pi, "vm_token", lambda: "eyJ-access")
     for name in ("OBS_DISABLE", "OBS_SERVER_URL", "OBS_TAG", "OBS_POOL"):
         monkeypatch.delenv(name, raising=False)

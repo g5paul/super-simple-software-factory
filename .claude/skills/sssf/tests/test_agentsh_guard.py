@@ -33,7 +33,7 @@ from pydantic import ValidationError
 SKILL = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SKILL / "templates" / "adws"))
 
-from adw_modules import utils, worktree
+from adw_modules import guard_run, utils, worktree
 from adw_modules import account, agent_cc, agent_pi, agents, agentsh_guard, kill, repo_settings, rules, sandbox, session, silence
 from adw_modules.data_types import LocalGuard, Policy
 
@@ -3030,7 +3030,7 @@ def test_a_claude_agent_gets_the_runs_config_folder_and_refuses_without_a_token(
     req = request(tmp_path, cwd=str(machine.root), data_root=str(data), adw_id="abc",
                   raw_output_path=str(data / "raw_output.jsonl"), session_dir=str(data / "cc_sessions")) \
         .model_copy(update={"local_guard": machine.guard})
-    monkeypatch.setattr(sandbox, "current", lambda: sandbox.LOCAL)
+    monkeypatch.setattr(guard_run, "_current", sandbox.LOCAL)
     agent_cc.run(req)
     folder = data / "sessions" / "abc" / "claude-config"
     env = json.loads(dump.read_text())["env"]
@@ -3389,7 +3389,7 @@ def test_quality_and_plan_checks_copy_only_under_agentsh(tmp_path, monkeypatch, 
     from adw_modules.data_types import QualityCheckSpec
     monkeypatch.setenv("UV_LINK_MODE", "hardlink")
     box = _Box()
-    monkeypatch.setattr(sandbox, "current", lambda: box)
+    monkeypatch.setattr(guard_run, "_current", box)
     run = types.SimpleNamespace(
         local_guard=LocalGuard(mode=mode), repo_root=tmp_path, adw_id="a", context_handoff_dir=tmp_path / "h",
         data_root=tmp_path, phases=[types.SimpleNamespace(seq=1, phase_id="p")],

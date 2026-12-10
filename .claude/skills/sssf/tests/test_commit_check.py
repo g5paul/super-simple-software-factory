@@ -22,7 +22,7 @@ import pytest
 SKILL = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SKILL / "templates" / "adws"))
 
-from adw_modules import agents, git_helper, permissions, runner, sandbox  # noqa: E402
+from adw_modules import agents, git_helper, guard_run, permissions, runner, sandbox  # noqa: E402
 
 
 @pytest.fixture
@@ -247,7 +247,7 @@ def test_finish_exits_1_when_the_vm_commits_are_refused(monkeypatch):
         tracer=SimpleNamespace(event=lambda e: None, session_finish=lambda a, ok: ended.append(ok)),
         console=SimpleNamespace(advise=told.append, note=lambda t: None,
                                 session_finished=lambda *a: None))
-    monkeypatch.setattr(sandbox, "_current", Box())
+    monkeypatch.setattr(guard_run, "_current",Box())
     assert runner.Run.finish(me) == 1
     assert ended == [False] and "refused" in told[0]
 

@@ -398,9 +398,9 @@ class _StandInVm:
 
 def _vm_rig(repo, monkeypatch, tmp_path, setup: str):
     """The real session.ensure and worktree.set_up, with `_open_sandbox` making a stand-in VM."""
-    from adw_modules import sandbox
+    from adw_modules import guard_run, sandbox
     monkeypatch.setenv("HOME", str(tmp_path / "realhome"))
-    monkeypatch.setattr(sandbox, "_current", sandbox.LOCAL)
+    monkeypatch.setattr(guard_run, "_current", sandbox.LOCAL)
     monkeypatch.setattr(sandbox, "prepare", lambda name, c: None)
     vms: list[_StandInVm] = []
 

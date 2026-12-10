@@ -25,7 +25,7 @@ SKILL = Path(__file__).resolve().parent.parent
 TEMPLATES = SKILL / "templates"
 sys.path.insert(0, str(TEMPLATES / "adws"))
 
-from adw_modules import agent_cc, agent_pi, agents, repo_settings, rules, sandbox, secret_files, utils
+from adw_modules import agent_cc, agent_pi, agents, guard_env, repo_settings, rules, sandbox, secret_files, utils
 from adw_modules.data_types import AgentRequest, SSSFConfig, LocalGuard
 from adw_modules.repo_settings import RepoSettings
 
@@ -96,7 +96,7 @@ def test_a_pattern_without_a_slash_matches_a_file_name_anywhere(tmp_path):
 def test_agents_get_no_env_key_the_dotenv_set_but_checks_keep_them(monkeypatch):
     keys = {"APP_SECRET", "SSSF_X", "OBS_Y", "DATABASE_URL", "FIREWORKS_API_KEY",
             "CLAUDE_CODE_OAUTH_TOKEN"}
-    monkeypatch.setattr(utils, "DOTENV_KEYS", frozenset(keys))
+    monkeypatch.setattr(guard_env, "DOTENV_KEYS",frozenset(keys))
     for key in keys | {"SHELL_ONLY"}:
         monkeypatch.setenv(key, "v")
     cc = agent_cc.child_env(allowed=["DATABASE_URL"])
@@ -112,7 +112,7 @@ def test_the_container_login_check_reads_the_dir_the_pi_agent_gets(tmp_path, mon
     (home / ".pi/agent").mkdir(parents=True)
     (home / ".pi/agent/auth.json").write_text('{"openai": {"type": "oauth"}}')
     clean.mkdir()
-    monkeypatch.setattr(utils, "DOTENV_KEYS", frozenset({"PI_CODING_AGENT_DIR"}))
+    monkeypatch.setattr(guard_env, "DOTENV_KEYS",frozenset({"PI_CODING_AGENT_DIR"}))
     monkeypatch.setattr(agent_pi, "PI_AUTH_JSON", None)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("PI_CODING_AGENT_DIR", str(clean))

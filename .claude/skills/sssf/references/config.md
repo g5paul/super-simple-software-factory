@@ -956,6 +956,8 @@ The install refuses to run from a copy of the skill inside the project it instal
 
 More known limits, each with what still applies:
 
+- The verdict code (`permissions.py`, `gates.py`, `agent_cc.py`, `agent_pi.py`) imports only guard modules, pinned by `tests/test_guard_imports.py`; a plain rebinding of a guard name in another module fails that test. A non-guard `adw_modules` file still runs in the ADW process and can change the guard through `exec`, `eval`, `getattr`/`__dict__` with a computed name, `gc` or `ctypes`, or an `importlib` import by a built string. The callers that hand the guard its config, request and sandbox (`agents.py`, `session.py`) are not guard code. `sandbox_openshell.py` and `agentsh_guard.py` still import `sandbox_remote` and `worktree`. `python-dotenv` and `pyyaml` are trusted as installed. In projects `adws/` is protected for every agent, so this matters for hub feature runs.
+
 - The host's commit check still costs time in proportion to the paths a VM sends: no cap on paths per commit or on a path's total length. A plain `run` of `git commit`, not `Remote.commit`, keeps the early return for a commit that doesn't land. A VM that answers `git rev-parse HEAD` falsely gets the bundle that follows judged. A `git commit --dry-run`, or any `git commit` that exits 0 without making a commit, through `Remote.commit` stops the run.
 
 - Once an agent stages anything inside your untracked nested repo, git lists your other files there as untracked, and the rollback deletes them. Open on `main` too; see `docs/open.md`.

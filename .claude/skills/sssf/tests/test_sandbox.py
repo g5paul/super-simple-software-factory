@@ -23,7 +23,7 @@ SKILL = Path(__file__).resolve().parent.parent
 MODULES = SKILL / "templates" / "adws" / "adw_modules"
 sys.path.insert(0, str(SKILL / "templates" / "adws"))
 
-from adw_modules import gates, git_helper, permissions, rules, sandbox
+from adw_modules import gates, git_helper, guard_run, permissions, rules, sandbox
 from adw_modules.data_types import EnvelopeBase
 
 
@@ -59,7 +59,7 @@ class Recording(sandbox.Local):
 @pytest.fixture
 def recording(monkeypatch):
     box = Recording()
-    monkeypatch.setattr(sandbox, "_current", box)
+    monkeypatch.setattr(guard_run, "_current",box)
     return box
 
 
@@ -155,7 +155,7 @@ def test_a_stop_in_a_vm_says_the_work_is_saved_as_a_patch(repo, monkeypatch):
     run = type("Run", (), {"cfg": type("C", (), {"defaults": type("D", (), {"data_dir": "adws/adw_data"})()})(),
                            "session_dir": repo / "adws/adw_data/sessions/r1"})()
     assert "git stash" in budget.uncommitted_help(run)
-    monkeypatch.setattr(sandbox, "_current", Recording())
+    monkeypatch.setattr(guard_run, "_current",Recording())
     help_text = budget.uncommitted_help(run)
     assert "sandbox-uncommitted.patch" in help_text and "git stash" not in help_text
 

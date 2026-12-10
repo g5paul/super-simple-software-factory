@@ -17,16 +17,16 @@ import os
 import re
 from pathlib import Path
 
-from . import sandbox
-from .data_types import EnvelopeBase, GateReport
+from . import guard_run
+from .guard_run import GIT_NO_PROGRAMS
+from .guard_types import EnvelopeBase, GateReport
 from .permissions import _GIT_ENV
-from .utils import GIT_NO_PROGRAMS
 
 TAIL_CHARS = 1000        # command output kept as evidence on a failure
 
 
 def _size(path: Path) -> str:
-    n = sandbox.current().size(path)
+    n = guard_run.current().size(path)
     return f"{n}B" if n < 1024 else f"{n / 1024:.1f}KB"
 
 
@@ -34,7 +34,7 @@ def artifacts_exist(envelope: EnvelopeBase, run) -> GateReport:
     report = GateReport()
     for a in envelope.artifacts:
         p = Path(a)
-        found = sandbox.current().exists(p)
+        found = guard_run.current().exists(p)
         report.check(a, found, f"exists, {_size(p)}" if found else "declared artifact does not exist")
     return report
 
@@ -43,9 +43,9 @@ def files_non_empty(envelope: EnvelopeBase, run) -> GateReport:
     report = GateReport()
     for a in envelope.artifacts:
         p = Path(a)
-        if not sandbox.current().is_file(p):
+        if not guard_run.current().is_file(p):
             continue                       # existence is artifacts_exist's job
-        empty = sandbox.current().size(p) == 0
+        empty = guard_run.current().size(p) == 0
         report.check(a, not empty, "declared artifact is empty" if empty else _size(p))
     return report
 
@@ -54,10 +54,10 @@ def json_parses(envelope: EnvelopeBase, run) -> GateReport:
     report = GateReport()
     for a in envelope.artifacts:
         p = Path(a)
-        if p.suffix != ".json" or not sandbox.current().exists(p):
+        if p.suffix != ".json" or not guard_run.current().exists(p):
             continue
         try:
-            parsed = json.loads(sandbox.current().read_text(p))
+            parsed = json.loads(guard_run.current().read_text(p))
             report.check(a, True, f"parses, {type(parsed).__name__}")
         except json.JSONDecodeError as e:
             report.check(a, False, f"declared JSON artifact does not parse: {e}")
@@ -73,7 +73,7 @@ def _files_at(start) -> set[str]:
     Empty when `start` isn't a full id or git can't read it."""
     if not isinstance(start, str) or not _FULL_ID.fullmatch(start):
         return set()
-    done = sandbox.current().run(
+    done = guard_run.current().run(
         [*_GIT_ENV, "git", "--no-replace-objects", *GIT_NO_PROGRAMS,
          "-c", "core.commitGraph=false", "-c", "advice.graftFileDeprecated=false",
          "ls-tree", "-r", "-z", "--name-only", "--full-tree", start], text=False)
@@ -95,7 +95,7 @@ def diff_matches_claims(envelope: EnvelopeBase, run, start: str | None = None) -
     at_start = None
     for f in getattr(envelope, "changed_files", []):
         p = Path(f)
-        if sandbox.current().exists(p):
+        if guard_run.current().exists(p):
             report.check(f, True, f"exists, {_size(p)}")
             continue
         if at_start is None:
@@ -121,9 +121,9 @@ def _names_a_real_file(text: str) -> str:
         path = Path(token.split(":")[0].rstrip("/") or ".")
         if str(path) in (".", "..") or path.is_absolute():
             continue
-        if sandbox.current().exists(path):
+        if guard_run.current().exists(path):
             return token
-        if str(path.parent) != "." and sandbox.current().exists(path.parent):
+        if str(path.parent) != "." and guard_run.current().exists(path.parent):
             return token
     return ""
 
@@ -139,7 +139,7 @@ def plan_well_formed(envelope: EnvelopeBase, run) -> GateReport:
     if not handoff or not specs:
         missing = "plan.md in context_handoff_dir" if not handoff else "no copy under specs/"
         return report.check("copies", False, f"declare both copies in artifacts: {missing}")
-    box = sandbox.current()
+    box = guard_run.current()
     if not (box.is_file(Path(handoff[0])) and box.is_file(Path(specs[0]))):
         return report.check("copies", False, "a declared copy is missing; artifacts_exist names it")
     text = box.read_text(Path(handoff[0]))
@@ -231,7 +231,7 @@ PLAN = [artifacts_exist, files_non_empty, plan_well_formed]
 def tests_pass(command: str):
     """Gate factory: the given shell command must exit 0."""
     def gate(envelope: EnvelopeBase, run) -> GateReport:
-        result = sandbox.current().run(command, shell=True)
+        result = guard_run.current().run(command, shell=True)
         ok = result.returncode == 0
         note = f"exit {result.returncode}"
         if not ok:

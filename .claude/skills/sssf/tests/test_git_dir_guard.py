@@ -2070,7 +2070,7 @@ def test_outside_a_repo_in_another_locale_is_still_nothing_to_guard(tmp_path, mo
     monkeypatch.setenv("LC_ALL", "fr_FR.UTF-8")
     monkeypatch.setenv("LANGUAGE", "fr")
     monkeypatch.delenv("GIT_DIR", raising=False)
-    box = permissions.sandbox.current()
+    box = permissions.guard_run.current()
     original = box.run
     seen = []
 
@@ -2308,7 +2308,7 @@ def test_a_hooks_path_git_can_name_again_is_watched(repo, unnameable):
 
 @pytest.mark.parametrize("err", [b"fatal: boom\n", b""])
 def test_a_failed_hooks_rev_parse_stops_the_run(repo, monkeypatch, err):
-    box = permissions.sandbox.current()
+    box = permissions.guard_run.current()
     real = box.run
 
     def spy(command, *a, **k):

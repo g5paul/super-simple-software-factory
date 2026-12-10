@@ -24,7 +24,7 @@ SKILL = Path(__file__).resolve().parent.parent
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 sys.path.insert(0, str(SKILL / "templates" / "adws"))
 
-from adw_modules import agent_cc, agents, prompts, rules, runner, secret_files, tracer
+from adw_modules import agent_cc, agents, guard_env, guard_run, prompts, rules, runner, secret_files, tracer
 from adw_modules.repo_settings import RepoSettings
 from adw_modules.data_types import AgentConfig, AgentRequest, SSSFConfig, LocalGuard
 
@@ -451,7 +451,7 @@ def test_a_stop_mid_call_stops_the_agent_before_waiting_for_it(tmp_path, fake, m
             process.stop_tree = lambda: stopped.append(True)
             return process
 
-    monkeypatch.setattr(sandbox, "_current", Stopping())
+    monkeypatch.setattr(guard_run, "_current", Stopping())
 
     def killed(event):
         raise SystemExit(143)
@@ -510,7 +510,7 @@ def test_a_refused_install_stops_the_call_before_the_agent_starts(tmp_path, monk
 
     def refuse(p):
         raise sandbox.SandboxFailed("SSSF's refusal file is missing or differs")
-    monkeypatch.setattr(sandbox, "current", lambda: SimpleNamespace(install=refuse))
+    monkeypatch.setattr(guard_run, "_current", SimpleNamespace(install=refuse))
     monkeypatch.setattr(agentsh_guard, "start", lambda *a, **k: pytest.fail("the agent started"))
     with pytest.raises(sandbox.SandboxFailed, match="missing or differs"):
         agent_cc.run(request(tmp_path, refuse_rules=RULES))
@@ -1008,7 +1008,7 @@ def test_a_changed_and_a_deleted_file_stop_the_run(tmp_path, fake, monkeypatch):
         file.write_text("{}")
         agent_cc._SNAPSHOTS.clear()
         agent_cc.snapshot_settings(f"t{index}", str(tree), None, LocalGuard(mode="none"),
-                                   str(tmp_path), agent_cc.sandbox.LOCAL)
+                                   str(tmp_path), agent_cc.guard_run.LOCAL)
         file.write_text('{"a": 1}') if action == "change" else file.unlink()
         fake(FIXTURES / "cc_turn1.jsonl")
         with pytest.raises(agent_cc.SettingsChanged, match="changed|went away"):
@@ -1068,7 +1068,7 @@ class StandInVm:
                               capture_output=True, text=True)
 
     def start(self, command, *, cwd=None, env=None):
-        return agent_cc.sandbox.LOCAL.start(command, cwd=cwd, env=env)
+        return agent_cc.guard_run.LOCAL.start(command, cwd=cwd, env=env)
 
     def install(self, path):
         return str(path)
@@ -1079,7 +1079,7 @@ def test_a_vm_reads_its_files_inside_the_vm(tmp_path, fake, monkeypatch):
     (vm_home / ".claude").mkdir(parents=True)
     vm = StandInVm(vm_home)
     clone = _tree(tmp_path)
-    monkeypatch.setattr(agent_cc.sandbox, "current", lambda: vm)
+    monkeypatch.setattr(guard_run, "_current", vm)
     guard = LocalGuard(mode="none")
     agent_cc.snapshot_settings("t1", str(clone), None, guard, str(tmp_path), vm)
     stored = json.loads(next((tmp_path / "settings-watch").rglob("t1.json")).read_text())
@@ -1091,7 +1091,7 @@ def test_a_vm_reads_its_files_inside_the_vm(tmp_path, fake, monkeypatch):
     # A relaunch in a new VM: its home is the new baseline, a clone file still stops against the first.
     new_vm = StandInVm(tmp_path / "vmhome2")
     (tmp_path / "vmhome2").mkdir()
-    monkeypatch.setattr(agent_cc.sandbox, "current", lambda: new_vm)
+    monkeypatch.setattr(guard_run, "_current", new_vm)
     agent_cc._SNAPSHOTS.clear()
     agent_cc.snapshot_settings("t1", str(clone), None, guard, str(tmp_path), new_vm)
     agent_cc.run(request(tmp_path, adw_id="t1", cwd=str(clone)))
@@ -1119,7 +1119,7 @@ def test_the_snapshot_holds_no_file_contents(tmp_path, stand_in_home):
 def _dotenv_names_config_dir(monkeypatch, tmp_path) -> Path:
     """A repo `.env` that names CLAUDE_CONFIG_DIR: utils drops it from an agent's environment."""
     from adw_modules import utils
-    monkeypatch.setattr(utils, "DOTENV_KEYS", frozenset({"CLAUDE_CONFIG_DIR"}))
+    monkeypatch.setattr(guard_env, "DOTENV_KEYS",frozenset({"CLAUDE_CONFIG_DIR"}))
     path = tmp_path / "dotenv-config"
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(path))
     return path
@@ -1173,7 +1173,7 @@ def test_the_vm_read_starts_the_fixed_shell(tmp_path, fake, monkeypatch):
     (tmp_path / "vmhome").mkdir()
     vm = StandInVm(tmp_path / "vmhome")
     clone = _tree(tmp_path)
-    monkeypatch.setattr(agent_cc.sandbox, "current", lambda: vm)
+    monkeypatch.setattr(guard_run, "_current", vm)
     agent_cc.snapshot_settings("t1", str(clone), None, LocalGuard(mode="none"), str(tmp_path), vm)
     _call(tmp_path, fake, cwd=str(clone))
     assert sandbox_remote.VM_SH == "/bin/sh"
@@ -1184,7 +1184,7 @@ def _vm_with_clone(tmp_path, monkeypatch):
     (tmp_path / "vmhome").mkdir()
     vm = StandInVm(tmp_path / "vmhome")
     clone = _tree(tmp_path)
-    monkeypatch.setattr(agent_cc.sandbox, "current", lambda: vm)
+    monkeypatch.setattr(guard_run, "_current", vm)
     return vm, clone
 
 
@@ -1510,7 +1510,7 @@ def _relative_config_dir(monkeypatch, value, dotenv):
     from adw_modules import utils
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", value)
     if dotenv:
-        monkeypatch.setattr(utils, "DOTENV_KEYS", frozenset({"CLAUDE_CONFIG_DIR"}))
+        monkeypatch.setattr(guard_env, "DOTENV_KEYS",frozenset({"CLAUDE_CONFIG_DIR"}))
         return ["CLAUDE_CONFIG_DIR"]
     return []
 
@@ -1749,7 +1749,7 @@ def test_a_vm_relaunch_with_an_unchanged_home_does_not_stop(tmp_path, fake, monk
     agent_cc._SNAPSHOTS.clear()
     (tmp_path / "vmhome2").mkdir()
     vm2 = StandInVm(tmp_path / "vmhome2")
-    monkeypatch.setattr(agent_cc.sandbox, "current", lambda: vm2)
+    monkeypatch.setattr(guard_run, "_current", vm2)
     _snapshot_after_setup(tmp_path, vm2, clone, agent_cc.read_vm_home(str(clone), vm2))
     _call(tmp_path, fake, cwd=str(clone))
     assert len(fake.log()) == 2

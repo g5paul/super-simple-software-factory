@@ -43,11 +43,14 @@ Extend `adws/adw_modules/` with new low-level logic.
 | `sandbox_vercel.py`, `sandbox_e2b.py` | make, refresh and delete a Vercel Sandbox or E2B VM for `sandbox_remote.py` |
 | `sandbox_usage.py` | what remote VM runs have used of each provider's free allowance, from `sandbox_end` log rows |
 | `obs_relay.py`, `sssf_obs_relay.cjs` | the host and VM sides of the relay that carries a pi agent's obs events out of a VM |
+| `guard_run.py` | guard code: how the guard runs a command in the run's tree (`Local`, `current()`, `use()`); `sandbox.py` re-exports it |
+| `guard_env.py` | guard code: the key names in `.env` and `agent_env()`, which keeps them out of an agent's environment; `utils.py` re-exports it |
+| `guard_types.py` | guard code: the config and request models the guard reads, and `load_config()`; `data_types.py` and `agents.py` re-export them |
 | `_source_only.py` | loads `adw_modules` from `.py` source only; run by each script's path header |
 | `tickets.py` | reads a feature folder written by `to-spec` and `to-tickets` for `adw_tickets.py` |
 | `trial.py` | trials: one request, several rosters, a panel's verdict, the best one merged |
 
-Guard code is SSSF's limit on agents: `rules.py`, `sssf_refuse.py`, `sssf_rules.ts`, `secret_files.py`, `permissions.py`, `agent_cc.py`, `agent_pi.py`, `gates.py` and `_source_only.py`. A change to any of them goes through the SSSF hub's guard-change chain, not a local edit.
+Guard code is SSSF's limit on agents: `rules.py`, `sssf_refuse.py`, `sssf_rules.ts`, `secret_files.py`, `permissions.py`, `agent_cc.py`, `agent_pi.py`, `gates.py`, `_source_only.py`, `repo_settings.py`, `guard_run.py`, `guard_env.py` and `guard_types.py`. A change to any of them goes through the SSSF hub's guard-change chain, not a local edit.
 
 ## Never `print()`
 

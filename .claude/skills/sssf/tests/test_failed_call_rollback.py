@@ -434,7 +434,7 @@ def test_a_planted_submodule_persisting_into_a_second_call_is_still_closed(world
 
 def fail_git(world, monkeypatch, how: str, armed) -> str:
     import errno
-    box = permissions.sandbox.current()
+    box = permissions.guard_run.current()
     real = box.run
 
     def run(argv, **kw):
@@ -916,7 +916,7 @@ def test_a_builder_may_edit_a_path_outside_protected_files(world):
 
 def test_a_box_without_python3_runs_no_agent_in_a_repo_with_a_submodule(world):
     vendor_lib(world)
-    real = permissions.sandbox.current()
+    real = permissions.guard_run.current()
 
     class NoPython:
         def __getattr__(self, name):
@@ -927,13 +927,13 @@ def test_a_box_without_python3_runs_no_agent_in_a_repo_with_a_submodule(world):
                 raise FileNotFoundError("python3")
             return real.run(argv, *a, **k)
     status = git(world.repo, "status", "--porcelain")
-    permissions.sandbox.use(NoPython())
+    permissions.guard_run.use(NoPython())
     try:
         turns(world, edit_lib, [OK])
         with pytest.raises(permissions.GitFailed, match="submodule digest command failed"):
             world.execute()
     finally:
-        permissions.sandbox.use(real)
+        permissions.guard_run.use(real)
     assert world.n == 0
     assert git(world.repo, "status", "--porcelain") == status
 
@@ -1282,7 +1282,7 @@ def test_an_old_gitlink_still_stops_the_run_when_python3_cant_start(world, monke
 
 def test_only_the_gitlinks_from_before_the_call_are_digested(world):
     vendor_lib(world)
-    real = permissions.sandbox.current()
+    real = permissions.guard_run.current()
     digests: list[list[str]] = []
 
     class Recording:
@@ -1293,13 +1293,13 @@ def test_only_the_gitlinks_from_before_the_call_are_digested(world):
             if argv[:1] == ["python3"] and permissions._DIGEST in argv:
                 digests.append(list(argv))
             return real.run(argv, *a, **k)
-    permissions.sandbox.use(Recording())
+    permissions.guard_run.use(Recording())
     try:
         turns(world, new_gitlink, [OK])
         with pytest.raises(permissions.PermissionBreach):
             world.execute()
     finally:
-        permissions.sandbox.use(real)
+        permissions.guard_run.use(real)
     assert len(digests) == 2
     after = digests[-1]
     assert "vendor/lib" in after and "tools/x" not in after

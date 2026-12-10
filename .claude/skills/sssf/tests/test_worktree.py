@@ -20,7 +20,7 @@ import pytest
 SKILL = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SKILL / "templates" / "adws"))
 
-from adw_modules import worktree
+from adw_modules import guard_run, worktree
 from adw_modules.data_types import EventRecord, SSSFConfig
 from adw_modules.tracer import Tracer
 
@@ -509,7 +509,7 @@ def _set_up(tmp_path, monkeypatch, commands):
     monkeypatch.setattr(repo_settings, "load", lambda root: types.SimpleNamespace(
         worktree_setup=commands, worktree_setup_timeout=10))
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(sandbox, "current", lambda: _VmBox())
+    monkeypatch.setattr(guard_run, "_current", _VmBox())
     events: list = []
     phase = types.SimpleNamespace(log=lambda **kw: None, phase=types.SimpleNamespace(phase_id="p1"))
 

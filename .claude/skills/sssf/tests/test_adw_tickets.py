@@ -25,6 +25,7 @@ sys.path.insert(0, str(SKILL / "templates" / "adws"))
 
 import adw_tickets
 from adw_modules import agent_cc, agents, quality, session, tickets
+from adw_modules import guard_run
 from adw_modules import sandbox as sandbox_mod
 from adw_modules.data_types import (AgentConfig, AgentResult, ConfigDefaults, ObservabilityConfig,
                                     QualityResult, SSSFConfig, UsageBreakdown)
@@ -551,7 +552,7 @@ def vm(from_main, monkeypatch):
     makes the run use a VMTree. The worktree event still records the provider."""
     tree = VMTree()
     opened = []
-    monkeypatch.setattr(sandbox_mod, "_current", sandbox_mod.LOCAL)
+    monkeypatch.setattr(guard_run, "_current",sandbox_mod.LOCAL)
     monkeypatch.setattr(sandbox_mod, "prepare", lambda provider, cfg: None)
 
     def open_vm(run, place, provider, asked):

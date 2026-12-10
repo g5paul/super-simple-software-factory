@@ -77,7 +77,7 @@ def set_filter(repo: Path, marker: Path, name="h", keys=("clean", "smudge")) -> 
 
 
 def sandboxed():
-    return permissions.sandbox.current()
+    return permissions.guard_run.current()
 
 
 @pytest.fixture(autouse=True)
@@ -812,7 +812,7 @@ def test_an_edit_inside_a_submodules_work_tree_is_seen_with_no_git_there(tmp_pat
 def test_a_repo_with_no_gitlink_has_no_sub_kind_and_starts_no_python(tmp_path, monkeypatch):
     repo = new_repo(tmp_path)
     seen: list[list[str]] = []
-    real = permissions.sandbox.current()
+    real = permissions.guard_run.current()
 
     class Spy:
         def __getattr__(self, name):
@@ -821,11 +821,11 @@ def test_a_repo_with_no_gitlink_has_no_sub_kind_and_starts_no_python(tmp_path, m
         def run(self, argv, *a, **k):
             seen.append(list(argv))
             return real.run(argv, *a, **k)
-    permissions.sandbox.use(Spy())
+    permissions.guard_run.use(Spy())
     try:
         snap = permissions.snapshot(run_for(repo))
     finally:
-        permissions.sandbox.use(real)
+        permissions.guard_run.use(real)
     assert not any(":sub" in v.partition(":")[0] or "sub" in v.partition(":")[0].split(",")
                    for v in snap.values())
     assert not any(argv[:1] == ["python3"] and permissions._DIGEST in argv for argv in seen)
@@ -915,9 +915,9 @@ def fake_box(real, mode: str, canned: str = "c" * 64):
 @pytest.mark.parametrize("mode", ["pass", "canned", "raise", "127"])
 def test_the_digest_runs_through_the_current_sandbox(tmp_path, mode):
     repo = sub_world(tmp_path)
-    real = permissions.sandbox.current()
+    real = permissions.guard_run.current()
     box, seen = fake_box(real, mode)
-    permissions.sandbox.use(box)
+    permissions.guard_run.use(box)
     try:
         if mode in ("raise", "127"):
             with pytest.raises(permissions.GitFailed, match="submodule digest command failed"):
@@ -925,7 +925,7 @@ def test_the_digest_runs_through_the_current_sandbox(tmp_path, mode):
             return
         snap = permissions.snapshot(run_for(repo))
     finally:
-        permissions.sandbox.use(real)
+        permissions.guard_run.use(real)
     argv, cwd = next((a, c) for a, c in seen if a[:1] == ["python3"] and permissions._DIGEST in a)
     assert argv[:4] == ["python3", "-I", "-c", permissions._DIGEST] and argv[4:] == ["sub"]
     assert str(cwd) == str(repo)
@@ -936,9 +936,9 @@ def test_the_digest_runs_through_the_current_sandbox(tmp_path, mode):
 def test_a_rewritten_submodule_gitfile_runs_nothing_of_the_agents(tmp_path, marker):
     repo = sub_world(tmp_path)
     run = run_for(repo)
-    real = permissions.sandbox.current()
+    real = permissions.guard_run.current()
     box, seen = fake_box(real, "pass")
-    permissions.sandbox.use(box)
+    permissions.guard_run.use(box)
     try:
         before = permissions.snapshot(run)
         head = permissions.head(run)
@@ -961,7 +961,7 @@ def test_a_rewritten_submodule_gitfile_runs_nothing_of_the_agents(tmp_path, mark
         with pytest.raises(permissions.PermissionBreach, match="sub"):
             permissions.enforce(run, None, BUILDER, before, head)
     finally:
-        permissions.sandbox.use(real)
+        permissions.guard_run.use(real)
     assert not marker.exists()
     sub = repo / "sub"
     for argv, cwd in seen:

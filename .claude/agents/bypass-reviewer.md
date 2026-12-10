@@ -16,6 +16,11 @@ The guard code is in `.claude/skills/sssf/templates/adws/adw_modules/`:
 - `permissions.py` holds `enforce()` and `undo_commits()`, which roll back writes outside an agent's allowed paths.
 - `agent_cc.py`, `agent_pi.py` and `gates.py` wire these into each agent and phase.
 - `_source_only.py` decides which files load as `adw_modules` in an ADW process: each script's header runs it, and it loads the package only from its `.py` files, compiled from source.
+- `guard_run.py` holds `Local`, `LOCAL`, `current()` and `use()`. Every git command and file read `permissions` and `gates` make, and every agent start, goes through it, so a change here can change what the guard sees.
+- `guard_env.py` reads `.env`'s key names and holds `agent_env()`, which keeps them out of an agent's environment.
+- `guard_types.py` holds the config and request models the guard reads (`writes`, `protected_files`, `refuse_rules`, `secret_files`, `agent_env`, `local_guard`) and `load_config()`.
+- `repo_settings.py` parses `repo.yaml`: `agent_rules`, `secret_files`, `agent_env`, `deny_exec`, `local_guard`.
+- The verdict code imports only guard modules. `tests/test_guard_imports.py` pins that, so read any change to its `GUARD`, `LATER` or `WIRING` closely.
 
 `references/config.md` says what each rule kind promises. Hold the code to that.
 

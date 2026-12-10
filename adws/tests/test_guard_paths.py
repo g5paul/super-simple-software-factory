@@ -70,6 +70,12 @@ LISTED = [
     MODULES + "_source_only.py",
     TESTS + "test_main_env.py",
     TESTS + "test_secret_commits.py",
+    MODULES + "repo_settings.py",
+    MODULES + "guard_run.py",
+    MODULES + "guard_env.py",
+    MODULES + "guard_types.py",
+    TESTS + "test_guard_imports.py",
+    TESTS + "test_guard_import_plants.py",
     SKILL + "scripts/install.py",
     SKILL + "templates/githooks/pre-push",
     SKILL + "pytest.ini",
@@ -121,9 +127,9 @@ def ok(path: str, name: str) -> bool:
     return permissions.permitted(path, agent(name), CFG)
 
 
-def test_the_list_has_87_entries_and_each_exists_in_the_hub_unless_it_guards_a_new_file():
-    assert len(PY_GUARDS) == 11
-    assert len(LISTED) == 87 and len(set(LISTED)) == 87
+def test_the_list_has_105_entries_and_each_exists_in_the_hub_unless_it_guards_a_new_file():
+    assert len(PY_GUARDS) == 15
+    assert len(LISTED) == 105 and len(set(LISTED)) == 105
     for entry in LISTED:
         if entry.endswith(".*"):
             # Each stand-in glob matches only the listed .py (the empty __init__.py for __init__.*).
@@ -131,6 +137,16 @@ def test_the_list_has_87_entries_and_each_exists_in_the_hub_unless_it_guards_a_n
             assert found == [entry[:-2] + ".py"], entry
         else:
             assert (ROOT / entry).exists() == (entry not in ABSENT), entry
+
+
+def test_the_import_test_names_the_same_guard_modules_as_this_list():
+    # tests/test_guard_imports.py's GUARD says which modules the verdict code may import; this
+    # list says which ones only guard_builder may change. They are one set, so neither can drift.
+    import ast
+    tree = ast.parse((ROOT / TESTS / "test_guard_imports.py").read_text())
+    guard = next(ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign)
+                 and any(getattr(t, "id", None) == "GUARD" for t in n.targets))
+    assert sorted(guard) == sorted(PY_GUARDS)
 
 
 def test_every_listed_entry_is_protected_and_the_guard_modules_are_listed():

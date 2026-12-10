@@ -101,6 +101,12 @@ defaults:
     - .claude/skills/sssf/templates/adws/adw_modules/_source_only.py
     - .claude/skills/sssf/tests/test_main_env.py
     - .claude/skills/sssf/tests/test_secret_commits.py
+    - .claude/skills/sssf/templates/adws/adw_modules/repo_settings.py
+    - .claude/skills/sssf/templates/adws/adw_modules/guard_run.py
+    - .claude/skills/sssf/templates/adws/adw_modules/guard_env.py
+    - .claude/skills/sssf/templates/adws/adw_modules/guard_types.py
+    - .claude/skills/sssf/tests/test_guard_imports.py
+    - .claude/skills/sssf/tests/test_guard_import_plants.py
     # Shipped files that can weaken the guard without being guard code: install.py copies
     # every guard module into a project, the pre-push template is a project's last check,
     # and the skill's pytest config and conftest.py files can skip a listed test (the
@@ -155,6 +161,18 @@ defaults:
     - .claude/skills/sssf/templates/adws/adw_modules/_source_only
     - .claude/skills/sssf/templates/adws/adw_modules/_source_only/
     - .claude/skills/sssf/templates/adws/adw_modules/_source_only.*
+    - .claude/skills/sssf/templates/adws/adw_modules/repo_settings
+    - .claude/skills/sssf/templates/adws/adw_modules/repo_settings/
+    - .claude/skills/sssf/templates/adws/adw_modules/repo_settings.*
+    - .claude/skills/sssf/templates/adws/adw_modules/guard_run
+    - .claude/skills/sssf/templates/adws/adw_modules/guard_run/
+    - .claude/skills/sssf/templates/adws/adw_modules/guard_run.*
+    - .claude/skills/sssf/templates/adws/adw_modules/guard_env
+    - .claude/skills/sssf/templates/adws/adw_modules/guard_env/
+    - .claude/skills/sssf/templates/adws/adw_modules/guard_env.*
+    - .claude/skills/sssf/templates/adws/adw_modules/guard_types
+    - .claude/skills/sssf/templates/adws/adw_modules/guard_types/
+    - .claude/skills/sssf/templates/adws/adw_modules/guard_types.*
     # `pytest tests` reads the first pytest config it finds from tests/ upward, so a new one in
     # tests/ would replace the skill's pytest.ini and could skip the guard tests.
     - .claude/skills/sssf/tests/pytest.ini
@@ -375,6 +393,12 @@ agents:
       - .claude/skills/sssf/templates/adws/adw_modules/_source_only.py
       - .claude/skills/sssf/tests/test_main_env.py
       - .claude/skills/sssf/tests/test_secret_commits.py
+      - .claude/skills/sssf/templates/adws/adw_modules/repo_settings.py
+      - .claude/skills/sssf/templates/adws/adw_modules/guard_run.py
+      - .claude/skills/sssf/templates/adws/adw_modules/guard_env.py
+      - .claude/skills/sssf/templates/adws/adw_modules/guard_types.py
+      - .claude/skills/sssf/tests/test_guard_imports.py
+      - .claude/skills/sssf/tests/test_guard_import_plants.py
       - .claude/skills/sssf/scripts/install.py
       - .claude/skills/sssf/templates/githooks/pre-push
       - .claude/skills/sssf/pytest.ini
@@ -415,6 +439,18 @@ agents:
       - .claude/skills/sssf/templates/adws/adw_modules/_source_only
       - .claude/skills/sssf/templates/adws/adw_modules/_source_only/
       - .claude/skills/sssf/templates/adws/adw_modules/_source_only.*
+      - .claude/skills/sssf/templates/adws/adw_modules/repo_settings
+      - .claude/skills/sssf/templates/adws/adw_modules/repo_settings/
+      - .claude/skills/sssf/templates/adws/adw_modules/repo_settings.*
+      - .claude/skills/sssf/templates/adws/adw_modules/guard_run
+      - .claude/skills/sssf/templates/adws/adw_modules/guard_run/
+      - .claude/skills/sssf/templates/adws/adw_modules/guard_run.*
+      - .claude/skills/sssf/templates/adws/adw_modules/guard_env
+      - .claude/skills/sssf/templates/adws/adw_modules/guard_env/
+      - .claude/skills/sssf/templates/adws/adw_modules/guard_env.*
+      - .claude/skills/sssf/templates/adws/adw_modules/guard_types
+      - .claude/skills/sssf/templates/adws/adw_modules/guard_types/
+      - .claude/skills/sssf/templates/adws/adw_modules/guard_types.*
       - .claude/skills/sssf/tests/pytest.ini
       - .claude/skills/sssf/tests/.pytest.ini
       - .claude/skills/sssf/tests/pyproject.toml

@@ -4,7 +4,8 @@
 agent start through `current()`. The default is `Local`: the tree is a checkout on this
 machine, and each call is a subprocess here. `use` chooses another sandbox for the run.
 `sandbox.py` re-exports these names for the rest of SSSF; `_current` lives here only, so
-`sandbox.use(box)` still sets what the guard reads.
+`sandbox.use(box)` still sets what the guard reads. `agentsh_guard` and `sandbox_openshell`
+read `LOCAL`, `Local` and `SandboxFailed` from here too, never from `sandbox.py`.
 
 The contract follows subprocess, so callers keep their error handling: `run`
 returns a CompletedProcess and raises TimeoutExpired or OSError as

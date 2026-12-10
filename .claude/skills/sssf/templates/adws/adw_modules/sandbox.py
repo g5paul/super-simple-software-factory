@@ -16,7 +16,7 @@ subprocess.run does, and `start` returns a Process whose stdout yields lines.
 
 `Command`, `Process`, `Sandbox`, `LocalProcess`, `Local`, `LOCAL`, `current`, `use` and
 `SandboxFailed` (and the private helpers) are re-exports from `guard_run.py`, guard code,
-where the verdict code reads them. Don't move them back: a copy here would not be the one
+where the verdict code, `agentsh_guard` and `sandbox_openshell` read them. Don't move them back: a copy here would not be the one
 the guard reads.
 """
 

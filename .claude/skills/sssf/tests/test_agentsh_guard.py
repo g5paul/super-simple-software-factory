@@ -295,6 +295,46 @@ def test_no_guard_on_a_local_tree_refuses_and_a_vm_tree_is_not_wrapped(harness):
     assert agentsh_guard.start(VM(), harness, ["x"], cwd="/w", env=None, guard=None) == ("vm", ["x"])
 
 
+@pytest.mark.parametrize("harness", ["claude_code", "pi"])
+def test_an_agentsh_guard_with_a_split_local_runner_refuses_and_starts_nothing(harness, monkeypatch):
+    calls = []
+
+    class Other(guard_run.Local):
+        def start(self, cmd, cwd=None, env=None):
+            calls.append("tree.start")
+
+    monkeypatch.setattr(agentsh_guard, "check_machine", lambda guard: calls.append("check_machine") or [])
+    monkeypatch.setattr(agentsh_guard.subprocess, "Popen", lambda *a, **k: calls.append("Popen"))
+    with pytest.raises(agentsh_guard.AgentshRefused, match="runner didn't match"):
+        agentsh_guard.start(Other(), harness, ["x"], cwd="/w", env={},
+                            guard=LocalGuard(mode="agentsh", root="/w"))
+    assert calls == []
+
+
+@pytest.mark.parametrize("guard", [None, LocalGuard(mode="none"), LocalGuard(mode="agentsh", root="/w")],
+                         ids=["none", "mode-none", "agentsh"])
+def test_a_vm_tree_starts_through_the_tree_whatever_the_guard(guard):
+    class VM:
+        def start(self, cmd, cwd=None, env=None):
+            return ("vm", cmd)
+    assert agentsh_guard.start(VM(), "pi", ["x"], cwd="/w", env=None, guard=guard) == ("vm", ["x"])
+
+
+@pytest.mark.parametrize("guard", [None, LocalGuard(mode="none")], ids=["none", "mode-none"])
+def test_a_split_local_runner_without_an_agentsh_guard_starts_as_the_baseline_does(guard):
+    class Other(guard_run.Local):
+        def start(self, cmd, cwd=None, env=None):
+            return ("other", cmd)
+    assert agentsh_guard.start(Other(), "pi", ["x"], cwd="/w", env=None, guard=guard) == ("other", ["x"])
+
+
+def test_agentsh_refused_is_the_one_sandbox_failed():
+    assert issubclass(agentsh_guard.AgentshRefused, guard_run.SandboxFailed)
+    assert sandbox.SandboxFailed is guard_run.SandboxFailed
+    assert sandbox.LOCAL is guard_run.LOCAL
+    assert not hasattr(agentsh_guard, "sandbox")
+
+
 def test_deny_exec_and_network_allow_are_checked():
     with pytest.raises(ValidationError):
         repo_settings.RepoSettings(deny_exec=[{"name": "a", "command": "/bin/rm", "reason": "r"}])

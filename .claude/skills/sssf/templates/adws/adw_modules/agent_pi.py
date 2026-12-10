@@ -16,14 +16,20 @@ import socket
 import stat
 import subprocess
 import time
+from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import agentsh_guard, obs_relay, rules, sandbox, session_files, silence
+from . import agentsh_guard, guard_run, obs_relay, rules, session_files, silence
 from .account import RateLimitStop
-from .data_types import AgentRequest, AgentResult
-from .utils import agent_env, mark_agent, now_iso, operator_env
+from .guard_env import agent_env, mark_agent, operator_env
+from .guard_types import AgentRequest, AgentResult
+
+
+def _now_iso() -> str:
+    """Wall-clock stamp for tool-call rows (utils.now_iso's body: utils can't be imported here)."""
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
 # In a VM only this value's file name crosses. When it is `pi`, `Remote.start` runs the `pi` it
 # resolved under the VM's system folders and checked. Any other file name is found through the VM's
@@ -107,7 +113,7 @@ def _pi_catalog() -> list[tuple[str, str, int]]:
     .pi/commands and a trusted project's settings.json packages.
     It also gets NODE_DISABLE_COMPILE_CACHE=1, so pi reads no Node compile cache.
     The cache holds the parsed rows only, never the environment."""
-    env = _in_container(operator_env(), sandbox.LOCAL)
+    env = _in_container(operator_env(), guard_run.LOCAL)
     env.update(NO_COMPILE_CACHE)     # pi reads no Node compile cache here either
     try:
         result = subprocess.run(
@@ -260,7 +266,7 @@ class ToolCallTracker:
         }
         if result_text:
             record["result_snippet"] = _clip(result_text, RESULT_SNIPPET_CHARS)
-        record["ended_at"] = now_iso()
+        record["ended_at"] = _now_iso()
         if opened.get("clock"):
             record["duration_ms"] = int((time.monotonic() - opened["clock"]) * 1000)
         if opened.get("started_at"):
@@ -286,7 +292,7 @@ class ToolCallTracker:
         self._open[str(call_id)] = {
             "tool": tool or known.get("tool", ""),
             "args": args or known.get("args", {}),
-            "started_at": known.get("started_at") or now_iso(),   # wall clock, for the row
+            "started_at": known.get("started_at") or _now_iso(),   # wall clock, for the row
             "clock": known.get("clock") or time.monotonic(),      # monotonic, for duration
         }
 
@@ -341,7 +347,7 @@ def _utf8(value: str, name: str) -> str:
     try:
         value.encode("utf-8")
     except UnicodeEncodeError:
-        raise sandbox.SandboxFailed(
+        raise guard_run.SandboxFailed(
             f"{name} isn't valid UTF-8, so SSSF can't tell which dir pi reads its "
             "logins from; set it to a plain absolute path.") from None
     return value
@@ -357,7 +363,7 @@ def _node_homedir(env=None) -> str:
     try:
         return _utf8(pwd.getpwuid(os.geteuid()).pw_dir, "the passwd home dir")
     except KeyError:
-        raise sandbox.SandboxFailed(
+        raise guard_run.SandboxFailed(
             "HOME isn't set and there's no passwd entry for this user, so SSSF can't "
             "tell where pi reads its logins; set HOME.") from None
 
@@ -385,7 +391,7 @@ def _pi_auth_json(env=None) -> Path:
     if agent_dir.startswith("file://"):
         url = _PLAIN_FILE_URL.fullmatch(agent_dir)
         if not url:
-            raise sandbox.SandboxFailed(
+            raise guard_run.SandboxFailed(
                 f"PI_CODING_AGENT_DIR is a file:// URL ({agent_dir!r}) that SSSF can't turn "
                 "into a path exactly as pi does; write it as a plain absolute path.")
         return Path(_node_join(url.group(1), "auth.json"))
@@ -420,11 +426,11 @@ def vm_token() -> str:
     # discovery flag here; it starts in HOST_CWD all the same.
     code, token = _host_token("openai")
     if code != 0 or not token:
-        raise sandbox.SandboxFailed(
+        raise guard_run.SandboxFailed(
             "pi has no ChatGPT sign-in to hand a VM a token from (pi auth print-bearer-token "
             f"--provider openai exited {code}). Sign in with `pi`, then /login.")
     if token.startswith("sk-"):
-        raise sandbox.SandboxFailed(
+        raise guard_run.SandboxFailed(
             "pi's openai credential is an API key, not the ChatGPT sign-in, and SSSF doesn't "
             "put API keys in a VM. Sign in to ChatGPT with `pi` and /login.")
     return token
@@ -467,7 +473,7 @@ def _load_agent_json(path: Path, what: str, *, comments: bool = False) -> Option
     except OSError:
         info = None
     if info is not None and not stat.S_ISREG(info.st_mode):
-        raise sandbox.SandboxFailed(
+        raise guard_run.SandboxFailed(
             f"{path} is not a regular file, so SSSF can't check it for {what}; "
             "remove it and start again.")
     data = None
@@ -480,7 +486,7 @@ def _load_agent_json(path: Path, what: str, *, comments: bool = False) -> Option
         except (OSError, ValueError):
             data = None
     if not isinstance(data, dict):
-        raise sandbox.SandboxFailed(f"SSSF can't read {path} to check it for {what}; "
+        raise guard_run.SandboxFailed(f"SSSF can't read {path} to check it for {what}; "
                                     "fix or remove it.")
     return data
 
@@ -533,12 +539,12 @@ def check_stored_login(path: Path = None, env=None) -> None:
     an unreadable one stops the run."""
     path = path or PI_AUTH_JSON or _pi_auth_json(env)
     if not path.is_absolute():
-        raise sandbox.SandboxFailed(
+        raise guard_run.SandboxFailed(
             f"PI_CODING_AGENT_DIR puts pi's auth.json at {path}, a relative path, so SSSF "
             "can't tell which file pi will read; set it to an absolute path.")
     data = _load_agent_json(path, "a stored ChatGPT login")
     if data is not None and "openai" in data:
-        raise sandbox.SandboxFailed(
+        raise guard_run.SandboxFailed(
             f"{path} has a ChatGPT login stored in the container (an openai entry). pi would use "
             "it instead of the host's sign-in, so remove that entry (or the file) and start "
             "again; the container gets its token from the host.")
@@ -550,10 +556,10 @@ def check_stored_login(path: Path = None, env=None) -> None:
     try:
         field = _models_json_credential(models)
     except ValueError:
-        raise sandbox.SandboxFailed(f"SSSF can't read {models_path} to check it for {what}; "
+        raise guard_run.SandboxFailed(f"SSSF can't read {models_path} to check it for {what}; "
                                     "fix or remove it.") from None
     if field:
-        raise sandbox.SandboxFailed(
+        raise guard_run.SandboxFailed(
             f"{models_path} gives pi's openai provider a credential of its own ({field}). pi "
             "would use it instead of the host's sign-in, so remove that entry and start again; "
             "the container gets its token from the host.")
@@ -573,18 +579,18 @@ def container_token(socket_path: str) -> str:
                     break
                 data += chunk
     except OSError as e:
-        raise sandbox.SandboxFailed(
+        raise guard_run.SandboxFailed(
             f"the pi token broker at {socket_path} isn't answering ({type(e).__name__}); start "
             "the session with container/run.sh, which runs it on the host.") from None
     lines = data[:65536].decode("utf-8", "replace").splitlines()
     line = lines[0] if lines else ""
     if line.startswith("ERR "):
-        raise sandbox.SandboxFailed(line[4:])
+        raise guard_run.SandboxFailed(line[4:])
     token = line[3:].strip() if line.startswith("OK ") else ""
     if not token:
-        raise sandbox.SandboxFailed(f"the pi token broker at {socket_path} gave no token.")
+        raise guard_run.SandboxFailed(f"the pi token broker at {socket_path} gave no token.")
     if token.startswith("sk-"):
-        raise sandbox.SandboxFailed(
+        raise guard_run.SandboxFailed(
             "pi's openai credential is an API key, not the ChatGPT sign-in, and SSSF doesn't "
             "put API keys in the container. Sign in to ChatGPT with `pi` on the host and /login.")
     return token
@@ -596,7 +602,7 @@ def _in_container(env: dict[str, str], tree) -> dict[str, str]:
     Serves the model catalog (_pi_catalog) as well as agent calls.
     obs stays on: the container reaches the host's obs server."""
     socket_path = os.environ.get(CONTAINER_SOCKET_VAR)
-    if tree is not sandbox.LOCAL or not socket_path:
+    if tree is not guard_run.LOCAL or not socket_path:
         return env
     check_stored_login(env=env)
     env["OPENAI_API_KEY"] = container_token(socket_path)
@@ -622,7 +628,7 @@ def _obs_target(env: dict[str, str], token: str, extensions) -> Optional[obs_rel
 def _refuse_extension(tree) -> str:
     """The path of SSSF's refuse extension the agent loads: this machine's own
     file locally, and in a VM the tree's protected copy (install checks it)."""
-    return str(REFUSE_EXTENSION) if tree is sandbox.LOCAL else tree.install(REFUSE_EXTENSION)
+    return str(REFUSE_EXTENSION) if tree is guard_run.LOCAL else tree.install(REFUSE_EXTENSION)
 
 
 def _in_vm(env: dict[str, str], tree, refuse_rules: list[dict],
@@ -635,7 +641,7 @@ def _in_vm(env: dict[str, str], tree, refuse_rules: list[dict],
     OBS_DISABLE, and the host posts the events with the token (design
     decisions 37 to 50). In the operator container, the token comes through a
     socket instead (_in_container)."""
-    if tree is sandbox.LOCAL:
+    if tree is guard_run.LOCAL:
         return env
     token = env.pop("OBS_AUTH_TOKEN", "")   # never enters the VM; only the host relay holds it
     target = _obs_target(env, token, extensions)
@@ -664,12 +670,12 @@ def _sign_in(env: dict[str, str], provider: str) -> None:
         if code != 0 or not token:
             if any(env.get(v) for v in key_vars):
                 return
-            raise sandbox.SandboxFailed(
+            raise guard_run.SandboxFailed(
                 f"pi has no {provider} sign-in to hand a wrapped agent and the environment has no "
                 f"{provider} key. Sign in with `pi`, then /login.")
         if token.startswith(key_prefix):
             if os.environ.get("SSSF_PI_AUTH") == "subscription":
-                raise sandbox.SandboxFailed(
+                raise guard_run.SandboxFailed(
                     f"pi's {provider} credential is an API key, and SSSF_PI_AUTH=subscription "
                     "keeps API keys from agents. Sign in with `pi` and /login.")
             env[API_KEY_VAR[provider]] = token
@@ -682,7 +688,7 @@ def _sign_in(env: dict[str, str], provider: str) -> None:
         return
     if (isinstance(status, dict) and status.get("status") == "ready"
             and status.get("authType") == "oauth"):
-        raise sandbox.SandboxFailed(
+        raise guard_run.SandboxFailed(
             f"pi's {provider} sign-in is stored in pi, and SSSF hands a wrapped agent a sign-in "
             "for openai and anthropic only. Use a key for it in .env.")
 
@@ -700,10 +706,10 @@ def _pi_homes() -> str:
             pass
         info = os.lstat(homes)
     except OSError as error:
-        raise sandbox.SandboxFailed(
+        raise guard_run.SandboxFailed(
             f"can't make {homes} for pi's agent dirs: {error}. Look at it with `ls -la`.") from None
     if not stat.S_ISDIR(info.st_mode):
-        raise sandbox.SandboxFailed(
+        raise guard_run.SandboxFailed(
             f"{homes} is not a folder, so SSSF can't make a pi agent dir in it. Look at it with "
             "`ls -la`, remove it and start again.")
     return homes
@@ -714,7 +720,7 @@ def _write_own(path: Path, data, root: str) -> None:
     try:
         session_files.write(path, data, root)
     except OSError:
-        raise sandbox.SandboxFailed(
+        raise guard_run.SandboxFailed(
             f"SSSF can't write {path} because something that isn't a file is there. An agent may "
             "have put it there. Look at it with `ls -la`, remove it and start again.") from None
 
@@ -724,12 +730,12 @@ def _own_agent_dir(env: dict[str, str], tree, request, provider: str) -> dict[st
     wrapped pi writes nothing in ~/.pi that an unwrapped one reads. Written again on every call:
     an empty auth.json and a copy of the engineer's models.json, which is not blanked afterwards."""
     guard = request.local_guard
-    if tree is not sandbox.LOCAL or guard is None or guard.mode != "agentsh":
+    if tree is not guard_run.LOCAL or guard is None or guard.mode != "agentsh":
         return env
     if not os.environ.get(CONTAINER_SOCKET_VAR):
         _sign_in(env, provider)
     if not re.fullmatch(r"[A-Za-z0-9_-]+", request.adw_id or ""):
-        raise sandbox.SandboxFailed(
+        raise guard_run.SandboxFailed(
             f"can't make a pi agent dir for the run id {request.adw_id!r}: it is not one plain name")
     homes = _pi_homes()
     agent_dir = agentsh_guard.pi_home(request.adw_id)
@@ -739,7 +745,7 @@ def _own_agent_dir(env: dict[str, str], tree, request, provider: str) -> dict[st
     except FileNotFoundError:
         models = b"{}"
     except OSError as error:
-        raise sandbox.SandboxFailed(f"can't copy pi's models.json ({MODELS_JSON}): {error}") from None
+        raise guard_run.SandboxFailed(f"can't copy pi's models.json ({MODELS_JSON}): {error}") from None
     _write_own(Path(agent_dir) / "models.json", models, homes)
     env["PI_CODING_AGENT_DIR"] = agent_dir
     # pi's managed fd and rg, for the find and grep tools; last, so nothing in PATH is shadowed.
@@ -778,7 +784,7 @@ PI_PROVIDER_KEYS = (
 
 
 def child_env(agent_name: str = "", adw_id: str = "", allowed=()) -> dict[str, str]:
-    """The operator's environment, less the keys .env set (utils.agent_env)
+    """The operator's environment, less the keys .env set (guard_env.agent_env)
     except SSSF_*, OBS_*, CLAUDE_CODE_OAUTH_TOKEN, pi's provider keys
     (PI_PROVIDER_KEYS) and `allowed` (repo.yaml agent_env), and less the
     subscription providers' keys when SSSF_PI_AUTH=subscription. Read per call,
@@ -844,7 +850,7 @@ def run(request: AgentRequest, on_event: Optional[Callable[[dict], None]] = None
     # Last, so it checks a command after every other extension has had its
     # turn (design decision 24). A test pins this. In a VM it is the tree's
     # protected copy, and a refused install stops the call here.
-    tree = sandbox.current()
+    tree = guard_run.current()
     refuse = _refuse_extension(tree)
     cmd += ["-e", refuse]
     cmd.append(request.prompt)

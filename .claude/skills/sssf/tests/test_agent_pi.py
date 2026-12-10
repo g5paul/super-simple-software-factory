@@ -29,7 +29,7 @@ import pytest
 SKILL = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SKILL / "templates" / "adws"))
 
-from adw_modules import agent_pi, agents, obs_relay, sandbox
+from adw_modules import agent_pi, agents, guard_run, obs_relay, sandbox
 from adw_modules.data_types import AgentRequest, LocalGuard
 
 KEYS = {"OPENAI_API_KEY": "sk-x", "ANTHROPIC_API_KEY": "sk-y", "OPENROUTER_API_KEY": "sk-z"}
@@ -580,7 +580,7 @@ def test_auth_json_is_checked_before_models_json(tmp_path):
 def test_run_stops_before_pi_starts(broker, tmp_path, monkeypatch, fault):
     request = _fake_pi(tmp_path, monkeypatch, _turn("stop", "hi"))
     started = []
-    monkeypatch.setattr(agent_pi.sandbox, "current", lambda: sandbox.LOCAL)
+    monkeypatch.setattr(guard_run, "_current", sandbox.LOCAL)
     monkeypatch.setattr(sandbox.LOCAL, "start", lambda *a, **k: started.append(1), raising=False)
     if fault == "error":
         broker["answer"] = b"ERR nope\n"
@@ -783,7 +783,7 @@ def test_run_passes_the_calls_extensions_to_in_vm(tmp_path, monkeypatch):
         return env
     req = _fake_pi(tmp_path, monkeypatch, _turn("stop", "hi")).model_copy(update={"extensions": ["a.ts"]})
     monkeypatch.setattr(agent_pi, "_in_vm", spy)
-    monkeypatch.setattr(sandbox, "current", lambda: sandbox.LOCAL)
+    monkeypatch.setattr(guard_run, "_current", sandbox.LOCAL)
     try:
         agent_pi.run(req)
     except RuntimeError:
@@ -1217,7 +1217,7 @@ def _env_the_agent_gets(tmp_path, monkeypatch, tree, refuse_rules=()):
         raise RuntimeError("stop here")
     req = _fake_pi(tmp_path, monkeypatch, _turn("stop", "hi")).model_copy(
         update={"session_dir": "rel/sessions", "refuse_rules": list(refuse_rules)})
-    monkeypatch.setattr(sandbox, "current", lambda: tree)
+    monkeypatch.setattr(guard_run, "_current", tree)
     monkeypatch.setattr(agent_pi.agentsh_guard, "start", start)
     if tree is not sandbox.LOCAL:
         monkeypatch.setattr(agent_pi, "_in_vm", lambda env, *a, **k: env)
@@ -1258,7 +1258,7 @@ def test_a_pi_the_agent_runs_records_the_compile_cache_setting(tmp_path, monkeyp
     script = Path(agent_pi.PI_PATH)
     script.write_text(f"#!/bin/sh\nenv > {envlog}\n" + script.read_text().split("\n", 1)[1])
     monkeypatch.setenv("NODE_DISABLE_COMPILE_CACHE", "0")
-    monkeypatch.setattr(sandbox, "current", lambda: sandbox.LOCAL)
+    monkeypatch.setattr(guard_run, "_current", sandbox.LOCAL)
     agent_pi.run(req)
     assert "NODE_DISABLE_COMPILE_CACHE=1" in envlog.read_text().splitlines()
 
@@ -1290,7 +1290,7 @@ def test_a_pi_the_agent_runs_records_the_cache_setting(tmp_path, monkeypatch):
     script = Path(agent_pi.PI_PATH)
     script.write_text(f"#!/bin/sh\nenv > {envlog}\n" + script.read_text().split("\n", 1)[1])
     monkeypatch.setenv("JITI_FS_CACHE", "true")
-    monkeypatch.setattr(sandbox, "current", lambda: sandbox.LOCAL)
+    monkeypatch.setattr(guard_run, "_current", sandbox.LOCAL)
     agent_pi.run(req)
     assert "JITI_FS_CACHE=false" in envlog.read_text().splitlines()
 
@@ -1333,7 +1333,7 @@ def test_in_a_vm_the_last_extension_and_the_env_name_the_protected_copy(tmp_path
     def start(tree, harness, cmd, cwd, env, **kw):
         seen.update(cmd=list(cmd), env=dict(env))
         raise RuntimeError("stop here")
-    monkeypatch.setattr(sandbox, "current", lambda: vm)
+    monkeypatch.setattr(guard_run, "_current", vm)
     monkeypatch.setattr(agent_pi.agentsh_guard, "start", start)
     for step in ("_in_vm", "_own_agent_dir", "_in_container"):
         monkeypatch.setattr(agent_pi, step, lambda env, *a, **k: env)
@@ -1356,7 +1356,7 @@ def test_a_refused_install_stops_the_call_before_pi_starts(tmp_path, monkeypatch
         raise sandbox.SandboxFailed("SSSF's refusal file is missing or differs")
     vm = SimpleNamespace(install=refuse)
     request = _fake_pi(tmp_path, monkeypatch, _turn("stop", text="ok"))
-    monkeypatch.setattr(sandbox, "current", lambda: vm)
+    monkeypatch.setattr(guard_run, "_current", vm)
     monkeypatch.setattr(agent_pi.agentsh_guard, "start", lambda *a, **k: pytest.fail("pi started"))
     with pytest.raises(sandbox.SandboxFailed, match="missing or differs"):
         agent_pi.run(request)

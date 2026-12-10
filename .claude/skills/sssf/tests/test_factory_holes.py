@@ -22,7 +22,7 @@ import pytest
 SKILL = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SKILL / "templates" / "adws"))
 
-from adw_modules import agents, permissions, sandbox
+from adw_modules import agents, guard_run, permissions, sandbox
 
 PI, CLAUDE = "sssf.config.yaml", "sssf.config.claude_code.yaml"
 PROMPT = "adws/adw_data/prompt_engineering/reviewer/system.md"
@@ -400,7 +400,7 @@ def test_only_changed_and_untracked_paths_are_fingerprinted(tmp_path, monkeypatc
     write(run, "bulk/f2.txt", "changed\n")
     write(run, "bulk/new.txt", "new\n")
     box = Counting()
-    monkeypatch.setattr(sandbox, "_current", box)
+    monkeypatch.setattr(guard_run, "_current",box)
     result = permissions.snapshot(run)
     assert sorted(result) == ["bulk/f1.txt", "bulk/f2.txt", "bulk/new.txt"]
     assert sorted(p for chunk in box.hashed for p in chunk) == sorted(result)
@@ -572,7 +572,7 @@ def test_nothing_staged_runs_no_exec_script(tmp_path, monkeypatch):
         def run(self, command, **kwargs):
             seen.append(command)
             return super().run(command, **kwargs)
-    monkeypatch.setattr(sandbox, "_current", Watching())
+    monkeypatch.setattr(guard_run, "_current",Watching())
     permissions.snapshot(run)
     assert not any(isinstance(c, list) and permissions._EXEC in c for c in seen)
 
@@ -694,7 +694,7 @@ class Failing(sandbox.Local):
 
 def test_a_failed_index_rebuild_stops_the_snapshot(tmp_path, monkeypatch):
     run = make(tmp_path, monkeypatch, PI)
-    monkeypatch.setattr(sandbox, "_current", Failing(index=True))
+    monkeypatch.setattr(guard_run, "_current",Failing(index=True))
     with pytest.raises(permissions.GitFailed, match="index rebuild"):
         permissions.snapshot(run)
 
@@ -702,7 +702,7 @@ def test_a_failed_index_rebuild_stops_the_snapshot(tmp_path, monkeypatch):
 def test_a_failed_cached_diff_still_removes_the_built_folder(tmp_path, monkeypatch):
     run = make(tmp_path, monkeypatch, PI)
     made = record_built(monkeypatch)
-    monkeypatch.setattr(sandbox, "_current", Failing(diff=True))
+    monkeypatch.setattr(guard_run, "_current",Failing(diff=True))
     with pytest.raises(permissions.GitFailed):
         permissions.snapshot(run)
     assert len(made) == 1 and not os.path.exists(os.path.dirname(made[0]))
@@ -711,7 +711,7 @@ def test_a_failed_cached_diff_still_removes_the_built_folder(tmp_path, monkeypat
 def test_only_the_cached_diff_reads_the_built_index(tmp_path, monkeypatch):
     run = make(tmp_path, monkeypatch, PI)
     box = Failing()
-    monkeypatch.setattr(sandbox, "_current", box)
+    monkeypatch.setattr(guard_run, "_current",box)
     permissions.snapshot(run)
     git_runs = [c for c in box.commands if "git" in c and c[0] == "env"]
     with_index = [c for c in git_runs if any(a.startswith("GIT_INDEX_FILE=") for a in c)]

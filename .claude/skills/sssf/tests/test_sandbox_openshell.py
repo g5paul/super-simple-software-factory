@@ -28,6 +28,7 @@ sys.path.insert(0, str(SKILL / "templates" / "adws"))
 
 from adw_modules import agents, repo_settings, sandbox, sandbox_openshell as osh, utils  # noqa: E402
 from adw_modules import sandbox_remote  # noqa: E402
+from adw_modules import guard_run  # noqa: E402
 from adw_modules.sandbox_remote import Remote  # noqa: E402
 
 FAKE = '''#!{python}
@@ -1294,3 +1295,7 @@ def test_the_image_tag_and_containerfile_are_what_they_were_before_the_sweep_cha
 def test_the_exec_shell_names_base64_and_rm_by_absolute_path():
     assert "| /usr/bin/base64 -d" in osh._SHELL and "/usr/bin/rm -f" in osh._SHELL
     assert " base64 " not in osh._SHELL and " rm " not in osh._SHELL
+
+
+def test_the_openshell_failure_is_the_guards_one_sandbox_failed():
+    assert osh.SandboxFailed is guard_run.SandboxFailed

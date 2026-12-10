@@ -33,7 +33,7 @@ from pydantic import ValidationError
 SKILL = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SKILL / "templates" / "adws"))
 
-from adw_modules import utils, worktree
+from adw_modules import guard_run, utils, worktree
 from adw_modules import account, agent_cc, agent_pi, agents, agentsh_guard, kill, repo_settings, rules, sandbox, session, silence
 from adw_modules.data_types import LocalGuard, Policy
 
@@ -293,6 +293,46 @@ def test_no_guard_on_a_local_tree_refuses_and_a_vm_tree_is_not_wrapped(harness):
         def start(self, cmd, cwd=None, env=None):
             return ("vm", cmd)
     assert agentsh_guard.start(VM(), harness, ["x"], cwd="/w", env=None, guard=None) == ("vm", ["x"])
+
+
+@pytest.mark.parametrize("harness", ["claude_code", "pi"])
+def test_an_agentsh_guard_with_a_split_local_runner_refuses_and_starts_nothing(harness, monkeypatch):
+    calls = []
+
+    class Other(guard_run.Local):
+        def start(self, cmd, cwd=None, env=None):
+            calls.append("tree.start")
+
+    monkeypatch.setattr(agentsh_guard, "check_machine", lambda guard: calls.append("check_machine") or [])
+    monkeypatch.setattr(agentsh_guard.subprocess, "Popen", lambda *a, **k: calls.append("Popen"))
+    with pytest.raises(agentsh_guard.AgentshRefused, match="runner didn't match"):
+        agentsh_guard.start(Other(), harness, ["x"], cwd="/w", env={},
+                            guard=LocalGuard(mode="agentsh", root="/w"))
+    assert calls == []
+
+
+@pytest.mark.parametrize("guard", [None, LocalGuard(mode="none"), LocalGuard(mode="agentsh", root="/w")],
+                         ids=["none", "mode-none", "agentsh"])
+def test_a_vm_tree_starts_through_the_tree_whatever_the_guard(guard):
+    class VM:
+        def start(self, cmd, cwd=None, env=None):
+            return ("vm", cmd)
+    assert agentsh_guard.start(VM(), "pi", ["x"], cwd="/w", env=None, guard=guard) == ("vm", ["x"])
+
+
+@pytest.mark.parametrize("guard", [None, LocalGuard(mode="none")], ids=["none", "mode-none"])
+def test_a_split_local_runner_without_an_agentsh_guard_starts_as_the_baseline_does(guard):
+    class Other(guard_run.Local):
+        def start(self, cmd, cwd=None, env=None):
+            return ("other", cmd)
+    assert agentsh_guard.start(Other(), "pi", ["x"], cwd="/w", env=None, guard=guard) == ("other", ["x"])
+
+
+def test_agentsh_refused_is_the_one_sandbox_failed():
+    assert issubclass(agentsh_guard.AgentshRefused, guard_run.SandboxFailed)
+    assert sandbox.SandboxFailed is guard_run.SandboxFailed
+    assert sandbox.LOCAL is guard_run.LOCAL
+    assert not hasattr(agentsh_guard, "sandbox")
 
 
 def test_deny_exec_and_network_allow_are_checked():
@@ -3030,7 +3070,7 @@ def test_a_claude_agent_gets_the_runs_config_folder_and_refuses_without_a_token(
     req = request(tmp_path, cwd=str(machine.root), data_root=str(data), adw_id="abc",
                   raw_output_path=str(data / "raw_output.jsonl"), session_dir=str(data / "cc_sessions")) \
         .model_copy(update={"local_guard": machine.guard})
-    monkeypatch.setattr(sandbox, "current", lambda: sandbox.LOCAL)
+    monkeypatch.setattr(guard_run, "_current", sandbox.LOCAL)
     agent_cc.run(req)
     folder = data / "sessions" / "abc" / "claude-config"
     env = json.loads(dump.read_text())["env"]
@@ -3389,7 +3429,7 @@ def test_quality_and_plan_checks_copy_only_under_agentsh(tmp_path, monkeypatch, 
     from adw_modules.data_types import QualityCheckSpec
     monkeypatch.setenv("UV_LINK_MODE", "hardlink")
     box = _Box()
-    monkeypatch.setattr(sandbox, "current", lambda: box)
+    monkeypatch.setattr(guard_run, "_current", box)
     run = types.SimpleNamespace(
         local_guard=LocalGuard(mode=mode), repo_root=tmp_path, adw_id="a", context_handoff_dir=tmp_path / "h",
         data_root=tmp_path, phases=[types.SimpleNamespace(seq=1, phase_id="p")],

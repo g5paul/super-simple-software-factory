@@ -21,6 +21,7 @@ import pytest
 from test_host_agents import OFF, REPO_YAML, Rig, git, host_run, rig, set_repo_yaml    # noqa: F401
 from test_host_agents import ADWS, agents, quality, session, worktree    # noqa: F401
 from test_host_agents import sandbox_mod
+from adw_modules import guard_run
 
 import adw_worktree
 
@@ -58,7 +59,7 @@ def use_vm_box(rig: Rig, monkeypatch) -> tuple[list, list]:
     local: list = []          # what the real checks ran through Local
     everything: list = []     # every command of either kind, SSSF's own git reads included
     through_local: list = []
-    monkeypatch.setattr(sandbox_mod, "_current", sandbox_mod.LOCAL)
+    monkeypatch.setattr(guard_run, "_current",sandbox_mod.LOCAL)
 
     def open_box(run, place, provider, asked):
         rig.vms.append((provider, asked))

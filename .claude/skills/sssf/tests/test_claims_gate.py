@@ -22,7 +22,7 @@ SKILL = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SKILL / "templates" / "adws"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from adw_modules import agents, gates, sandbox, utils
+from adw_modules import agents, gates, guard_run, sandbox, utils
 from adw_modules.data_types import AgentResult, BuildOutput
 
 from test_failed_call_rollback import git as rgit  # noqa: E402,F401
@@ -68,7 +68,7 @@ class Recording(sandbox.Local):
 @pytest.fixture
 def box(monkeypatch):
     b = Recording()
-    monkeypatch.setattr(sandbox, "_current", b)
+    monkeypatch.setattr(guard_run, "_current",b)
     return b
 
 
@@ -364,7 +364,7 @@ class Vm:
 
 def test_the_vm_is_asked_not_the_host(repo, start, monkeypatch):
     vm = Vm()
-    monkeypatch.setattr(sandbox, "_current", vm)
+    monkeypatch.setattr(guard_run, "_current",vm)
     report = gate(start, "gone.txt", "other.txt")
     assert (repo / "gone.txt").exists()
     assert notes(report)["gone.txt"] == DELETED

@@ -95,10 +95,10 @@ def no_dotenv_keys(monkeypatch):
     import sys
     from pathlib import Path
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "templates" / "adws"))
-    from adw_modules import utils
-    for key in utils.DOTENV_KEYS:          # utils' load_dotenv put these in os.environ
+    from adw_modules import guard_env, utils
+    for key in utils.DOTENV_KEYS:          # guard_env's load_dotenv put these in os.environ
         monkeypatch.delenv(key, raising=False)
-    monkeypatch.setattr(utils, "DOTENV_KEYS", frozenset())
+    monkeypatch.setattr(guard_env, "DOTENV_KEYS", frozenset())
 
 
 # A `pi` for tests that must not depend on the machine's pi or its sign-in. It answers the two

@@ -39,12 +39,13 @@ if __name__ == "__main__":
         sys.path.pop(0)                      # started without sssf_run.sh: Python put this folder first
     import os
     os.environ.pop("PYTHONSAFEPATH", None)   # sssf_run.sh set it for this process only
-    import importlib.util                    # adws/ is never on sys.path: adw_modules loads by its path
-    _sssf_dir = os.path.join(os.path.dirname(os.path.realpath(__file__)), "adw_modules")
-    _sssf_spec = importlib.util.spec_from_file_location(
-        "adw_modules", os.path.join(_sssf_dir, "__init__.py"), submodule_search_locations=[_sssf_dir])
-    sys.modules["adw_modules"] = importlib.util.module_from_spec(_sssf_spec)
-    _sssf_spec.loader.exec_module(sys.modules["adw_modules"])
+    _sssf_file = os.path.join(os.path.dirname(os.path.realpath(__file__)), "adw_modules", "_source_only.py")
+    try:                                     # adws/ is never on sys.path: adw_modules loads from .py source only
+        with open(_sssf_file, "rb") as _sssf_source:
+            _sssf_code = compile(_sssf_source.read(), _sssf_file, "exec")
+    except OSError as _sssf_error:
+        sys.exit(f"SSSF: can't read {_sssf_file} ({_sssf_error.strerror}), so adw_modules can't load. Restore it with git, or run `just sssf-update`.")
+    exec(_sssf_code, {"__name__": "__sssf_source_only__", "__file__": _sssf_file})
 
 import argparse
 import ast
@@ -68,7 +69,7 @@ MAX_ROUNDS = 3
 
 GUARD_DIR = ".claude/skills/sssf/templates/adws/adw_modules"
 GUARD_MODULES = ["rules.py", "sssf_refuse.py", "sssf_rules.ts", "secret_files.py", "permissions.py",
-                 "agent_cc.py", "agent_pi.py", "gates.py", "sandbox_openshell.py"]
+                 "agent_cc.py", "agent_pi.py", "gates.py", "sandbox_openshell.py", "_source_only.py"]
 
 SPEC_SECTIONS = ["Threat model", "Baseline", "Bar", "Out of scope"]
 

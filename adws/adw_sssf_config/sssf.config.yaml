@@ -98,6 +98,7 @@ defaults:
     - .claude/skills/sssf/tests/test_pi_compile_cache.py
     - .claude/skills/sssf/tests/fixtures/compile_cache/
     - .claude/skills/sssf/templates/adws/adw_modules/checkout.py
+    - .claude/skills/sssf/templates/adws/adw_modules/_source_only.py
     - .claude/skills/sssf/tests/test_main_env.py
     - .claude/skills/sssf/tests/test_secret_commits.py
     # Shipped files that can weaken the guard without being guard code: install.py copies
@@ -151,6 +152,9 @@ defaults:
     - .claude/skills/sssf/templates/adws/adw_modules/checkout
     - .claude/skills/sssf/templates/adws/adw_modules/checkout/
     - .claude/skills/sssf/templates/adws/adw_modules/checkout.*
+    - .claude/skills/sssf/templates/adws/adw_modules/_source_only
+    - .claude/skills/sssf/templates/adws/adw_modules/_source_only/
+    - .claude/skills/sssf/templates/adws/adw_modules/_source_only.*
     # `pytest tests` reads the first pytest config it finds from tests/ upward, so a new one in
     # tests/ would replace the skill's pytest.ini and could skip the guard tests.
     - .claude/skills/sssf/tests/pytest.ini
@@ -368,6 +372,7 @@ agents:
       - .claude/skills/sssf/tests/test_pi_compile_cache.py
       - .claude/skills/sssf/tests/fixtures/compile_cache/
       - .claude/skills/sssf/templates/adws/adw_modules/checkout.py
+      - .claude/skills/sssf/templates/adws/adw_modules/_source_only.py
       - .claude/skills/sssf/tests/test_main_env.py
       - .claude/skills/sssf/tests/test_secret_commits.py
       - .claude/skills/sssf/scripts/install.py
@@ -407,6 +412,9 @@ agents:
       - .claude/skills/sssf/templates/adws/adw_modules/checkout
       - .claude/skills/sssf/templates/adws/adw_modules/checkout/
       - .claude/skills/sssf/templates/adws/adw_modules/checkout.*
+      - .claude/skills/sssf/templates/adws/adw_modules/_source_only
+      - .claude/skills/sssf/templates/adws/adw_modules/_source_only/
+      - .claude/skills/sssf/templates/adws/adw_modules/_source_only.*
       - .claude/skills/sssf/tests/pytest.ini
       - .claude/skills/sssf/tests/.pytest.ini
       - .claude/skills/sssf/tests/pyproject.toml

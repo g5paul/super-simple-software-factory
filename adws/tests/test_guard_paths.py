@@ -67,6 +67,7 @@ LISTED = [
     TESTS + "test_pi_compile_cache.py",
     COMPILE,
     MODULES + "checkout.py",
+    MODULES + "_source_only.py",
     TESTS + "test_main_env.py",
     TESTS + "test_secret_commits.py",
     SKILL + "scripts/install.py",
@@ -120,9 +121,9 @@ def ok(path: str, name: str) -> bool:
     return permissions.permitted(path, agent(name), CFG)
 
 
-def test_the_list_has_83_entries_and_each_exists_in_the_hub_unless_it_guards_a_new_file():
-    assert len(PY_GUARDS) == 10
-    assert len(LISTED) == 83 and len(set(LISTED)) == 83
+def test_the_list_has_87_entries_and_each_exists_in_the_hub_unless_it_guards_a_new_file():
+    assert len(PY_GUARDS) == 11
+    assert len(LISTED) == 87 and len(set(LISTED)) == 87
     for entry in LISTED:
         if entry.endswith(".*"):
             # Each stand-in glob matches only the listed .py (the empty __init__.py for __init__.*).

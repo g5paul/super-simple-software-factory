@@ -12,6 +12,7 @@ The guard code is in `.claude/skills/sssf/templates/adws/adw_modules/`:
 - `secret_files.py` finds the repo's secret files, `.env` and repo.yaml's `secret_files`, and builds the built-in rule that keeps them from agents.
 - `permissions.py` holds `enforce()` and `undo_commits()`, which roll back writes outside an agent's allowed paths, and the git-directory guard.
 - `agent_cc.py`, `agent_pi.py` and `gates.py` wire these into each agent and phase.
+- `_source_only.py` decides which files load as `adw_modules` in an ADW process: each script's header runs it, and it loads the package only from its `.py` files, compiled from source.
 
 `.claude/skills/sssf/references/config.md` says what each rule kind promises, and lists the known limits.
 

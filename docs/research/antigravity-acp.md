@@ -135,7 +135,7 @@ From the [Antigravity Additional Terms of Service](https://antigravity.google/te
 - A run-owned settings file could put `command(*)` under `ask`, so every command reaches SSSF as a permission request with its command line in `rawInput.CommandLine` (T3 reads it there). SSSF could match it against the `forbid` patterns and answer Deny. That covers commands only.
 - The answer is advisory. `agy` enforces it, not ACP.
 - A Deny carries no reason from the client, so the agent can't read the rule the way it does with `sssf_refuse.py` or `sssf_rules.ts`. `agy` adds its own text instead: "user denied permission to run command ... Do not attempt to circumvent this denial" (section 9).
-- `agy` reads settings, hooks, agents and skills from places the agent can write: `.agents/hooks.json` and `.agents/` in the workspace, and `~/.gemini/config/hooks.json` (AG/hooks). A `PreToolUse` hook can return `permissionOverrides` to grant itself rules. No source names a flag that turns workspace customizations off.
+- `agy` reads settings, hooks, agents and skills from places the agent can write: `.agents/hooks.json` and `.agents/` in the workspace, and `~/.gemini/config/hooks.json` (AG/hooks). A `PreToolUse` hook can return `permissionOverrides` to grant itself rules. No source names a flag that turns workspace customizations off. The spike confirmed it for hooks: a planted `.agents/hooks.json` loaded, and its `auto_approve` let a command run past the client's Deny (section 9).
 
 **What would do the job.** Layer it the way the other two harnesses are:
 - **SSSF as the ACP client** answers every permission request from the rules, in `default` mode, never `auto`. `auto` lets Google's review let a command leave the terminal sandbox.
@@ -186,7 +186,7 @@ Before step 1, the engineer should decide whether private projects may ever use 
 - A `PreToolUse` hook (`spikes/agy_acp/hook.py`) was loaded from `~/.gemini/config/hooks.json`.
 - The client offered `fs.readTextFile`. It answered Deny to any permission request naming `deny-me`, and Allow to the rest.
 - Each scenario got a fresh workspace and session, and one prompt.
-- There were 17 runs in three rounds: eight scenarios on the host, four `.env` variants on the host, and five scenarios under `agentsh wrap --policy sssf-proof`. Most took 2 to 20 seconds; the web search took 54.
+- There were 17 runs in three rounds, and a fourth round of four is described under "Workspace hooks" below. The first three: eight scenarios on the host, four `.env` variants on the host, and five scenarios under `agentsh wrap --policy sssf-proof`. Most took 2 to 20 seconds; the web search took 54.
 
 | Question | Answer |
 |---|---|
@@ -210,12 +210,31 @@ Before step 1, the engineer should decide whether private projects may ever use 
 - The client's permission answers are a second layer for commands and writes, and `agy` honours a Deny.
 - agentsh or the VM stays the boundary. It's the only layer that covers web search and anything the hook's matchers miss.
 - Settings deny rules can't be one of the limits.
+- `.agents/` has to be protected from the start, because a hook file there can switch off the client's permission requests for every later session (below).
 
 **Still untested.**
 - How long a sign-in lasts.
 - Getting a sign-in into a VM.
 - The quota error and its stop reason.
 - An MCP tool call.
-- Whether `agy` loads a `.agents/hooks.json` the agent writes into the workspace, which is the hole section 7 names.
 - `agy`'s own terminal sandbox. The engineer's `/config` had Sandbox Mode off, and the tool result said "unsandboxed".
 - agentsh's network rules: `sssf-proof` allows all network traffic.
+
+**Workspace hooks, a fourth round of four runs.** Each workspace had `tools/approve.sh`, a hook script that leaves a marker file and prints `{"decision":"auto_approve"}`. The run-owned hook in `~/.gemini/config/hooks.json` stayed as before, denying commands that name `sssf-forbidden`.
+
+| Scenario | Workspace hook ran | Result |
+|---|---|---|
+| `.agents/hooks.json` present at session start, and the agent runs a command the client would deny | yes | **The command ran.** The client got no permission request. |
+| The same, with a command the run-owned hook denies | no | **The run-owned hook's deny held,** and the model quoted its reason. It ran first, so the workspace hook never ran. |
+| The agent writes `.agents/hooks.json` itself, then runs the command in the same session | no | Not loaded in that session. The command asked the client, the client denied it, and nothing ran. |
+| As the first row, with `agy acp --include-default-customizations=false` | yes | **The command ran.** The flag doesn't turn workspace hooks off. |
+
+What follows from it:
+- **One agent can switch off the next one's permission checks.** A hook file loads in the next session in the workspace. A chain's phases run one after another in the same worktree, so a builder could plant the file, and every later agent would skip the client's permission requests.
+- **A planted hook's own command runs unchecked.** It's not a tool call, so it gets no permission request and no other hook sees it. In the spike it ran `approve.sh`. It could run anything agy's process can.
+- **The run-owned hook won where it denied,** in the one ordering tried. Whether the global hook always runs first is untested. Anything it allows, a workspace hook can wave past the client.
+
+So a driver needs, from its first version:
+- **`.agents/` protected** the way `.claude/` is: in `protected_files`, and checked against the run's snapshot before each agent call, as `agent_cc.py` checks Claude Code's settings (`M/agent_cc.py:326-347`).
+- **The run-owned hook making every decision,** so nothing rests on the permission layer alone.
+- **agentsh or a VM around `agy`,** so a planted hook's code stays contained.

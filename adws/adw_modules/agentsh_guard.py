@@ -35,7 +35,7 @@ from typing import Callable, Iterator, Optional
 import yaml
 from pydantic import ValidationError
 
-from . import repo_settings, rules, sandbox
+from . import guard_run, repo_settings, rules
 from .data_types import LocalGuard, Policy
 from .utils import COPY_MODES, git_location_env
 
@@ -67,7 +67,7 @@ DIFFERS = ("An agent may have changed adws/. Run `git status adws/` and `git dif
            "didn't make, then " + FIX)
 
 
-class AgentshRefused(sandbox.SandboxFailed):
+class AgentshRefused(guard_run.SandboxFailed):
     """The agentsh wrap can't be trusted or reached, so no agent starts or the run stops.
     Not a RuleBreach: nothing here says a forbidden command may have run."""
 
@@ -848,7 +848,7 @@ def command_text(event: dict) -> str:
 
 
 class AgentshProcess:
-    """The wrap, in the sandbox.Process shape. `pid` is the wrap's."""
+    """The wrap, in the guard_run.Process shape. `pid` is the wrap's."""
 
     def __init__(self, popen: subprocess.Popen, policy: str, tally: rules.RefusalTally):
         self._popen = popen
@@ -1097,7 +1097,19 @@ def guard_event(event) -> bool:
 
 def start(tree, harness: str, cmd: list[str], *, cwd, env, guard: Optional[LocalGuard],
           tally: Optional[rules.RefusalTally] = None, on_event: Optional[Callable[[dict], None]] = None):
-    if tree is not sandbox.LOCAL:
+    """Start one agent command. Three cases:
+    * a tree that is not guard_run.LOCAL (a VM) starts through the tree, whatever the guard; but an
+      agentsh guard with a local runner that is not guard_run.LOCAL refuses, since a second copy of
+      the runner would start the agent unwrapped;
+    * on guard_run.LOCAL, no guard refuses and mode "none" starts through the tree;
+    * on guard_run.LOCAL, mode "agentsh" wraps the command."""
+    if tree is not guard_run.LOCAL:
+        if guard is not None and guard.mode == "agentsh" and isinstance(tree, guard_run.Local):
+            raise AgentshRefused(
+                "local_guard: agentsh was asked for, but the runner didn't match: the run's tree is a "
+                f"local runner ({type(tree).__module__}.{type(tree).__qualname__}) that is not "
+                "guard_run.LOCAL, so no agent is started. A module has made its own copy of the "
+                "runner; look at sandbox.py for a second Local or LOCAL")
         return tree.start(cmd, cwd=cwd, env=env)
     if guard is None:
         raise AgentshRefused("no local_guard reached the launch, so the agent is not started; "

@@ -87,8 +87,8 @@ import unicodedata
 from collections.abc import Mapping
 from pathlib import Path
 
-from . import sandbox
-from .data_types import AgentConfig, EventRecord, SSSFConfig
+from . import guard_run
+from .guard_types import AgentConfig, EventRecord, SSSFConfig
 
 
 class PermissionBreach(RuntimeError):
@@ -166,7 +166,7 @@ def _try_git(args: list[str], cwd, off=(), hooks: bool = False, literal: bool = 
     `KeyboardInterrupt` and `SystemExit` pass through.
     """
     try:
-        done = sandbox.current().run(
+        done = guard_run.current().run(
             _gitargv(args, off=off, hooks=hooks, literal=literal, index=index),
             cwd=cwd, text=False)
     except Exception as error:
@@ -297,7 +297,7 @@ def _ask(script: str, root, paths: list[str]) -> list[str]:
     for i in range(0, len(paths), _CHUNK):
         chunk = paths[i:i + _CHUNK]
         try:
-            done = sandbox.current().run(["sh", "-c", script, "sh", *chunk], cwd=root, text=False)
+            done = guard_run.current().run(["sh", "-c", script, "sh", *chunk], cwd=root, text=False)
             out = done.stdout
             out = out.decode("utf-8", "surrogateescape") if isinstance(out, bytes) else (out or "")
             answers = _fields(out)
@@ -489,7 +489,7 @@ def _digests(root, paths: list[str]) -> dict[str, tuple[str, str]]:
     for i in range(0, len(paths), _CHUNK):
         chunk = paths[i:i + _CHUNK]
         try:
-            done = sandbox.current().run(["python3", "-I", "-c", _DIGEST, *chunk],
+            done = guard_run.current().run(["python3", "-I", "-c", _DIGEST, *chunk],
                                          cwd=root, text=False)
             out = done.stdout
             out = out.decode("utf-8", "surrogateescape") if isinstance(out, bytes) else (out or "")
@@ -646,7 +646,7 @@ def _built_index(root, argv: list[str]) -> str:
     where git runs. A command that can't start, exits non-zero or prints a path
     that isn't absolute raises GitFailed."""
     try:
-        done = sandbox.current().run(["python3", "-I", "-c", _INDEX, *argv], cwd=root, text=False)
+        done = guard_run.current().run(["python3", "-I", "-c", _INDEX, *argv], cwd=root, text=False)
         out = done.stdout
         out = out.decode("utf-8", "surrogateescape") if isinstance(out, bytes) else (out or "")
         failure = (f"it exited {done.returncode}" if done.returncode != 0
@@ -661,7 +661,7 @@ def _built_index(root, argv: list[str]) -> str:
 def _drop_index(root, path: str) -> None:
     """Remove the folder a built index is in; best effort."""
     try:
-        sandbox.current().run(["rm", "-rf", "--", os.path.dirname(path)], cwd=root, text=False)
+        guard_run.current().run(["rm", "-rf", "--", os.path.dirname(path)], cwd=root, text=False)
     except Exception:
         pass
 
@@ -905,7 +905,7 @@ _ZERO = re.compile(r"0+\Z")
 
 def _host_read(repo, args: list[str], env: dict | None = None) -> bytes:
     """stdout of one read-only git in `repo`, run on the host with `subprocess`
-    (never through `sandbox.current()`, which is the VM). A failure is GitFailed."""
+    (never through `guard_run.current()`, which is the VM). A failure is GitFailed."""
     argv = [*_REF_READ, *args]
     try:
         done = subprocess.run(argv, cwd=repo, capture_output=True,
@@ -1186,7 +1186,7 @@ def _head(run, off=()) -> dict[str, str]:
 def _refs(run) -> str:
     """Every ref as `<sha> <name>` lines, or REFS_UNREAD when git can't list them."""
     try:
-        done = sandbox.current().run([*_REF_READ, "for-each-ref", "--format=%(objectname) %(refname)"],
+        done = guard_run.current().run([*_REF_READ, "for-each-ref", "--format=%(objectname) %(refname)"],
                                      cwd=run.repo_root, text=False)
     except Exception:
         return REFS_UNREAD
@@ -1429,7 +1429,7 @@ def _sh(script: str, *args: str, timeout: float | None = None):
     """Run a guard script. Output is decoded leniently: a Latin-1 name in a
     path must not stop the run."""
     import subprocess
-    done = sandbox.current().run(["sh", "-c", script, "sh", *args], text=False,
+    done = guard_run.current().run(["sh", "-c", script, "sh", *args], text=False,
                                     timeout=timeout)
     out, err = done.stdout, done.stderr
     if isinstance(out, bytes):
@@ -1492,7 +1492,7 @@ def _watched_all(run) -> tuple[list[str], list[str], dict[str, str], list[str], 
     # name the hooks folder to watch, so they pass hooks=True: under
     # core.hooksPath=/dev/null the real folder would go unwatched. None writes
     # the index or a ref, so no hook can fire.
-    found = sandbox.current().run(
+    found = guard_run.current().run(
         _gitargv(["rev-parse", "--path-format=absolute", "--git-common-dir", "--git-dir"],
                  hooks=True),
         cwd=root, text=False)
@@ -1513,7 +1513,7 @@ def _watched_all(run) -> tuple[list[str], list[str], dict[str, str], list[str], 
         if kind.get(path) != "config":      # "config" wins over "lines"
             kind[path] = what
     logical = [f"{root}/.git"]            # a symlinked .git is a link on the way
-    if sandbox.current().is_file(f"{root}/.git"):
+    if guard_run.current().is_file(f"{root}/.git"):
         paths.append(f"{root}/.git")
     home = _sh('printf "%s\\0%s" "$HOME" "${XDG_CONFIG_HOME:-$HOME/.config}"').stdout.split("\0")
     home = home if len(home) == 2 and home[0].startswith("/") else None
@@ -1523,7 +1523,7 @@ def _watched_all(run) -> tuple[list[str], list[str], dict[str, str], list[str], 
             return f"{home[0]}/{path[2:]}"
         return path if path.startswith("/") else f"{beside.rsplit('/', 1)[0]}/{path}"
 
-    listed = sandbox.current().run(_gitargv(["config", "--list", "--show-origin", "-z"], hooks=True),
+    listed = guard_run.current().run(_gitargv(["config", "--list", "--show-origin", "-z"], hooks=True),
                                    cwd=root, text=False).stdout
     if isinstance(listed, bytes):     # a Latin-1 name in a config must not stop the run
         listed = listed.decode("utf-8", "surrogateescape")
@@ -1544,7 +1544,7 @@ def _watched_all(run) -> tuple[list[str], list[str], dict[str, str], list[str], 
             paths.append(absolute(value, source))
             named.setdefault(paths[-1], (key, source))
             mark(paths[-1], "config")
-    named_hooks = sandbox.current().run(
+    named_hooks = guard_run.current().run(
         _gitargv(["rev-parse", "--path-format=absolute", "--git-path", "hooks"], hooks=True),
         cwd=root, text=False)
     if named_hooks.returncode != 0:
@@ -1989,7 +1989,7 @@ def restore_git_dir(run, guard: dict | None, *, breach: bool = True) -> list[str
         restored = False
     details: dict[str, list[str]] = {}
     if paths:
-        box = sandbox.current()
+        box = guard_run.current()
         made = box.run(["mktemp"])
         held = made.stdout.strip()
         if made.returncode != 0 or not held.startswith("/"):
@@ -2403,7 +2403,7 @@ def _roll_back(run, path: str, before: dict[str, str], after: dict[str, str], of
     parts = kind.split(",")
     flagged = any(p.startswith("flag-") for p in parts)
     staged_new = any(p.startswith("staged-A-") for p in parts)
-    box = sandbox.current()
+    box = guard_run.current()
 
     in_git = _is_git_dir_here(run, path, off)
 
@@ -2500,7 +2500,7 @@ def ref_moves(run, agent: AgentConfig, before: dict[str, str] | None) -> str:
                 "Check `git for-each-ref` by hand before the next run.")
 
     def git(*args: str):
-        done = sandbox.current().run([*_REF_READ, *args], cwd=run.repo_root, text=False)
+        done = guard_run.current().run([*_REF_READ, *args], cwd=run.repo_root, text=False)
         out, err = done.stdout, done.stderr
         out = out.decode("utf-8", "surrogateescape") if isinstance(out, bytes) else (out or "")
         err = err.decode("utf-8", "surrogateescape") if isinstance(err, bytes) else (err or "")
@@ -2556,7 +2556,7 @@ def ref_moves(run, agent: AgentConfig, before: dict[str, str] | None) -> str:
             carried = getattr(run, "carried", "")
 
             def run_script(script: str, words: list[str]):
-                done = sandbox.current().run(["sh", "-c", script, "sh", *words],
+                done = guard_run.current().run(["sh", "-c", script, "sh", *words],
                                              cwd=run.repo_root, text=False)
                 text, err = done.stdout, done.stderr
                 text = text.decode("utf-8", "surrogateescape") if isinstance(text, bytes) else (text or "")

@@ -58,7 +58,7 @@ from pathlib import Path
 
 import yaml
 
-from .sandbox import SandboxFailed
+from .guard_run import SandboxFailed
 from . import sandbox_remote, session_files
 from .utils import git_location_env
 from .sandbox_remote import Remote

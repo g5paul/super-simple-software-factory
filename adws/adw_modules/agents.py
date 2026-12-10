@@ -23,6 +23,7 @@ from . import (account, agent_cc, agent_pi, agentsh_guard, budget, permissions, 
 from .data_types import (AgentCall, AgentConfig, AgentRequest, AgentResult,
                          EnvelopeBase, EventRecord, GateCheck, GateReport, Phase,
                          SSSFConfig, UsageBreakdown)
+from .guard_types import load_config  # noqa: F401  (re-export; tests patch agents.load_config)
 from .utils import new_id
 
 JSON_FIX_ATTEMPTS = 2      # continue-with-correction attempts for malformed JSON
@@ -47,16 +48,7 @@ class AgentFailed(RuntimeError):
 
 # ── config ───────────────────────────────────────────────────────────────────
 
-def load_config(path: str = "adws/adw_sssf_config/sssf.config.yaml") -> SSSFConfig:
-    raw = yaml.safe_load(Path(path).read_text()) or {}
-    defaults = raw.get("defaults", {}) or {}
-    for agent in raw.get("agents", []) or []:
-        for key in ("coding_agent", "model", "thinking", "color", "tools", "writes", "max_call_cost"):
-            if key in defaults:
-                agent.setdefault(key, defaults[key])
-        agent.setdefault("harness_engineering", defaults.get("harness_engineering", []))
-    return SSSFConfig(**raw)
-
+# load_config lives in guard_types.py (guard code) and is imported above.
 
 def resolve(cfg: SSSFConfig, name: str) -> AgentConfig:
     for agent in cfg.agents:

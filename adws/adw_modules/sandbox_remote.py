@@ -78,18 +78,17 @@ import uuid
 from pathlib import Path
 
 from . import obs_relay, session_files
+from .guard_run import GUARD_PYTHONS, VM_SH  # noqa: F401  (re-exports)
 from .sandbox import LeftoverSurvived, SandboxFailed
 
 TOKEN_FILE = Path.home() / ".config" / "sssf-sandbox" / "token.env"
 # Where a VM holds SSSF's refusal files: under /usr, which the OpenShell policy reads and never writes.
 GUARD_DIR = "/usr/local/share/sssf"
-# The interpreters the launcher may use, by absolute path, in folders only root writes.
-GUARD_PYTHONS = ("/usr/bin/python3", "/usr/local/bin/python3")
+# GUARD_PYTHONS (the interpreters the launcher may use, by absolute path, in folders only
+# root writes) and VM_SH (the shell SSSF starts in a VM) are defined in guard_run.py, guard code.
 # Where `open` looks up claude, pi and node: only these system folders, never the VM's PATH.
 SYSTEM_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-# The shell SSSF starts in a VM for every call (the agent start wrapper included) and the setsid that
-# wraps every start, by fixed path, so none on the VM's PATH runs first.
-VM_SH = "/bin/sh"
+# The setsid that wraps every start, by fixed path, so none on the VM's PATH runs first.
 VM_SETSID = "/usr/bin/setsid"
 # SSSF's own VM commands run as `VM_SH -c OWN SYSTEM_PATH program args`: PATH is SYSTEM_PATH for the
 # program and what it starts. OWN_THEN keeps the provider's PATH after it, for a tool outside the system folders.

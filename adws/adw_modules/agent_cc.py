@@ -27,7 +27,7 @@ included, so it may deny `cat .env` before sssf_refuse.py runs. Each denial
 arrives as a `permission_denied` system event, whose `message` is a string. The
 forwarder (agents._event_forwarder, via rules.denied) counts that call as
 refused, on a Claude Code stream only, by its `tool_use_id`, and the trace records it from its `tool_result`.
-Keys .env names don't reach the agent (utils.agent_env). Under local_guard: agentsh,
+Keys .env names don't reach the agent (guard_env.agent_env). Under local_guard: agentsh,
 Claude Code agents run from the run's own CLAUDE_CONFIG_DIR, sessions/<adw_id>/claude-config,
 and sign in with CLAUDE_CODE_OAUTH_TOKEN. Under local_guard: none, auth stays on the operator's
 subscription login unless SSSF_CLAUDE_AUTH=api_key.
@@ -45,11 +45,11 @@ import tempfile
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import account, agentsh_guard, budget, prices, rules, sandbox, session_files, silence, utils
+from . import account, agentsh_guard, budget, guard_env, guard_run, prices, rules, session_files, silence
 from .agent_pi import ToolCallTracker as _PiToolCallTracker
-from .data_types import AgentRequest, AgentResult, UsageBreakdown
-from .sandbox_remote import GUARD_PYTHONS, VM_SH
-from .utils import agent_env, mark_agent, operator_env
+from .guard_env import agent_env, mark_agent, operator_env
+from .guard_run import GUARD_PYTHONS, VM_SH
+from .guard_types import AgentRequest, AgentResult, UsageBreakdown
 
 # In a VM only this value's file name crosses. When it is `claude`, `Remote.start` runs the `claude` it
 # resolved under the VM's system folders and checked. Any other file name is found through the VM's
@@ -158,7 +158,7 @@ def check_login(guard=None) -> None:
 
 def child_env(agent_name: str = "", adw_id: str = "", allowed=(), *, guard=None,
               config_dir: str = "") -> dict[str, str]:
-    """The operator's environment less the keys .env set (utils.agent_env),
+    """The operator's environment less the keys .env set (guard_env.agent_env),
     except SSSF_*, OBS_*, CLAUDE_CODE_OAUTH_TOKEN and `allowed` (repo.yaml
     agent_env). Claude Code gets no provider keys beyond those. Under an agentsh
     `guard` it also gets `config_dir` as CLAUDE_CONFIG_DIR, the token (from the
@@ -255,7 +255,7 @@ def _with_refusals(env: dict[str, str], refuse_rules: list[dict], tree) -> dict[
     on this machine."""
     if not refuse_rules:
         return env
-    if tree is sandbox.LOCAL:
+    if tree is guard_run.LOCAL:
         problem = refuse_python_problem(REFUSE_PYTHON)
         if problem is None:
             try:
@@ -265,7 +265,7 @@ def _with_refusals(env: dict[str, str], refuse_rules: list[dict], tree) -> dict[
             if first != REFUSE_FIRST_LINE:
                 problem = f"the first line of {REFUSE_SHELL} is not {REFUSE_FIRST_LINE}"
         if problem:
-            raise sandbox.SandboxFailed(
+            raise guard_run.SandboxFailed(
                 "SSSF checks each Bash call against this repo's refuse rules and its secret-file rule "
                 f"(a .env is enough to have one) on {REFUSE_PYTHON}, which must be owned by root with no "
                 f"folder above it that another user can write: {problem}. Install the system Python "
@@ -274,7 +274,7 @@ def _with_refusals(env: dict[str, str], refuse_rules: list[dict], tree) -> dict[
     shell = str(tree.install(REFUSE_SHELL))
     env["SSSF_REFUSE_RULES"] = json.dumps(refuse_rules)
     previous = env.get("CLAUDE_CODE_SHELL_PREFIX")
-    if previous and tree is sandbox.LOCAL:
+    if previous and tree is guard_run.LOCAL:
         env["SSSF_NEXT_SHELL_PREFIX"] = previous
     env["CLAUDE_CODE_SHELL_PREFIX"] = shell
     return env
@@ -343,7 +343,7 @@ class ToolCallTracker(_PiToolCallTracker):
 # The config dir is the one the agent's environment names: the run's sessions/<adw_id>/claude-config
 # under agentsh, else $CLAUDE_CONFIG_DIR if the agent gets it (a `.env` key only when repo.yaml's
 # `agent_env` lists it; a value that isn't absolute stops the run), else ~/.claude; in a VM it is resolved inside the VM. The VM read names
-# /bin/sh (sandbox_remote.VM_SH) itself, and Remote._run now also maps a bare `sh` to it.
+# /bin/sh (guard_run.VM_SH) itself, and Remote._run now also maps a bare `sh` to it.
 # Not watched: managed settings (/etc/claude-code, root only), policy-limits.json, --settings (none passed).
 #
 # Where the snapshot lives: the part compared across launches (every host path; a VM's clone paths)
@@ -360,7 +360,7 @@ _SNAPSHOTS: dict[str, dict] = {}     # adw_id -> {"paths": {path: fingerprint}, 
 MAX_SETTINGS_BYTES = 8 * 1024 * 1024
 
 
-class SettingsChanged(sandbox.SandboxFailed):
+class SettingsChanged(guard_run.SandboxFailed):
     """A watched Claude Code settings file differs from the run's snapshot, or a host run's
     CLAUDE_CONFIG_DIR is not an absolute path."""
 
@@ -485,7 +485,7 @@ def _read_vm(tree, paths, env) -> dict[str, Optional[bytes]]:
 
 
 def _plan(tree, cwd: str, main: Optional[str], claude_dir: str, env) -> list[tuple[str, str, str, str]]:
-    if tree is not sandbox.LOCAL:
+    if tree is not guard_run.LOCAL:
         return settings_sources(cwd, None, "@config", "@home/.claude.json")
     if claude_dir:
         return settings_sources(cwd, main, claude_dir, f"{claude_dir}/.claude.json")
@@ -493,7 +493,7 @@ def _plan(tree, cwd: str, main: Optional[str], claude_dir: str, env) -> list[tup
     if set_dir and not set_dir.startswith("/"):
         source = ("a key the repo's .env names and repo.yaml's agent_env passes to agents (a shell "
                   "export of the same name overrides .env's value)"
-                  if "CLAUDE_CONFIG_DIR" in utils.DOTENV_KEYS else "the operator's environment")
+                  if "CLAUDE_CONFIG_DIR" in guard_env.DOTENV_KEYS else "the operator's environment")
         raise SettingsChanged(
             f"CLAUDE_CONFIG_DIR is {set_dir!r}, from {source}, and is not an absolute path. Claude Code "
             f"uses the value as given, so the agent's Claude Code would read its settings under {cwd}, "
@@ -523,7 +523,7 @@ def _shown(path: str) -> str:
 
 def _fingerprints(tree, sources, env) -> dict[str, str]:
     paths = [s[1] for s in sources]
-    data = _read_local(paths) if tree is sandbox.LOCAL else _read_vm(tree, paths, env)
+    data = _read_local(paths) if tree is guard_run.LOCAL else _read_vm(tree, paths, env)
     return {s[1]: _fingerprint(s[2], data[s[1]]) for s in sources}
 
 
@@ -534,7 +534,7 @@ def _snapshot_file(main: Optional[str], cwd: str, adw_id: str) -> Path:
 
 def _look_first(tree, sources) -> str:
     """What to check before deleting the snapshot file, for the run's mode."""
-    if tree is sandbox.LOCAL:
+    if tree is guard_run.LOCAL:
         configs = ", ".join(s[1] for s in sources if s[2] == "keys")
         return ("First look at each watched settings file as it is on disk now: .claude/settings.json "
                 "and .claude/settings.local.json in the run's tree and the main checkout, the "
@@ -563,7 +563,7 @@ def read_vm_home(cwd: str, tree, *, allowed=()) -> Optional[dict[str, str]]:
     """The fingerprints of every watched source in a VM (the home's, and the clone's two files),
     read before `worktree_setup` so that `snapshot_settings` can compare them after it. None on
     the host."""
-    if tree is sandbox.LOCAL:
+    if tree is guard_run.LOCAL:
         return None
     env = child_env(allowed=allowed)
     return _fingerprints(tree, _plan(tree, cwd, None, "", env), env)
@@ -600,7 +600,7 @@ def snapshot_settings(adw_id: str, cwd: str, main, guard, data_root: str, tree, 
             raise SettingsChanged(
                 f"the {name} {_shown(path)} {what} in the VM while worktree_setup ran. A set-up command "
                 f"{cause} No agent was started. {fix}")
-    file = _snapshot_file(main if tree is sandbox.LOCAL else None, cwd, adw_id)
+    file = _snapshot_file(main if tree is guard_run.LOCAL else None, cwd, adw_id)
     stored_paths = [s[1] for s in sources if s[3] == "stored"]
     stored: dict[str, str] = {}
     if file.exists():
@@ -628,7 +628,7 @@ def snapshot_settings(adw_id: str, cwd: str, main, guard, data_root: str, tree, 
 
 def _main_of(cwd: str) -> Optional[str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    done = sandbox.LOCAL.run(["git", "-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+    done = guard_run.LOCAL.run(["git", "-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"],
                              env=env)
     common = done.stdout.strip()
     return str(Path(common).parent) if done.returncode == 0 and common else None
@@ -638,7 +638,7 @@ def check_settings(request: AgentRequest, tree, env: dict[str, str]) -> None:
     """Raise SettingsChanged when a watched file differs from the run's snapshot. The branch that
     takes a snapshot here serves callers that reached `run` without `ensure`."""
     if request.adw_id not in _SNAPSHOTS:
-        snapshot_settings(request.adw_id, request.cwd, _main_of(request.cwd) if tree is sandbox.LOCAL else None,
+        snapshot_settings(request.adw_id, request.cwd, _main_of(request.cwd) if tree is guard_run.LOCAL else None,
                           request.local_guard, request.data_root, tree, allowed=request.agent_env)
     state = _SNAPSHOTS[request.adw_id]
     sources = _plan(tree, request.cwd, state["main"],
@@ -652,7 +652,7 @@ def check_settings(request: AgentRequest, tree, env: dict[str, str]) -> None:
         if was is None:
             raise SettingsChanged(_not_in_snapshot([(name, path)], where, tree, sources, state["file"]))
         what =("appeared" if was == "absent" else "went away" if is_ == "absent" else "changed")
-        hint = ("`git status`, the run's trace" if tree is sandbox.LOCAL
+        hint = ("`git status`, the run's trace" if tree is guard_run.LOCAL
                 else "the run's trace and the run branch's commits")
         raise SettingsChanged(
             f"the {name} {_shown(path)}{where} {what} since the run's first snapshot. An agent of this run may have "
@@ -768,9 +768,9 @@ def run(request: AgentRequest, on_event: Optional[Callable[[dict], None]] = None
     streaming: dict = {}            # parent_tool_use_id -> the message id now streaming
     background = 0                  # Claude Code's background tasks still running
     # sandbox.start gives the child a DEVNULL stdin, for the reason agent_pi gives.
-    tree = sandbox.current()
+    tree = guard_run.current()
     guard, config_dir = None, ""
-    if tree is sandbox.LOCAL and request.local_guard is not None and request.local_guard.mode == "agentsh":
+    if tree is guard_run.LOCAL and request.local_guard is not None and request.local_guard.mode == "agentsh":
         # The run's own Claude Code folder, the same for every call and rejoin of the run. The link-safe
         # walk makes it a real folder, replacing an agent's link, file or FIFO in its place.
         guard = request.local_guard

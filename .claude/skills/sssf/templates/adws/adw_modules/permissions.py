@@ -2213,12 +2213,20 @@ def permitted(path: str, agent: AgentConfig, cfg: SSSFConfig) -> bool:
     # `path + "/"` so a bare `.pi` or `.githooks` (a link, a file) is inside its folder.
     # Also in any spelling a case-insensitive checkout takes for them (_folds_to);
     # only the refusing side folds, so no path passes that passed before.
-    # A folded match only marks the path protected; a `writes` entry unlocks it
-    # through the entries the path matches exactly, as before the fold.
+    # A path is unlocked only when `writes` names every fixed entry it matches
+    # exactly. A prompt under `data_dir` is inside `<data_dir>/prompt_engineering/`
+    # and, when `data_dir` is inside `adws/`, `.claude/` or `.agents/`, inside that
+    # folder too; an entry inside the inner folder names both.
+    # A path that reaches any fixed entry only by fold is refused whatever `writes`
+    # says, even when it matches another entry exactly
+    # (`.agents/SSSF/prompt_engineering/x.md` with `data_dir: .agents/sssf`). So a
+    # `data_dir` spelled in another case than its folder (`.AGENTS/sssf`) can't be
+    # unlocked; that is accepted, and fails closed.
     exact_fixed = [p for p in factory_files(cfg) if _matches(path, p) or _matches(path + "/", p)]
     folded_fixed = [p for p in factory_files(cfg) if _folds_to(path, p, bare=True)]
-    if (exact_fixed or folded_fixed) and not any(
-            _matches(path, w) and _names(w, g) for w in writes for g in exact_fixed):
+    if (exact_fixed or folded_fixed) and not (
+            exact_fixed and set(folded_fixed) <= set(exact_fixed) and all(
+                any(_matches(path, w) and _names(w, g) for w in writes) for g in exact_fixed)):
         return False
     exact = [p for p in cfg.defaults.protected_files if _matches(path, p)]
     folded = [p for p in cfg.defaults.protected_files if _folds_to(path, p)]

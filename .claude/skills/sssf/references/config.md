@@ -585,7 +585,22 @@ always protects: `<data_dir>/prompt_engineering/`, `<data_dir>/harness_engineeri
 `.claude/`, `.pi/`, `.agents/`, `.mcp.json`, `justfile`, `sssf.just`, `local.just`,
 `.githooks/` and `adws/`. A roster can't drop an entry. An
 agent's own `writes` unlocks an entry by naming it: the same entry, or a path
-inside a protected folder. A broad glob doesn't unlock it. Unlocking a fixed
+inside a protected folder. A broad glob doesn't unlock it. A path inside two
+fixed entries needs both named. A prompt under `data_dir` is inside
+`<data_dir>/prompt_engineering/` and, when `data_dir` is inside `adws/`,
+`.claude/` or `.agents/`, inside that folder too. `writes: ["**", adws/]`
+doesn't unlock it. `writes: ["**", adws/adw_data/prompt_engineering/]` does,
+since that entry is inside both. Fixed entries match at the repo root only:
+`src/.agents/` isn't protected. A folder glob such as `.agents/**` names every
+path in the folder, so it unlocks the whole folder, `.agents/hooks.json`
+included, as `.claude/**` does for `.claude/`. A path that reaches a fixed
+folder only in another spelling (another case, a name shaped like an 8.3 short
+name, a trailing dot) can't be unlocked by any `writes`. So spell `data_dir` in
+its folder's own case: with `data_dir: .AGENTS/sssf`, `Adws/adw_data` or
+`.Claude/sssf`, no agent can edit the prompts or extensions under it, whatever
+its `writes` names. And an agent whose `writes` names `adws/` can't write
+`adws/adw_data/ab~1/x.py`, since that name can be the short name of a protected
+folder there. Unlocking a fixed
 folder doesn't unlock a roster entry inside it. Why: prompts are read at each
 call and extensions are loaded by agents, so an agent that could edit them would
 change what judges it. Claude Code settings hooks run on the host in the

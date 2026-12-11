@@ -1,6 +1,6 @@
 # Design: an agy driver, Google's Antigravity as a third coding agent
 
-Status: designed, 2026-12-10. Nothing is built yet. The decisions were settled with the engineer in a grilling session on 2026-12-10, and the build is three guard-change runs, listed at the end.
+Status: designed, 2026-12-10. Steps 1 and 2 of the build are built. The decisions were settled with the engineer in a grilling session on 2026-12-10, and the build is three guard-change runs, listed at the end.
 
 The engineer's Google account is AI Pro. Pi's Google route needs Ultra ([google-ai-ultra-pi.md](../research/google-ai-ultra-pi.md)), so the route for Pro is Antigravity's own CLI, `agy`, run over the Agent Client Protocol (ACP) the way T3 Code runs it. The research and the spike behind this design are in [antigravity-acp.md](../research/antigravity-acp.md). The spike client is `spikes/agy_acp/` in sssf-sandbox.
 
@@ -72,8 +72,8 @@ SSSF run (adw_*.py)
 Each step is a guard-change run with the bypass review before its merge.
 
 1. **Protect `.agents/`** (decision 5). Add it to SSSF's fixed factory files (`permissions.FACTORY_FILES`) and its tests. It closes a hole whatever happens to the rest, so it goes first.
-2. **The `agy` agentsh policy generator** (decision 15). The policy is installed by the engineer's sudo step.
-3. **`agent_agy.py` and `agy_hook.py`**, with `coding_agent: agy` validation (decisions 1 to 3, 7 to 14 and 17 to 26), the dashboard's token counts, `just agy-install`, `just agy-login` and `just agy-smoke`.
+2. **The `agy` agentsh policy generator** (decision 15). The policy is installed by the engineer's sudo step. `agentsh_guard.py` holds the three fixed paths under the home folder as `AGY_PROFILE` (`.sssf/agy`), `AGY_CALLS` (`.sssf/agy-calls`, one `<session id>/` folder per call with `rules.json` and `verdicts.jsonl`) and `AGY_BIN` (`.sssf/agy-bin`, `<version>/antigravity`), and step 3 imports them.
+3. **`agent_agy.py` and `agy_hook.py`**, with `coding_agent: agy` validation (decisions 1 to 3, 7 to 14 and 17 to 26), the dashboard's token counts, `just agy-install`, `just agy-login` and `just agy-smoke`. For the step 2 policy, the smoke test must also try a rename onto `.agents` and onto the profile's `settings.json` under the installed policy and record whether agentsh judges a rename's destination, and show how `${HOME}` expands when `agy`'s `HOME` is the profile.
 
 ## Still untested
 

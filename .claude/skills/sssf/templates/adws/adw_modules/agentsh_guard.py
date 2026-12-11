@@ -186,8 +186,43 @@ def pi_home(adw_id: str, home: Optional[str] = None) -> str:
     judge the same path."""
     return os.path.join(home or str(Path.home()), PI_HOMES, adw_id)
 
+
+# The three folders an `agy` agent (Google's Antigravity CLI) uses, under the home folder like
+# PI_HOMES, so run 3's driver imports the names.
+AGY_PROFILE = ".sssf/agy"        # agy's HOME (decision 6): its sign-in and every file it keeps
+AGY_CALLS = ".sssf/agy-calls"    # <session id>/rules.json and verdicts.jsonl (decision 22)
+AGY_BIN = ".sssf/agy-bin"        # <version>/antigravity, put there by `just agy-install` in run 3
+_AGY = f"${{HOME}}/{AGY_PROFILE}"
+# What agy 1.5.28 did in the spike (docs/research/antigravity-acp.md). First start only: it made
+# .gemini/antigravity-cli and .config/antigravity. During calls it wrote conversations/, brain/,
+# plugin_cli_shims/, cache/, cli.log, the sign-in token and credential-user-scope. SSSF alone writes
+# .gemini/config (hooks.json, mcp_config.json), settings.json, bin/agentapi and a call's rules.json.
+# AGY_CONFIG is what agy loads and never writes, in the profile and in the workspace. `.agents` is
+# in it because permissions.FACTORY_FILES rolls a write back after the call, but agy loads
+# `.agents/` while the call runs. The rule sits ahead of sssf-workspace, which would allow the write.
+# Two limits: agentsh judges a file operation by its path, so a second hard link at an allowed path
+# gets round the deny, and it's unknown whether a rename is judged where it lands.
+AGY_CONFIG = [f"{_AGY}/.gemini/config", f"{_AGY}/.gemini/config/**",
+              f"{_AGY}/.gemini/antigravity-cli/settings.json",
+              f"{_AGY}/.gemini/antigravity-cli/bin", f"{_AGY}/.gemini/antigravity-cli/bin/**",
+              f"{_AGY}/.gemini/antigravity-cli/builtin", f"{_AGY}/.gemini/antigravity-cli/builtin/**",
+              "${PROJECT_ROOT}/.agents", "${PROJECT_ROOT}/.agents/**"]
+# The hook runs inside the wrap, so the agent's commands can write the verdict log too (decision
+# 22). The driver makes the call folders outside the wrap, so no rule lets an agent make, rename or
+# delete one: only these operations on the file are allowed.
+AGY_VERDICTS = [f"${{HOME}}/{AGY_CALLS}/*/verdicts.jsonl"]
+AGY_VERDICT_OPS = ["open", "read", "write", "create"]
+# The agent's own commands run in the same wrap, so they can write the runtime state too: an
+# agent could plant files in plugin_cli_shims/, conversations/ or brain/ that a later call reads, or
+# overwrite the token. Run 3 decides whether the driver clears those folders before each call.
+# The folders .gemini/antigravity-cli and .config/antigravity themselves aren't in it (`/**` doesn't
+# match the folder), so an agent can't rename or replace them.
+AGY_WRITE = [f"{_AGY}/.gemini/antigravity-cli/**", f"{_AGY}/.config/antigravity/**"]
+AGY_READ = [_AGY, f"{_AGY}/**", f"${{HOME}}/{AGY_CALLS}", f"${{HOME}}/{AGY_CALLS}/**",
+            f"${{HOME}}/{AGY_BIN}", f"${{HOME}}/{AGY_BIN}/**"]
+
 # harness (the interface's HARNESS) -> the name its policy carries
-SHORT = {"claude_code": "claude", "pi": "pi"}
+SHORT = {"claude_code": "claude", "pi": "pi", "agy": "agy"}
 
 COMMAND_HEAD = """command_rules:
   - name: sssf-no-live-tests
@@ -212,14 +247,15 @@ COMMAND_HEAD = """command_rules:
 COMMAND_TAIL = """  - name: sssf-allow-rest
     decision: allow
 """
-NETWORK_HEAD = """network_rules:
+NETWORK_API = """network_rules:
   # The server's HTTP API, upstream finding #29.
   - name: sssf-no-agentsh-api
     cidrs: ['127.0.0.1/32', '::1/128']
     ports: [18080]
     decision: deny
   # The session proxy needs no rule: the patched build allows it exactly.
-  # The model hosts: Claude Code and pi on a ChatGPT subscription.
+"""
+NETWORK_HOSTS = """  # The model hosts: Claude Code and pi on a ChatGPT subscription.
   - name: sssf-model-hosts
     domains: ['api.anthropic.com', '*.anthropic.com', 'api.openai.com', 'chatgpt.com', '*.chatgpt.com']
     ports: [443]
@@ -229,7 +265,21 @@ NETWORK_HEAD = """network_rules:
     domains: ['auth.openai.com', 'platform.claude.com']
     ports: [443]
     decision: allow
-  # The package registries.
+"""
+# The four hosts agy used under agentsh in the spike's third round (135 connections,
+# docs/research/antigravity-acp.md), named one by one: no wildcard.
+AGY_NETWORK_HOSTS = """  # The model hosts: the four hosts agy used in the spike's third round, named one by one.
+  - name: sssf-model-hosts
+    domains: ['daily-cloudcode-pa.googleapis.com', 'aicode.googleapis.com', 'www.googleapis.com', 'lh3.googleusercontent.com']
+    ports: [443]
+    decision: allow
+  # Google's OAuth hosts, for the token refresh.
+  - name: sssf-auth-hosts
+    domains: ['oauth2.googleapis.com', 'accounts.google.com']
+    ports: [443]
+    decision: allow
+"""
+NETWORK_REGISTRIES = """  # The package registries.
   - name: sssf-registries
     domains: ['registry.npmjs.org', 'pypi.org', 'files.pythonhosted.org', 'crates.io', 'index.crates.io', 'static.crates.io']
     ports: [443]
@@ -360,6 +410,7 @@ def file_rules(git_dir: str, agent: str, secret_files: list[str] = (), *,
     other_sign_in, config_deny, reads, writes = {
         "claude": (PI_SIGN_IN, CLAUDE_CONFIG, CLAUDE_READ, CLAUDE_WRITE),
         "pi": (CLAUDE_SIGN_IN, [], PI_READ, PI_WRITE),
+        "agy": (CLAUDE_SIGN_IN + PI_SIGN_IN, AGY_CONFIG, AGY_READ, AGY_WRITE),
     }[agent]
     main = str(Path(git_dir).parent)
     data_root = str(Path(sessions).parent)
@@ -402,8 +453,10 @@ def file_rules(git_dir: str, agent: str, secret_files: list[str] = (), *,
         rule("sssf-devices", DEVICES, ALL, "allow"),
         rule("sssf-fd-leaves", FD_LEAVES, ALL, "allow"),
         rule("sssf-mkdir-parents", MKDIR_PARENTS, ["mkdir"], "allow"),
-        rule("sssf-agent-write", writes, ALL, "allow"),
     ]
+    if agent == "agy":
+        rules_.append(rule("sssf-agy-verdicts", AGY_VERDICTS, AGY_VERDICT_OPS, "allow"))
+    rules_.append(rule("sssf-agent-write", writes, ALL, "allow"))
     if reads:
         rules_.append(rule("sssf-agent-read", reads, READ, "allow"))
     rules_ += [
@@ -448,7 +501,7 @@ def policy_text(settings: repo_settings.RepoSettings, git_common_dir: str, harne
             commands += f"    args_patterns: ['{_q(deny.args)}']\n"
         commands += "    decision: deny\n"
     commands += COMMAND_TAIL
-    network = NETWORK_HEAD
+    network = NETWORK_API + (AGY_NETWORK_HOSTS if agent == "agy" else NETWORK_HOSTS) + NETWORK_REGISTRIES
     if settings.network_allow:
         hosts = ", ".join(f"'{_q(h)}'" for h in settings.network_allow)
         network += (f"  - name: sssf-repo-hosts\n    domains: [{hosts}]\n    ports: [443]\n"
@@ -464,7 +517,7 @@ def guard_for(settings, cfg, root: Path, common: str, refuse_script: str, templa
     both call it, so the run and the install render the same text."""
     data_dir = Path(cfg.defaults.data_dir)
     sessions = str((data_dir if data_dir.is_absolute() else root / data_dir).resolve() / "sessions")
-    harnesses = sorted({"claude_code" if a.coding_agent == "claude_code" else "pi" for a in cfg.agents})
+    harnesses = sorted({a.coding_agent for a in cfg.agents})    # a name outside SHORT raises KeyError
     policies = {h: Policy(name=(n := policy_name(root, h)), text=policy_text(
         settings, common, h, n, sessions=sessions, refuse_script=refuse_script)) for h in harnesses}
     return LocalGuard(mode="agentsh", policies=policies, config_template=template,

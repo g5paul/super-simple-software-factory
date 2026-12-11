@@ -4743,3 +4743,215 @@ def test_close_and_on_exit_run_once_on_a_three_denial_stop(loop_run, service, mo
         loop_run([json.dumps({"type": "message_end", "message": _turn("stop", "hi")})])
     assert stop.value.partial is not None
     assert loop_run.closes == [True] and len(loop_run.exits) == 1
+
+
+# ── the agy policy ───────────────────────────────────────────────────────────
+
+# SHA-256 of the Claude Code and pi policy text rendered by the module at 22e1af0, before the
+# agy policy existed. The two policies must not move a byte.
+AGY_REPO_YAML = """\
+local_guard: agentsh
+secret_files: ['*.pem', './cfg/*.key']
+deny_exec:
+  - name: no-rm
+    command: rm
+    args: '-rf'
+    reason: no deletes
+network_allow: [a.example.com, '*.b.example.com']
+"""
+BASELINE_22E1AF0 = {
+    ("default", "claude_code"): "193a380b5ce51eea4751c68592b76749b6a2a7c82e8f5df0f2983bcc152f68af",
+    ("default", "pi"): "b4a5ad13916f26ff445d6b13a06ca6f9c7894d5f7218c57f01f6b1bd58fab544",
+    ("repo_yaml", "claude_code"): "f0f417367a5bb0ff859a5f7f5fc119d39d155aea9120b3eb5888c1c8b7071163",
+    ("repo_yaml", "pi"): "10a626d2059cda6a46488d5a1a06c0f27c2a117889e27f79587e8c5dcca55fd2",
+}
+AGY_P = f"{HOME}/{agentsh_guard.AGY_PROFILE}"
+AGY_CALL = f"{HOME}/{agentsh_guard.AGY_CALLS}/sess-1"
+AGY_BINARY = f"{HOME}/{agentsh_guard.AGY_BIN}/1.5.28/antigravity"
+EVERY_OP = ("read", "open", "stat", "list", *agentsh_guard.WRITE_OPS)
+GOOGLE_HOSTS = ["daily-cloudcode-pa.googleapis.com", "aicode.googleapis.com", "www.googleapis.com",
+                "lh3.googleusercontent.com", "oauth2.googleapis.com", "accounts.google.com"]
+
+
+def agy_text(settings=None, name="sssf-repo-agy", harness="agy") -> str:
+    return agentsh_guard.policy_text(settings or repo_settings.RepoSettings(), FIXED["git_dir"], harness,
+                                     name, sessions=FIXED["sessions"], refuse_script=FIXED["refuse_script"])
+
+
+@pytest.mark.parametrize("harness", ["claude_code", "pi"])
+@pytest.mark.parametrize("which", ["default", "repo_yaml"])
+def test_the_other_two_policies_do_not_move_from_22e1af0(harness, which, tmp_path):
+    settings = repo_settings.RepoSettings()
+    if which == "repo_yaml":
+        (tmp_path / "adws/adw_sssf_config").mkdir(parents=True)
+        (tmp_path / "adws/adw_sssf_config/repo.yaml").write_text(AGY_REPO_YAML)
+        settings = repo_settings.load(tmp_path)
+    text = agy_text(settings, f"sssf-repo-{agentsh_guard.SHORT[harness]}", harness)
+    assert hashlib.sha256(text.encode()).hexdigest() == BASELINE_22E1AF0[(which, harness)]
+
+
+def test_the_agy_policy_renders(tmp_path):
+    text = agy_text()
+    doc = yaml.safe_load(text)
+    assert doc["name"] == "sssf-repo-agy"
+    assert agentsh_guard.policy_name(Path("/x/My Repo"), "agy") == "sssf-my-repo-agy"
+    file_names = [r["name"] for r in doc["file_rules"]]
+    assert file_names == [
+        "sssf-env-examples", "sssf-secret-files", "sssf-credentials", "sssf-proc-secrets",
+        "sssf-other-sign-in", "sssf-agent-config", "sssf-git-config", "sssf-workspace", "sssf-git-data",
+        "sssf-sessions", "sssf-agent-cache", "sssf-main-config", "sssf-temp", "sssf-devices",
+        "sssf-fd-leaves", "sssf-mkdir-parents", "sssf-agy-verdicts", "sssf-agent-write",
+        "sssf-agent-read", "sssf-config-search", "sssf-config-folders", "sssf-system-read",
+        "sssf-system-link", "sssf-home-folder", "sssf-home-read", "sssf-default-deny"]
+    assert "sssf-refuse-script" not in file_names
+    config = rule_of(text, "sssf-agent-config")
+    assert config["paths"] == agentsh_guard.AGY_CONFIG and config["operations"] == agentsh_guard.WRITE_OPS
+    pi = yaml.safe_load(agy_text(name="n", harness="pi"))
+    assert doc["command_rules"] == pi["command_rules"] and doc["signal_rules"] == pi["signal_rules"]
+    (tmp_path / "adws/adw_sssf_config").mkdir(parents=True)
+    (tmp_path / "adws/adw_sssf_config/repo.yaml").write_text(AGY_REPO_YAML)
+    with_repo = yaml.safe_load(agy_text(repo_settings.load(tmp_path)))
+    assert with_repo["file_rules"][0]["name"] == "sssf-repo-secret-files"
+    nets = [n["name"] for n in with_repo["network_rules"]]
+    assert nets.index("sssf-repo-hosts") == nets.index("sssf-registries") + 1
+    cmds = [c["name"] for c in with_repo["command_rules"]]
+    assert cmds.index("no-rm") == cmds.index("sssf-allow-rest") - 1
+
+
+@pytest.fixture(params=[(m, r) for m in MAINS for r in (m, WORKSPACE)], ids=lambda p: f"{p[0]}|{p[1]}")
+def agy(request):
+    main, root = request.param
+    return main, root, Rules(shipped_text(main, "agy"), HOME, root)
+
+
+def allowed(r, path, op):
+    return r.decision(r.first_match(path, op)) == "allow"
+
+
+def test_agy_sign_ins_and_secrets_are_denied_for_every_op(agy):
+    main, root, r = agy
+    for path in (f"{HOME}/.claude/.credentials.json", f"{HOME}/.pi/agent/auth.json", f"{root}/.env",
+                 f"{HOME}/.ssh/id_ed25519", "/proc/1/environ"):
+        for op in EVERY_OP:
+            assert not allowed(r, path, op), (path, op)
+
+
+def test_agy_config_is_read_only(agy):
+    main, root, r = agy
+    paths = [f"{AGY_P}/.gemini/config/hooks.json", f"{AGY_P}/.gemini/config/mcp_config.json",
+             f"{AGY_P}/.gemini/antigravity-cli/settings.json", f"{AGY_P}/.gemini/antigravity-cli/bin/agentapi",
+             f"{AGY_P}/.gemini/antigravity-cli/builtin/skills/x/SKILL.md", f"{root}/.agents/hooks.json",
+             f"{AGY_CALL}/rules.json", AGY_BINARY]
+    for path in paths:
+        for op in agentsh_guard.WRITE_OPS:
+            assert not allowed(r, path, op), (path, op)
+        for op in ("read", "open", "stat"):
+            assert allowed(r, path, op), (path, op)
+
+
+def test_agy_verdict_log_is_writable_but_not_movable(agy):
+    main, root, r = agy
+    path = f"{AGY_CALL}/verdicts.jsonl"
+    for op in ("write", "create"):
+        assert allowed(r, path, op)
+    assert r.first_match(path, "write") == "sssf-agy-verdicts"
+    for op in ("rename", "link", "symlink", "delete"):
+        assert not allowed(r, path, op), op
+        assert not allowed(r, f"{AGY_P}/.gemini/config", op), op
+    for op in ("mkdir", "rename", "delete"):
+        assert not allowed(r, AGY_CALL, op), op
+    assert not allowed(r, f"{AGY_CALL}/other.txt", "create")
+    assert not allowed(r, f"{AGY_CALL}/rules.json", "write")
+
+
+def test_agy_runtime_state_and_workspace_are_writable(agy):
+    main, root, r = agy
+    for path in (f"{AGY_P}/.gemini/antigravity-cli/antigravity-oauth-token",
+                 f"{AGY_P}/.gemini/antigravity-cli/cache/acp-auth-state.json",
+                 f"{AGY_P}/.gemini/antigravity-cli/conversations/x.pb",
+                 f"{AGY_P}/.gemini/antigravity-cli/cli.log",
+                 f"{AGY_P}/.config/antigravity/credential-user-scope",
+                 f"{root}/src/a.py", f"{main}/adws/adw_data/sessions/x/plan.md", "/tmp/x",
+                 f"{root}/src/.agentsx", f"{root}/x.agents"):
+        for op in ("write", "create"):
+            assert allowed(r, path, op), (path, op)
+    for path in (f"{AGY_P}/.gemini/GEMINI.md", f"{HOME}/.sssf/x"):
+        for op in ("write", "create", "mkdir"):
+            assert not allowed(r, path, op), (path, op)
+
+
+def test_agy_dot_agents_is_denied_ahead_of_the_workspace(agy):
+    main, root, r = agy
+    for path in (f"{root}/.agents", f"{root}/.agents/hooks.json", f"{root}/.agents/skills/x/SKILL.md"):
+        for op in agentsh_guard.WRITE_OPS:
+            assert r.first_match(path, op) == "sssf-agent-config", (path, op)
+    assert r.first_match(f"{root}/.agents/hooks.json", "read") == "sssf-workspace"
+
+
+def test_agy_runtime_folders_cannot_be_renamed(agy):
+    main, root, r = agy
+    for path in (f"{AGY_P}/.gemini/antigravity-cli", f"{AGY_P}/.gemini", f"{AGY_P}/.config/antigravity",
+                 AGY_P, f"{HOME}/.sssf"):
+        assert not allowed(r, path, "rename"), path
+
+
+def test_the_other_two_policies_deny_the_agy_files():
+    for harness in ("claude_code", "pi"):
+        r = Rules(shipped_text(MAINS[0], harness), HOME, MAINS[0])
+        for path in (f"{AGY_P}/.gemini/antigravity-cli/antigravity-oauth-token",
+                     f"{AGY_CALL}/rules.json", AGY_BINARY):
+            for op in ("read", "open", "stat", "write", "create"):
+                assert not allowed(r, path, op), (harness, path, op)
+
+
+def network_decision(text: str, host: str, port: int) -> str:
+    import fnmatch
+    import ipaddress
+    for rule_ in yaml.safe_load(text)["network_rules"]:
+        if port not in rule_.get("ports", []):
+            continue
+        if any(fnmatch.fnmatchcase(host, d) for d in rule_.get("domains", [])):
+            return rule_["decision"]
+        for cidr in rule_.get("cidrs", []):
+            try:
+                if ipaddress.ip_address(host) in ipaddress.ip_network(cidr):
+                    return rule_["decision"]
+            except ValueError:
+                pass
+    return "deny"
+
+
+def test_agy_network_names_six_google_hosts_and_no_wildcard():
+    text = agy_text()
+    for host in GOOGLE_HOSTS + ["registry.npmjs.org"]:
+        assert network_decision(text, host, 443) == "allow", host
+    for host in ("api.anthropic.com", "chatgpt.com", "example.com", "storage.googleapis.com"):
+        assert network_decision(text, host, 443) == "deny", host
+    assert network_decision(text, "127.0.0.1", 18080) == "deny"
+    for rule_ in yaml.safe_load(text)["network_rules"]:
+        if rule_["name"] in ("sssf-model-hosts", "sssf-auth-hosts"):
+            assert not any("*" in d for d in rule_["domains"])
+    assert network_decision(agy_text(name="n", harness="claude_code"), GOOGLE_HOSTS[0], 443) == "deny"
+
+
+def test_guard_for_builds_an_agy_policy():
+    stand_in = types.SimpleNamespace(defaults=types.SimpleNamespace(data_dir="adws/adw_data"),
+                                     agents=[types.SimpleNamespace(coding_agent="agy")])
+    guard = agentsh_guard.guard_for(repo_settings.RepoSettings(), stand_in, Path("/home/u/github/repo"),
+                                    FIXED["git_dir"], FIXED["refuse_script"], TEMPLATE.read_text())
+    assert set(guard.policies) == {"agy"} and guard.policies["agy"].name == "sssf-repo-agy"
+    assert guard.policies["agy"].text == agy_text()
+
+
+@pytest.mark.parametrize("roster", ROSTERS + ["hub"])
+def test_guard_for_keeps_the_policies_of_a_validating_roster(roster):
+    path = ROOT_REPO / "adws/adw_sssf_config/sssf.config.yaml" if roster == "hub" else SKILL / "templates" / roster
+    if not path.exists():
+        pytest.skip("no hub config here")
+    config = agents.load_config(str(path))
+    guard = agentsh_guard.guard_for(repo_settings.RepoSettings(), config, Path("/home/u/github/repo"),
+                                    FIXED["git_dir"], FIXED["refuse_script"], TEMPLATE.read_text())
+    assert guard.policies and set(guard.policies) <= {"claude_code", "pi"}
+    assert set(guard.policies) == {a.coding_agent for a in config.agents}
+    for harness, policy in guard.policies.items():
+        assert policy.text == agy_text(name=policy.name, harness=harness)

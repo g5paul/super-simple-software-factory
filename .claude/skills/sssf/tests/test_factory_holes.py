@@ -280,7 +280,15 @@ def test_the_reviewer_may_still_write_its_session():
 
 
 HARNESS_PATHS = [".claude/agents/x.md", ".claude/hooks/x.sh", ".claude/skills/other/SKILL.md",
-                 ".pi/extensions/x.ts", ".pi/settings.json", ".mcp.json"]
+                 ".pi/extensions/x.ts", ".pi/settings.json", ".mcp.json",
+                 ".agents/hooks.json", ".agents/skills/x/SKILL.md", ".agents/rules/x.md"]
+
+
+def test_every_agent_is_among_those_refused_the_harness_paths():
+    """`pairs()` drops an agent allowed any path, so a gap would shrink the test above."""
+    found = {tuple(p.values) for p in pairs(*HARNESS_PATHS)}
+    expected = {(roster, agent.name) for roster in (PI, CLAUDE) for agent in load(roster).agents}
+    assert found == expected
 
 
 @pytest.mark.parametrize("roster, name", pairs(*HARNESS_PATHS))

@@ -582,14 +582,16 @@ never one ending in `/` or holding a glob.
 
 **SSSF's fixed factory files.** On top of the roster's `protected_files`, SSSF
 always protects: `<data_dir>/prompt_engineering/`, `<data_dir>/harness_engineering/`,
-`.claude/`, `.pi/`, `.mcp.json`, `justfile`, `sssf.just`, `local.just`,
+`.claude/`, `.pi/`, `.agents/`, `.mcp.json`, `justfile`, `sssf.just`, `local.just`,
 `.githooks/` and `adws/`. A roster can't drop an entry. An
 agent's own `writes` unlocks an entry by naming it: the same entry, or a path
 inside a protected folder. A broad glob doesn't unlock it. Unlocking a fixed
 folder doesn't unlock a roster entry inside it. Why: prompts are read at each
 call and extensions are loaded by agents, so an agent that could edit them would
 change what judges it. Claude Code settings hooks run on the host in the
-engineer's next session. `local.just` is imported by the justfile, so its
+engineer's next session. `agy` loads `.agents/hooks.json` at the start of each
+session, and a hook there can approve a command without asking the client, so
+the client's permission checks are off for that session. `local.just` is imported by the justfile, so its
 `set shell` runs every recipe. No shipped ADW script has `adws/` on
 `sys.path`. The launcher sets `PYTHONSAFEPATH=1` for an `adw_*.py`. The script's
 header takes the folder off the front when the launcher wasn't used, removes the
@@ -611,16 +613,18 @@ in `adws/` without the header, or one not named `adw_*.py`, still has its folder
 first; the ADW's own interpreter and uv's cached environment belong to the user, so
 a `.pth` file there still runs; a `PYTHONPATH` that names `adws/` puts it back.
 Claude Code and pi load `.claude/`, `.pi/`
-and `.mcp.json`. A repo whose own `justfile` holds product recipes
+and `.mcp.json`, and `agy` loads `.agents/` (hooks, skills and rules). A repo whose own `justfile` holds product recipes
 unlocks it by naming `justfile` in the builder's `writes`, beside `**`:
 `writes: ["**", justfile]`. A `writes` list limits an agent to what it names, so
 `writes: [justfile]` alone would leave the builder able to change only the
 justfile. Otherwise a builder edit to it is refused.
 
 A project file under a fixed path needs an unlock to edit: other skills under
-`.claude/skills/`, `.claude/agents/` and `.claude/hooks/`, `.pi/`, `.mcp.json`
-and `local.just`. Name it in the builder's `writes`, beside `**` for a builder
+`.claude/skills/`, `.claude/agents/` and `.claude/hooks/`, `.pi/`, `.agents/`,
+`.mcp.json` and `local.just`. Name it in the builder's `writes`, beside `**` for a builder
 that writes anywhere else, for example `writes: ["**", .claude/skills/myskill/]`.
+A project that keeps its own skills in `.agents/` names them the same way,
+`writes: ["**", .agents/skills/myskill/]`. That leaves `.agents/hooks.json` refused.
 
 The check never sees gitignored files. Python's `__pycache__/` and the skill's
 `node_modules/` are written during normal work, so a gitignored file in a fixed

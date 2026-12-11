@@ -2097,6 +2097,8 @@ def _matches(path: str, pattern: str) -> bool:
 # `writes`, naming one, unlocks it. FACTORY_DATA is relative to data_dir.
 #   .claude/    the skill, agents, hooks and settings Claude Code loads
 #   .pi/        pi's extensions and settings
+#   .agents/    the hooks, skills and rules agy loads from a workspace; a hook there can
+#               switch off the client's permission checks for the next session
 #   .mcp.json   the MCP servers both harnesses start
 #   justfile, sssf.just, local.just
 #               the recipes and the local.just the justfile imports
@@ -2105,7 +2107,7 @@ def _matches(path: str, pattern: str) -> bool:
 # The runtime under data_dir stays writable: always_writable is checked first.
 # FACTORY_DATA stays for a data_dir outside adws/.
 FACTORY_DATA = ("prompt_engineering/", "harness_engineering/")
-FACTORY_FILES = (".claude/", ".pi/", ".mcp.json", "justfile", "sssf.just", "local.just",
+FACTORY_FILES = (".claude/", ".pi/", ".agents/", ".mcp.json", "justfile", "sssf.just", "local.just",
                  ".githooks/", "adws/")
 # The runtime under data_dir: the agents' own (sessions, tool caches) and
 # SSSF's worktrees. The trace db is added from cfg.observability.db when it

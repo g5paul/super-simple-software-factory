@@ -81,6 +81,7 @@ defaults:
     - .claude/skills/sssf/tests/test_git_dir_guard.py
     - .claude/skills/sssf/tests/test_factory_files.py
     - .claude/skills/sssf/tests/test_factory_holes.py
+    - .claude/skills/sssf/tests/test_factory_overlap.py
     - .claude/skills/sssf/tests/test_agent_commits.py
     - .claude/skills/sssf/tests/test_agent_cc.py
     - .claude/skills/sssf/tests/test_agent_pi.py
@@ -373,6 +374,7 @@ agents:
       - .claude/skills/sssf/tests/test_git_dir_guard.py
       - .claude/skills/sssf/tests/test_factory_files.py
       - .claude/skills/sssf/tests/test_factory_holes.py
+      - .claude/skills/sssf/tests/test_factory_overlap.py
       - .claude/skills/sssf/tests/test_agent_commits.py
       - .claude/skills/sssf/tests/test_agent_cc.py
       - .claude/skills/sssf/tests/test_agent_pi.py

@@ -628,7 +628,7 @@ in `adws/` without the header, or one not named `adw_*.py`, still has its folder
 first; the ADW's own interpreter and uv's cached environment belong to the user, so
 a `.pth` file there still runs; a `PYTHONPATH` that names `adws/` puts it back.
 Claude Code and pi load `.claude/`, `.pi/`
-and `.mcp.json`, and `agy` loads `.agents/` (hooks, skills and rules). A repo whose own `justfile` holds product recipes
+and `.mcp.json`, pi also loads skills from `.agents/skills/`, and `agy` loads `.agents/` (hooks, skills and rules). A repo whose own `justfile` holds product recipes
 unlocks it by naming `justfile` in the builder's `writes`, beside `**`:
 `writes: ["**", justfile]`. A `writes` list limits an agent to what it names, so
 `writes: [justfile]` alone would leave the builder able to change only the

@@ -50,6 +50,7 @@ LISTED = [
     TESTS + "test_git_dir_guard.py",
     TESTS + "test_factory_files.py",
     TESTS + "test_factory_holes.py",
+    TESTS + "test_factory_overlap.py",
     TESTS + "test_agent_commits.py",
     TESTS + "test_agent_cc.py",
     TESTS + "test_agent_pi.py",
@@ -127,9 +128,9 @@ def ok(path: str, name: str) -> bool:
     return permissions.permitted(path, agent(name), CFG)
 
 
-def test_the_list_has_105_entries_and_each_exists_in_the_hub_unless_it_guards_a_new_file():
+def test_the_list_has_106_entries_and_each_exists_in_the_hub_unless_it_guards_a_new_file():
     assert len(PY_GUARDS) == 15
-    assert len(LISTED) == 105 and len(set(LISTED)) == 105
+    assert len(LISTED) == 106 and len(set(LISTED)) == 106
     for entry in LISTED:
         if entry.endswith(".*"):
             # Each stand-in glob matches only the listed .py (the empty __init__.py for __init__.*).

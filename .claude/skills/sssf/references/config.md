@@ -919,6 +919,14 @@ Install step, once per repo and again after those settings change:
 - **A broken agent dir.** If something that isn't a file sits at the agent dir's `auth.json` or `models.json`, the call stops and names it.
 - **Reinstall.** The pi policy changed, so rerun `just agentsh-install` and the sudo lines it prints.
 
+**`agy` agents under agentsh.** The generator can render `sssf-<repo>-agy` for Google's Antigravity CLI, but no roster can select it until the `agy` driver ships.
+
+- **Three folders.** `~/.sssf/agy` is the agent's profile (its `HOME`, with the sign-in), `~/.sssf/agy-calls/<session id>/` holds a call's `rules.json` and `verdicts.jsonl`, and `~/.sssf/agy-bin/<version>/` holds the binary.
+- **What it can write.** The profile's `.gemini/antigravity-cli/` and `.config/antigravity/` (its runtime state), the verdict log (write and create only), and the workspace. It can't write the profile's `.gemini/config`, `settings.json`, `bin/` or `builtin/`, a call's `rules.json`, the binary, or the workspace's `.agents/`. It reads its own profile, the calls folder and the binary.
+- **Hosts.** Six Google hosts, by name: `daily-cloudcode-pa.googleapis.com`, `aicode.googleapis.com`, `www.googleapis.com`, `lh3.googleusercontent.com`, `oauth2.googleapis.com` and `accounts.google.com`, plus the registries and the repo's `network_allow`.
+- **Known limits.** The runtime state and the verdict log are writable by the agent's own commands. A hard link at an allowed path gets round a write-deny, since agentsh judges by path. Whether a rename is judged at its destination is untested.
+- **Reinstall.** None needed: the Claude Code and pi policies didn't change.
+
 A run refuses to start, with a message, when:
 
 - the service isn't active;

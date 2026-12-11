@@ -4800,7 +4800,7 @@ def test_the_agy_policy_renders(tmp_path):
         "sssf-env-examples", "sssf-secret-files", "sssf-credentials", "sssf-proc-secrets",
         "sssf-other-sign-in", "sssf-agent-config", "sssf-git-config", "sssf-workspace", "sssf-git-data",
         "sssf-sessions", "sssf-agent-cache", "sssf-main-config", "sssf-temp", "sssf-devices",
-        "sssf-fd-leaves", "sssf-mkdir-parents", "sssf-agy-verdicts", "sssf-agent-write",
+        "sssf-fd-leaves", "sssf-mkdir-parents", "sssf-agent-write",
         "sssf-agent-read", "sssf-config-search", "sssf-config-folders", "sssf-system-read",
         "sssf-system-link", "sssf-home-folder", "sssf-home-read", "sssf-default-deny"]
     assert "sssf-refuse-script" not in file_names
@@ -4841,7 +4841,7 @@ def test_agy_config_is_read_only(agy):
     paths = [f"{AGY_P}/.gemini/config/hooks.json", f"{AGY_P}/.gemini/config/mcp_config.json",
              f"{AGY_P}/.gemini/antigravity-cli/settings.json", f"{AGY_P}/.gemini/antigravity-cli/bin/agentapi",
              f"{AGY_P}/.gemini/antigravity-cli/builtin/skills/x/SKILL.md", f"{root}/.agents/hooks.json",
-             f"{AGY_CALL}/rules.json", AGY_BINARY]
+             f"{AGY_CALL}/rules.json", f"{AGY_CALL}/hook.sock", AGY_BINARY]
     for path in paths:
         for op in agentsh_guard.WRITE_OPS:
             assert not allowed(r, path, op), (path, op)
@@ -4849,19 +4849,44 @@ def test_agy_config_is_read_only(agy):
             assert allowed(r, path, op), (path, op)
 
 
-def test_agy_verdict_log_is_writable_but_not_movable(agy):
+def test_nothing_in_an_agy_call_folder_is_writable(agy):
     main, root, r = agy
-    path = f"{AGY_CALL}/verdicts.jsonl"
-    for op in ("write", "create"):
-        assert allowed(r, path, op)
-    assert r.first_match(path, "write") == "sssf-agy-verdicts"
-    for op in ("rename", "link", "symlink", "delete"):
-        assert not allowed(r, path, op), op
-        assert not allowed(r, f"{AGY_P}/.gemini/config", op), op
-    for op in ("mkdir", "rename", "delete"):
-        assert not allowed(r, AGY_CALL, op), op
-    assert not allowed(r, f"{AGY_CALL}/other.txt", "create")
-    assert not allowed(r, f"{AGY_CALL}/rules.json", "write")
+    for path in (f"{AGY_CALL}/verdicts.jsonl", f"{AGY_CALL}/hook.sock", f"{AGY_CALL}/rules.json", AGY_CALL):
+        for op in agentsh_guard.WRITE_OPS:
+            assert not allowed(r, path, op), (path, op)
+    for op in ("read", "stat"):
+        assert allowed(r, f"{AGY_CALL}/hook.sock", op), op
+
+
+def unix_decision(text: str, path: str, op: str = "connect", home: str = HOME) -> tuple[str, str]:
+    """(rule name, decision) of the first unix_socket_rules rule that names the path and the op.
+    No section, or no match, is a deny for a connect, which is what `main` does today."""
+    for rule_ in yaml.safe_load(text).get("unix_socket_rules") or []:
+        if op in rule_["operations"] and any(glob_regex(p.replace("${HOME}", home)).match(path)
+                                             for p in rule_["paths"]):
+            return rule_["name"], rule_["decision"]
+    return "", "deny" if op == "connect" else "none"
+
+
+def test_the_agy_hook_socket_is_the_only_connect_allowed():
+    text = agy_text()
+    assert [r["name"] for r in yaml.safe_load(text)["unix_socket_rules"]] == [
+        "sssf-no-agentsh-socket", "sssf-agy-hook-socket", "sssf-unix-connect-deny"]
+    assert unix_decision(text, f"{AGY_CALL}/hook.sock") == ("sssf-agy-hook-socket", "allow")
+    assert unix_decision(text, "/run/agentsh/agentsh.sock") == ("sssf-no-agentsh-socket", "deny")
+    for path in ("/tmp/x.sock", f"{HOME}/{agentsh_guard.AGY_CALLS}/hook.sock",
+                 f"{HOME}/{agentsh_guard.AGY_CALLS}/a/b/hook.sock", f"{AGY_CALL}/other.sock"):
+        assert unix_decision(text, path) == ("sssf-unix-connect-deny", "deny"), path
+    # bind on the hook socket matches no allow
+    assert unix_decision(text, f"{AGY_CALL}/hook.sock", "bind")[1] != "allow"
+    assert unix_decision(text, "/tmp/x.sock", "bind") == ("", "none")
+
+
+@pytest.mark.parametrize("harness", ["claude_code", "pi"])
+def test_the_other_two_policies_have_no_unix_socket_rules(harness):
+    text = agy_text(name="n", harness=harness)
+    assert "unix_socket_rules" not in yaml.safe_load(text)
+    assert unix_decision(text, f"{AGY_CALL}/hook.sock") == ("", "deny")
 
 
 def test_agy_runtime_state_and_workspace_are_writable(agy):
@@ -4899,7 +4924,7 @@ def test_the_other_two_policies_deny_the_agy_files():
     for harness in ("claude_code", "pi"):
         r = Rules(shipped_text(MAINS[0], harness), HOME, MAINS[0])
         for path in (f"{AGY_P}/.gemini/antigravity-cli/antigravity-oauth-token",
-                     f"{AGY_CALL}/rules.json", AGY_BINARY):
+                     f"{AGY_CALL}/rules.json", f"{AGY_CALL}/hook.sock", AGY_BINARY):
             for op in ("read", "open", "stat", "write", "create"):
                 assert not allowed(r, path, op), (harness, path, op)
 

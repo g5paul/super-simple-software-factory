@@ -29,7 +29,7 @@
       "source": "harness_engineering/themeMap.ts"
     },
     "adws/adw_data/prompt_engineering/builder/system.md": {
-      "sha256": "0e78a6f4604242b3415278b2136e426d28af43da7988377f9a19ffe7f5b9b4bc",
+      "sha256": "30e87c9d20e9adb6eccecaca197df767b061c181035f191d1e560caafa2cd341",
       "source": "prompt_engineering/builder/system.md"
     },
     "adws/adw_data/prompt_engineering/builder/user.md": {
@@ -45,7 +45,7 @@
       "source": "prompt_engineering/documenter/user.md"
     },
     "adws/adw_data/prompt_engineering/planner/system.md": {
-      "sha256": "9a63eab59910dcd3ee6b4a93ed3be1f3f4921bdbdc9c9d2fb8cd5b83342dfead",
+      "sha256": "7f251f226e1a34f6a9eb3ca834a08bc426a239589dad53e1f6397ec8c9ae024e",
       "source": "prompt_engineering/planner/system.md"
     },
     "adws/adw_data/prompt_engineering/planner/user.md": {
@@ -93,7 +93,7 @@
       "source": "prompt_engineering/standards_reviewer/user.md"
     },
     "adws/adw_data/prompt_engineering/ticket_builder/system.md": {
-      "sha256": "5f42cf96b4607a285bb90eb616a7bbbc58aaad88413c17aa65d48b9ca4c6a66e",
+      "sha256": "c8228c1c37ee04f02156df4b8c56e877f5078ec41b5eaea2c55ed111f5e83cbd",
       "source": "prompt_engineering/ticket_builder/system.md"
     },
     "adws/adw_data/prompt_engineering/ticket_builder/user.md": {
@@ -193,7 +193,7 @@
       "source": "adws/adw_modules/obs_relay.py"
     },
     "adws/adw_modules/permissions.py": {
-      "sha256": "1e3342c77a82f9208c1c6dc5489ae716fed1e0e9a90d792d80a7cbd705adf7bd",
+      "sha256": "441dad1bdbc79905652c4ae9ac9f810f4263c4c377c78af798a642fce129b072",
       "source": "adws/adw_modules/permissions.py"
     },
     "adws/adw_modules/plan_checks.py": {
@@ -345,7 +345,7 @@
       "source": "repo.yaml"
     },
     "adws/adw_sssf_config/sssf.config.yaml": {
-      "sha256": "ddbe336741f1809b8391c501f0b92df8ae30ca41787370c2c78d674359b67bdc",
+      "sha256": "08458225d27de417f2843cbb72b3a3fbf099b2518200a95ffe3a6793cc802360",
       "source": "sssf.config.claude_code.yaml"
     },
     "adws/adw_tickets.py": {
@@ -369,5 +369,5 @@
       "source": "justfile"
     }
   },
-  "skill": "3e07eb5"
+  "skill": "1ebbc17"
 }

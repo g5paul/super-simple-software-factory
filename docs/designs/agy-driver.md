@@ -1,6 +1,6 @@
 # Design: an agy driver, Google's Antigravity as a third coding agent
 
-Status: designed, 2026-12-10. Steps 1 and 2 of the build are built. The decisions were settled with the engineer in a grilling session on 2026-12-10, and the build is three guard-change runs, listed at the end.
+Status: designed, 2026-12-10, with decisions 18 and 22 changed on 2026-12-11. Steps 1 and 2 of the build are built. The decisions were settled with the engineer in a grilling session on 2026-12-10, and the build is three guard-change runs, listed at the end.
 
 The engineer's Google account is AI Pro. Pi's Google route needs Ultra ([google-ai-ultra-pi.md](../research/google-ai-ultra-pi.md)), so the route for Pro is Antigravity's own CLI, `agy`, run over the Agent Client Protocol (ACP) the way T3 Code runs it. The research and the spike behind this design are in [antigravity-acp.md](../research/antigravity-acp.md). The spike client is `spikes/agy_acp/` in sssf-sandbox.
 
@@ -26,14 +26,14 @@ Two facts the driver relies on: the hook's `conversationId` is the ACP session i
 ```
 SSSF run (adw_*.py)
   agent_agy.py: the ACP client, one `agy acp` process and one session per agent call
-    writes the call's rules file (outside the worktree), keyed by session id
-    answers permission requests: Allow only what the hook allowed
+    serves the call's judge on <calls>/<session id>/hook.sock, keeping every verdict in memory
+    answers permission requests with the same judge
     reads session updates into the trace: tool calls, text, tokens
   agentsh wrap, policy sssf-<repo>-agy
     agy acp  (dedicated profile, pinned version, auto-update off, sandbox off)
-      PreToolUse hook on "*": python3 -I adw_modules/agy_hook.py
-        reads the rules file for its root session id
-        allows or denies, and records each verdict
+      PreToolUse hook on "*": /usr/bin/python3 -I <agy-bin>/hook/agy_hook.py <calls>
+        sends the call to its root session's socket and prints the answer
+        denies when it gets none
 ```
 
 ## Decisions
@@ -52,28 +52,29 @@ SSSF run (adw_*.py)
 12. **Ordinary chains only.** `agy` may run any role in project chains. The guard-change chain refuses it for its guard builder and reviewers.
 13. **A fresh process and session per call.** Each agent call starts its own `agy acp` and a new session, and ends both when it's done. Fix rounds start a fresh session. `session/load` is untested, so resuming can come later.
 14. **A lapsed sign-in stops the run.** Before the run, SSSF checks that the profile's sign-in file exists, without opening it. A call that fails on authentication stops the run with "run `just agy-login`" and no retry.
-15. **A per-repo agentsh policy, `sssf-<repo>-agy`.** It's generated like the Claude Code and pi policies and installed with the engineer's sudo step. Its network rules allow the four Google hosts `agy` used in the spike (`daily-cloudcode-pa.googleapis.com`, `aicode.googleapis.com`, `www.googleapis.com`, `lh3.googleusercontent.com`), Google's OAuth hosts for token refresh, and the package registries. It denies every other agent's sign-in, and writes to the profile's settings and hooks and to the call's rules file. `agy` can still read its own sign-in, as each agent can under [the agentsh design](agentsh-local-sandbox.md).
+15. **A per-repo agentsh policy, `sssf-<repo>-agy`.** It's generated like the Claude Code and pi policies and installed with the engineer's sudo step. Its network rules allow the four Google hosts `agy` used in the spike (`daily-cloudcode-pa.googleapis.com`, `aicode.googleapis.com`, `www.googleapis.com`, `lh3.googleusercontent.com`), Google's OAuth hosts for token refresh, and the package registries. It denies every other agent's sign-in, and writes to the profile's settings and hooks and to the call folders. `agy` can still read its own sign-in, as each agent can under [the agentsh design](agentsh-local-sandbox.md).
 16. **Three guard runs, in order.** See [The build](#the-build).
 17. **A pinned version.** SSSF pins `agy` 1.5.28 with its checksum and installs it with `just agy-install`. Every call runs with `AGY_CLI_DISABLE_AUTO_UPDATE=true`. A version change goes through a guard run, since a release can add or rename tools.
-18. **The hook is a guard module.** `adw_modules/agy_hook.py`, run with `python3 -I` from the run's install. It reads the call's rules from a file the driver writes outside the worktree: the refuse rules, the agent's `writes`, `protected_files`, the secret-file rule and the allowed tool names. It finds the file by `rootConversationId`, so a subagent's calls get the parent's rules. `adw_modules/` is protected, the rules file is outside the repo, and the policy denies writes to both the file and the profile.
+18. **The hook relays; SSSF's process judges.** Changed by the engineer on 2026-12-11. `adw_modules/agy_hook.py` is a standard-library relay, run with `/usr/bin/python3 -I` from a fixed path under `AGY_BIN` that the `agy` policy lets agents read and not write. It sends each tool call to the SSSF process that started `agy`, over a Unix socket in the call's folder found by `rootConversationId`, so a subagent's calls get the parent's rules, and prints the answer. SSSF judges with its real modules: the refuse rules, `permissions.permitted()` for the agent's `writes` and `protected_files`, the secret-file rule and the allowed tool names. A relay that gets no answer denies. The first design had the hook judge from a rules file the driver wrote, but those modules need pydantic, and a stdlib copy of the path rules would drift.
 19. **Hook denials count like Claude's refusals.** Each one writes a refusal event to the trace and counts toward the three-refusal stop.
 20. **No MCP.** The profile has no MCP config, `.agents/` is protected, and the hook's default deny refuses an MCP tool if one turns up anyway.
 21. **Tests use a fake agent.** The driver's tests run against a small script that speaks `agy`'s messages as the spike recorded them: permission requests, tool calls, usage and errors. The real `agy` runs only in `just agy-smoke`, by hand, since it spends the engineer's quota. CI and the chains' quality checks never call Google.
-22. **The client allows only what the hook allowed.** The hook records each verdict in a verdict log beside the call's rules file. The client allows a permission request only when the hook allowed that exact tool call. Any other request is denied as a hook failure, and two hook failures in one call stop the run. A broken hook then fails closed for commands and writes. Reads and web searches send no permission request, so a broken hook leaves them unchecked inside `agy`. agentsh still denies the secret files.
+22. **The client judges permission requests itself.** Changed by the engineer on 2026-12-11. The client answers each permission request with the same judge the hook's socket uses, from the request's own `rawInput`, so a broken hook still leaves commands and writes checked. The judged calls and verdicts stay in SSSF's memory: no verdict log, nothing an agent could forge. A tool call that reaches the client's stream without having passed the hook is a hook failure, and two in one call stop the run. Reads and web searches send no permission request, so a broken hook leaves them to agentsh.
 
-    The hook runs inside the same agentsh wrap as the agent's commands, so the policy can't keep the agent out of a file the hook writes. The verdict log stays writable, and the hook keeps agent tools away from it, since it lies outside every `writes` boundary. A command that reaches it by a spelling the refuse rules miss could forge an allow. That only matters when the hook has also failed, because a working hook's deny comes first.
 23. **Subagents are allowed, under the same hook.** `invoke_subagent`, `send_message` and `update_steps` (`agy`'s to-do list) are allowed. A subagent's tools are held to the parent's rules.
 24. **Web access follows the roster's `tools`.** `search_web` is allowed when the agent's `tools` allows web search, as `WebSearch` is for a Claude Code agent. `read_url` and `execute_url` follow `WebFetch` the same way. An agent with no `tools` list gets them, as it gets every tool today.
-25. **The system prompt goes first in the first message.** ACP has no system prompt, and the profile's rules file is shared by every run on the machine. The driver sends the role's system prompt, `agent_rules` included, as the opening section of the first `session/prompt` under its own heading, with the user prompt after it. The smoke test checks that a planner and a reviewer still keep their output contracts.
-26. **Parallel calls share the profile.** Each call has its own rules file keyed by session id. Two `agy` processes refreshing one sign-in at once is untested. The smoke test runs two calls together, and if they clash, the driver takes a machine-wide lock so `agy` calls run one at a time.
+25. **The system prompt goes first in the first message.** ACP has no system prompt, and the profile's own rules file (`GEMINI.md`) is shared by every run on the machine. The driver sends the role's system prompt, `agent_rules` included, as the opening section of the first `session/prompt` under its own heading, with the user prompt after it. The smoke test checks that a planner and a reviewer still keep their output contracts.
+26. **Parallel calls share the profile.** Each call has its own folder and socket, keyed by session id. Two `agy` processes refreshing one sign-in at once is untested. The smoke test runs two calls together, and if they clash, the driver takes a machine-wide lock so `agy` calls run one at a time.
 
 ## The build
 
 Each step is a guard-change run with the bypass review before its merge.
 
 1. **Protect `.agents/`** (decision 5). Add it to SSSF's fixed factory files (`permissions.FACTORY_FILES`) and its tests. It closes a hole whatever happens to the rest, so it goes first.
-2. **The `agy` agentsh policy generator** (decision 15). The policy is installed by the engineer's sudo step. `agentsh_guard.py` holds the three fixed paths under the home folder as `AGY_PROFILE` (`.sssf/agy`), `AGY_CALLS` (`.sssf/agy-calls`, one `<session id>/` folder per call with `rules.json` and `verdicts.jsonl`) and `AGY_BIN` (`.sssf/agy-bin`, `<version>/antigravity`), and step 3 imports them.
-3. **`agent_agy.py` and `agy_hook.py`**, with `coding_agent: agy` validation (decisions 1 to 3, 7 to 14 and 17 to 26), the dashboard's token counts, `just agy-install`, `just agy-login` and `just agy-smoke`. For the step 2 policy, the smoke test must also try a rename onto `.agents` and onto the profile's `settings.json` under the installed policy and record whether agentsh judges a rename's destination, and show how `${HOME}` expands when `agy`'s `HOME` is the profile.
+2. **The `agy` agentsh policy generator** (decision 15). The policy is installed by the engineer's sudo step. `agentsh_guard.py` holds the three fixed paths under the home folder as `AGY_PROFILE` (`.sssf/agy`), `AGY_CALLS` (`.sssf/agy-calls`, one `<session id>/` folder per call, which holds the hook's socket after step 3a) and `AGY_BIN` (`.sssf/agy-bin`, `<version>/antigravity`), and step 3 imports them.
+3. **Split into two runs** (the engineer, 2026-12-11).
+   - **3a, the hook:** `agy_hook.py`, the judge, the socket server, the profile writer and the hook installer, and the `agy` policy's socket rule (decisions 4, 10, 11, 18, 20, 22 to 24). Not live. Brief: `specs/tasks/guard-agy-hook.md`.
+   - **3b, the driver:** `agent_agy.py` with `coding_agent: agy` validation (decisions 1 to 3, 7 to 9, 12 to 14, 17, 19, 21, 25 and 26), the dashboard's token counts, `just agy-install`, `just agy-login` and `just agy-smoke`. For the step 2 policy, the smoke test must also try a rename onto `.agents` and onto the profile's `settings.json` under the installed policy and record whether agentsh judges a rename's destination, and show how `${HOME}` expands when `agy`'s `HOME` is the profile.
 
 ## Still untested
 

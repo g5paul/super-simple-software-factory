@@ -260,3 +260,11 @@ No token refresh happened in those sessions, so Google's OAuth host isn't in the
 - Under agentsh it didn't start: `fork/exec .../antigravity: operation not permitted`.
 
 So a driver runs `agy` with the sandbox off, and leaves containment to agentsh or the VM. Every other run in this spike did the same.
+
+**The sixth round, five runs: matchers and broken hooks.**
+
+*A wildcard matcher.* A global hook on `*`, and one on `.*`, each saw every tool call: `run_command`, `search_web`, `invoke_subagent`, `send_message` and `update_steps`. So the hook can stop a web search, even though a web search sends the client no permission request. A subagent's calls reached the hook with their own `conversationId` and the parent's as `rootConversationId`. The parent's `conversationId` is the ACP session id.
+
+*A broken hook fails open.* A `run_command` hook that exited 1, one that printed text other than JSON, and one that ran past its 3-second timeout were each ignored. `agy` asked the client, the client allowed, and `touch broken-hook.txt` ran. Nothing about the failed hook reached the model or the client. A read or a web search would have run with no check at all, since neither asks the client.
+
+The driver design built on these results is [agy-driver.md](../designs/agy-driver.md).

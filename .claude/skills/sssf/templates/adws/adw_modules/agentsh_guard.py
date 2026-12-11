@@ -190,13 +190,16 @@ def pi_home(adw_id: str, home: Optional[str] = None) -> str:
 # The three folders an `agy` agent (Google's Antigravity CLI) uses, under the home folder like
 # PI_HOMES, so run 3's driver imports the names.
 AGY_PROFILE = ".sssf/agy"        # agy's HOME (decision 6): its sign-in and every file it keeps
-AGY_CALLS = ".sssf/agy-calls"    # <session id>/rules.json and verdicts.jsonl (decision 22)
-AGY_BIN = ".sssf/agy-bin"        # <version>/antigravity, put there by `just agy-install` in run 3
+AGY_CALLS = ".sssf/agy-calls"    # <session id>/hook.sock, the socket of a call's judge (decisions 18 and 22)
+# <version>/antigravity, put there by `just agy-install` in run 3, and hook/agy_hook.py, the relay,
+# put there by agy_guard.install_hook
+AGY_BIN = ".sssf/agy-bin"
 _AGY = f"${{HOME}}/{AGY_PROFILE}"
 # What agy 1.5.28 did in the spike (docs/research/antigravity-acp.md). First start only: it made
 # .gemini/antigravity-cli and .config/antigravity. During calls it wrote conversations/, brain/,
 # plugin_cli_shims/, cache/, cli.log, the sign-in token and credential-user-scope. SSSF alone writes
-# .gemini/config (hooks.json, mcp_config.json), settings.json, bin/agentapi and a call's rules.json.
+# .gemini/config (hooks.json, mcp_config.json), settings.json and bin/agentapi. SSSF makes each call folder and its
+# socket from outside the wrap, and nothing in a call folder is writable inside it.
 # AGY_CONFIG is what agy loads and never writes, in the profile and in the workspace. `.agents` is
 # in it because permissions.FACTORY_FILES rolls a write back after the call, but agy loads
 # `.agents/` while the call runs. The rule sits ahead of sssf-workspace, which would allow the write.
@@ -207,11 +210,20 @@ AGY_CONFIG = [f"{_AGY}/.gemini/config", f"{_AGY}/.gemini/config/**",
               f"{_AGY}/.gemini/antigravity-cli/bin", f"{_AGY}/.gemini/antigravity-cli/bin/**",
               f"{_AGY}/.gemini/antigravity-cli/builtin", f"{_AGY}/.gemini/antigravity-cli/builtin/**",
               "${PROJECT_ROOT}/.agents", "${PROJECT_ROOT}/.agents/**"]
-# The hook runs inside the wrap, so the agent's commands can write the verdict log too (decision
-# 22). The driver makes the call folders outside the wrap, so no rule lets an agent make, rename or
-# delete one: only these operations on the file are allowed.
-AGY_VERDICTS = [f"${{HOME}}/{AGY_CALLS}/*/verdicts.jsonl"]
-AGY_VERDICT_OPS = ["open", "read", "write", "create"]
+# The relay (agy_hook.py) connects to its call's judge here, and to nothing else. SSSF's own
+# process binds it, outside the wrap. Any process in the wrap may connect to it too.
+# agentsh fills in ${HOME} in file and network rules only, so a socket rule needs the real path,
+# settled at render time from Path.home(). The `*` for the session folder rests on the stock
+# policy's `/var/run/**` socket rule (agentsh's source was not read); run 3b's smoke test confirms it.
+def agy_hook_socket() -> list[str]:
+    """The glob for every call's hook.sock under the home folder. agentsh fills in ${HOME} in
+    file and network rules only, so a socket rule needs the real path."""
+    home = str(Path.home())
+    if not os.path.isabs(home):
+        raise AgentshRefused(f"the home folder {home!r} is not an absolute path, so the agy socket rule can't name it")
+    return [f"{glob_escape(os.path.join(home, AGY_CALLS))}/*/hook.sock"]
+AGENTSH_SOCKETS = ["/run/agentsh", "/run/agentsh/**"]
+UNIX_OPS = ["connect", "bind", "listen", "sendto"]
 # The agent's own commands run in the same wrap, so they can write the runtime state too: an
 # agent could plant files in plugin_cli_shims/, conversations/ or brain/ that a later call reads, or
 # overwrite the token. Run 3 decides whether the driver clears those folders before each call.
@@ -454,8 +466,6 @@ def file_rules(git_dir: str, agent: str, secret_files: list[str] = (), *,
         rule("sssf-fd-leaves", FD_LEAVES, ALL, "allow"),
         rule("sssf-mkdir-parents", MKDIR_PARENTS, ["mkdir"], "allow"),
     ]
-    if agent == "agy":
-        rules_.append(rule("sssf-agy-verdicts", AGY_VERDICTS, AGY_VERDICT_OPS, "allow"))
     rules_.append(rule("sssf-agent-write", writes, ALL, "allow"))
     if reads:
         rules_.append(rule("sssf-agent-read", reads, READ, "allow"))
@@ -469,6 +479,23 @@ def file_rules(git_dir: str, agent: str, secret_files: list[str] = (), *,
         rule("sssf-default-deny", ["/", "/**"], ALL, "deny"),
     ]
     return "\n".join(rules_)
+
+
+def unix_socket_rules(agent: str) -> str:
+    """The Unix-socket rules: "" for every agent but `agy`, so the other two policies don't move.
+    The shape is the stock policy's (name, paths, operations, decision). On `main` a connect with
+    no rule is refused. Whether ptrace mode reads these rules at all is unproven until run 3b's
+    smoke test; if it doesn't, the relay can't connect and every tool call is denied (fails closed).
+    `${HOME}` is not filled in for socket rules, so the allow names the path from Path.home(). A
+    datagram needs no `connect`, so the last rule denies `sendto` too."""
+    if agent != "agy":
+        return ""
+    return "\n".join(["unix_socket_rules:",
+                      # First, so no later rule can open the API socket.
+                      rule("sssf-no-agentsh-socket", AGENTSH_SOCKETS, UNIX_OPS, "deny"),
+                      rule("sssf-agy-hook-socket", agy_hook_socket(), ["connect"], "allow"),
+                      # Keeps every other connect and sendto denied if this build allows one that matches no rule.
+                      rule("sssf-unix-connect-deny", ["/", "/**"], ["connect", "sendto"], "deny")]) + "\n"
 
 
 def signal_rules() -> str:
@@ -509,7 +536,7 @@ def policy_text(settings: repo_settings.RepoSettings, git_common_dir: str, harne
     network += NETWORK_TAIL
     return (f"version: 1\nname: {name}\n"
             f"description: SSSF default-deny policy for {agent}\n"
-            f"{commands}file_rules:\n{file_rules(git_common_dir, agent, settings.secret_files, sessions=sessions, refuse_script=refuse_script)}\n{network}{signal_rules()}")
+            f"{commands}file_rules:\n{file_rules(git_common_dir, agent, settings.secret_files, sessions=sessions, refuse_script=refuse_script)}\n{network}{unix_socket_rules(agent)}{signal_rules()}")
 
 
 def guard_for(settings, cfg, root: Path, common: str, refuse_script: str, template: str) -> LocalGuard:

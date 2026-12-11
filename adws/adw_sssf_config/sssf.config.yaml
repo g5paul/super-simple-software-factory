@@ -69,6 +69,8 @@ defaults:
     - .claude/skills/sssf/templates/adws/adw_modules/gates.py
     - .claude/skills/sssf/templates/adws/adw_modules/sandbox_openshell.py
     - .claude/skills/sssf/templates/adws/adw_modules/agentsh_guard.py
+    - .claude/skills/sssf/templates/adws/adw_modules/agy_guard.py
+    - .claude/skills/sssf/templates/adws/adw_modules/agy_hook.py
     - .claude/skills/sssf/templates/adws/adw_modules/agentsh_sssf.yaml
     - .claude/skills/sssf/scripts/agentsh_install.py
     - .claude/skills/sssf/tests/test_rules.py
@@ -88,6 +90,9 @@ defaults:
     - .claude/skills/sssf/tests/test_plan_gate.py
     - .claude/skills/sssf/tests/test_sandbox_openshell.py
     - .claude/skills/sssf/tests/test_agentsh_guard.py
+    - .claude/skills/sssf/tests/test_agy_guard.py
+    - .claude/skills/sssf/tests/test_agy_guard_review.py
+    - .claude/skills/sssf/tests/test_agy_hook.py
     - .claude/skills/sssf/tests/fixtures/cc_turn1.jsonl
     - .claude/skills/sssf/tests/fixtures/cc_turn2.jsonl
     - .claude/skills/sssf/tests/fixtures/agentsh-first-real-runs/
@@ -156,6 +161,12 @@ defaults:
     - .claude/skills/sssf/templates/adws/adw_modules/agentsh_guard
     - .claude/skills/sssf/templates/adws/adw_modules/agentsh_guard/
     - .claude/skills/sssf/templates/adws/adw_modules/agentsh_guard.*
+    - .claude/skills/sssf/templates/adws/adw_modules/agy_guard
+    - .claude/skills/sssf/templates/adws/adw_modules/agy_guard/
+    - .claude/skills/sssf/templates/adws/adw_modules/agy_guard.*
+    - .claude/skills/sssf/templates/adws/adw_modules/agy_hook
+    - .claude/skills/sssf/templates/adws/adw_modules/agy_hook/
+    - .claude/skills/sssf/templates/adws/adw_modules/agy_hook.*
     - .claude/skills/sssf/templates/adws/adw_modules/checkout
     - .claude/skills/sssf/templates/adws/adw_modules/checkout/
     - .claude/skills/sssf/templates/adws/adw_modules/checkout.*
@@ -362,6 +373,8 @@ agents:
       - .claude/skills/sssf/templates/adws/adw_modules/gates.py
       - .claude/skills/sssf/templates/adws/adw_modules/sandbox_openshell.py
       - .claude/skills/sssf/templates/adws/adw_modules/agentsh_guard.py
+      - .claude/skills/sssf/templates/adws/adw_modules/agy_guard.py
+      - .claude/skills/sssf/templates/adws/adw_modules/agy_hook.py
       - .claude/skills/sssf/templates/adws/adw_modules/agentsh_sssf.yaml
       - .claude/skills/sssf/scripts/agentsh_install.py
       - .claude/skills/sssf/tests/test_rules.py
@@ -381,6 +394,9 @@ agents:
       - .claude/skills/sssf/tests/test_plan_gate.py
       - .claude/skills/sssf/tests/test_sandbox_openshell.py
       - .claude/skills/sssf/tests/test_agentsh_guard.py
+      - .claude/skills/sssf/tests/test_agy_guard.py
+      - .claude/skills/sssf/tests/test_agy_guard_review.py
+      - .claude/skills/sssf/tests/test_agy_hook.py
       - .claude/skills/sssf/tests/fixtures/cc_turn1.jsonl
       - .claude/skills/sssf/tests/fixtures/cc_turn2.jsonl
       - .claude/skills/sssf/tests/fixtures/agentsh-first-real-runs/
@@ -435,6 +451,12 @@ agents:
       - .claude/skills/sssf/templates/adws/adw_modules/agentsh_guard
       - .claude/skills/sssf/templates/adws/adw_modules/agentsh_guard/
       - .claude/skills/sssf/templates/adws/adw_modules/agentsh_guard.*
+      - .claude/skills/sssf/templates/adws/adw_modules/agy_guard
+      - .claude/skills/sssf/templates/adws/adw_modules/agy_guard/
+      - .claude/skills/sssf/templates/adws/adw_modules/agy_guard.*
+      - .claude/skills/sssf/templates/adws/adw_modules/agy_hook
+      - .claude/skills/sssf/templates/adws/adw_modules/agy_hook/
+      - .claude/skills/sssf/templates/adws/adw_modules/agy_hook.*
       - .claude/skills/sssf/templates/adws/adw_modules/checkout
       - .claude/skills/sssf/templates/adws/adw_modules/checkout/
       - .claude/skills/sssf/templates/adws/adw_modules/checkout.*

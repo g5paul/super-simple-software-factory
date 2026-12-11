@@ -38,6 +38,8 @@ LISTED = [
     MODULES + "gates.py",
     MODULES + "sandbox_openshell.py",
     MODULES + "agentsh_guard.py",
+    MODULES + "agy_guard.py",
+    MODULES + "agy_hook.py",
     MODULES + "agentsh_sssf.yaml",
     SKILL + "scripts/agentsh_install.py",
     TESTS + "test_rules.py",
@@ -57,6 +59,9 @@ LISTED = [
     TESTS + "test_plan_gate.py",
     TESTS + "test_sandbox_openshell.py",
     TESTS + "test_agentsh_guard.py",
+    TESTS + "test_agy_guard.py",
+    TESTS + "test_agy_guard_review.py",
+    TESTS + "test_agy_hook.py",
     TESTS + "fixtures/cc_turn1.jsonl",
     TESTS + "fixtures/cc_turn2.jsonl",
     FOLDER,
@@ -128,9 +133,9 @@ def ok(path: str, name: str) -> bool:
     return permissions.permitted(path, agent(name), CFG)
 
 
-def test_the_list_has_106_entries_and_each_exists_in_the_hub_unless_it_guards_a_new_file():
-    assert len(PY_GUARDS) == 15
-    assert len(LISTED) == 106 and len(set(LISTED)) == 106
+def test_the_list_has_117_entries_and_each_exists_in_the_hub_unless_it_guards_a_new_file():
+    assert len(PY_GUARDS) == 17
+    assert len(LISTED) == 117 and len(set(LISTED)) == 117
     for entry in LISTED:
         if entry.endswith(".*"):
             # Each stand-in glob matches only the listed .py (the empty __init__.py for __init__.*).

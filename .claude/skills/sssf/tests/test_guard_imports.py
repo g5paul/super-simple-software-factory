@@ -26,7 +26,7 @@ TEMPLATE_ADWS = Path(__file__).resolve().parent.parent / "templates" / "adws"
 
 GUARD = ["rules", "sssf_refuse", "secret_files", "permissions", "agent_cc", "agent_pi", "gates",
          "checkout", "_source_only", "repo_settings", "guard_run", "guard_env", "guard_types",
-         "sandbox_openshell", "agentsh_guard"]
+         "sandbox_openshell", "agentsh_guard", "agy_hook", "agy_guard"]
 LATER = {"sandbox_openshell", "agentsh_guard"}       # their imports are a later run's
 WIRING = {"agent_cc": {"account", "budget", "prices", "session_files", "silence"},
           "agent_pi": {"account", "obs_relay", "session_files", "silence"}}

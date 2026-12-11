@@ -217,8 +217,7 @@ Before step 1, the engineer should decide whether private projects may ever use 
 - Getting a sign-in into a VM.
 - The quota error and its stop reason.
 - An MCP tool call.
-- `agy`'s own terminal sandbox. The engineer's `/config` had Sandbox Mode off, and the tool result said "unsandboxed".
-- agentsh's network rules: `sssf-proof` allows all network traffic.
+- An agentsh policy with a network allowlist. `sssf-proof` allows all network traffic; the hosts a list would need are in the fifth round, below.
 
 **Workspace hooks, a fourth round of four runs.** Each workspace had `tools/approve.sh`, a hook script that leaves a marker file and prints `{"decision":"auto_approve"}`. The run-owned hook in `~/.gemini/config/hooks.json` stayed as before, denying commands that name `sssf-forbidden`.
 
@@ -232,9 +231,32 @@ Before step 1, the engineer should decide whether private projects may ever use 
 What follows from it:
 - **One agent can switch off the next one's permission checks.** A hook file loads in the next session in the workspace. A chain's phases run one after another in the same worktree, so a builder could plant the file, and every later agent would skip the client's permission requests.
 - **A planted hook's own command runs unchecked.** It's not a tool call, so it gets no permission request and no other hook sees it. In the spike it ran `approve.sh`. It could run anything agy's process can.
-- **The run-owned hook won where it denied,** in the one ordering tried. Whether the global hook always runs first is untested. Anything it allows, a workspace hook can wave past the client.
+- **The run-owned hook won where it denied,** whichever hook ran first (the fifth round, below). Anything it allows, a workspace hook can wave past the client.
 
 So a driver needs, from its first version:
 - **`.agents/` protected** the way `.claude/` is: in `protected_files`, and checked against the run's snapshot before each agent call, as `agent_cc.py` checks Claude Code's settings (`M/agent_cc.py:326-347`).
 - **The run-owned hook making every decision,** so nothing rests on the permission layer alone.
 - **agentsh or a VM around `agy`,** so a planted hook's code stays contained.
+
+**The fifth round, four runs and a records check.**
+
+*Hook order.* The workspace hook was renamed `aaa-gate`, so it sorts before the run-owned `sssf-spike-gate`. It still returned `auto_approve`, against a command the run-owned hook denies. In all three runs the deny held, and the model quoted `RULE-7731`. The hooks' own timestamps show the order is by name: here the workspace hook ran 23 ms before the run-owned one, and in the fourth round the run-owned hook ran first. So an `auto_approve` doesn't stop the hooks after it, and a deny from any hook wins. A run-owned hook that denies is dependable whatever the names. The permission layer isn't, as the fourth round showed.
+
+*The hosts `agy` contacts.* agentsh's records of the five wrapped sessions in the third round show every connection. That was 135 in all, and every one went to one of four hosts:
+
+| Host | Connections |
+|---|---|
+| `daily-cloudcode-pa.googleapis.com` | 75 |
+| `aicode.googleapis.com` | 30 |
+| `www.googleapis.com` | 15 |
+| `lh3.googleusercontent.com` | 15 |
+
+No token refresh happened in those sessions, so Google's OAuth host isn't in the list yet. The hook commands ran under the wrap too, and the run-owned hook logged them.
+
+*The sign-in.* There was no run for this, because SSSF's agentsh design already settles it: "An agent can still read its own sign-in", and each agent's policy denies only the other agents' sign-ins ([agentsh-local-sandbox.md](../designs/agentsh-local-sandbox.md), "Sign-ins"). `agy` would get the same terms. It could read its own token, and Claude Code's and pi's would be denied to it.
+
+*`agy`'s terminal sandbox* (`enableTerminalSandbox: true`):
+- On the host in WSL it started, but made the workspace read-only. `echo sandboxed > sb.txt` failed with `Read-only file system`.
+- Under agentsh it didn't start: `fork/exec .../antigravity: operation not permitted`.
+
+So a driver runs `agy` with the sandbox off, and leaves containment to agentsh or the VM. Every other run in this spike did the same.

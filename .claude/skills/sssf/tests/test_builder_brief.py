@@ -47,9 +47,9 @@ from test_review_brief import FOLDER, PROMPTS, SHIPPED, check, green, seen, wrap
 # sha256 of each file's text at 4ebe27b, before this change. The two user.md pins
 # also hold the `changed_files` line the build gate's rename and delete rule added.
 MAIN = {
-    "builder/system.md": "0e78a6f4604242b3415278b2136e426d28af43da7988377f9a19ffe7f5b9b4bc",
+    "builder/system.md": "30e87c9d20e9adb6eccecaca197df767b061c181035f191d1e560caafa2cd341",
     "builder/user.md": "cb58ab37aeb19f3fb542863dc3eef46989e6ae30b0fbfb5de30526ac68169d3d",
-    "ticket_builder/system.md": "5f42cf96b4607a285bb90eb616a7bbbc58aaad88413c17aa65d48b9ca4c6a66e",
+    "ticket_builder/system.md": "c8228c1c37ee04f02156df4b8c56e877f5078ec41b5eaea2c55ed111f5e83cbd",
     "ticket_builder/user.md": "06815ba7cd132ba1f9a2d336d57766c4f36b7e3cccbadb073ed20242fc4fef36",
 }
 STATUS_LINE = ("`status` is `success` or `fail`, and nothing else: any other value, such as "

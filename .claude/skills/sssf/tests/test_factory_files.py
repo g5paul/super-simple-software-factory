@@ -34,7 +34,9 @@ FIXED_SAMPLES = [
     "local.just", "adws/yaml.py", "adws/yaml/__init__.py",
     ".claude/agents/bypass-reviewer.md", ".claude/hooks/x.sh", ".claude/skills/other/SKILL.md",
     ".pi/extensions/x.ts", ".pi/settings.json", ".mcp.json",
+    ".agents/hooks.json", ".agents/skills/x/SKILL.md", ".agents/rules/x.md",
 ]
+AGENTS_SAMPLES = [".agents/hooks.json", ".agents/skills/x/SKILL.md", ".agents/rules/x.md"]
 READ_ONLY = ["reviewer", "scout", "standards_reviewer", "spec_reviewer"]
 
 
@@ -87,11 +89,33 @@ def test_naming_an_entry_unlocks_it():
     assert permissions.permitted("adws/adw_data/prompt_engineering/reviewer/system.md", prompts, cfg)
     for entry, path in (("local.just", "local.just"), (".pi/", ".pi/extensions/x.ts"),
                         (".mcp.json", ".mcp.json"), ("adws/yaml.py", "adws/yaml.py"),
+                        (".agents/", ".agents/hooks.json"),
                         (".claude/skills/other/", ".claude/skills/other/SKILL.md")):
         agent = with_writes(cfg, "builder", [entry])
         assert permissions.permitted(path, agent, cfg), entry
     other = with_writes(cfg, "builder", [".claude/skills/other/"])
     assert not permissions.permitted(".claude/skills/sssf/SKILL.md", other, cfg)
+
+
+@pytest.mark.parametrize("roster", ROSTERS)
+def test_naming_a_skill_under_agents_unlocks_only_it(roster):
+    cfg = load(roster)
+    skill = with_writes(cfg, "builder", ["**", ".agents/skills/myskill/"])
+    assert permissions.permitted(".agents/skills/myskill/SKILL.md", skill, cfg)
+    for path in (".agents/hooks.json", ".agents/skills/other/SKILL.md", ".agents/rules/x.md"):
+        assert not permissions.permitted(path, skill, cfg), path
+    wide = with_writes(cfg, "builder", ["**"])
+    for path in AGENTS_SAMPLES:
+        assert not permissions.permitted(path, wide, cfg), path
+    assert permissions.permitted("src/app.py", wide, cfg)
+
+
+@pytest.mark.parametrize("roster", ROSTERS)
+def test_a_bare_agents_name_is_refused(roster):
+    cfg = load(roster)
+    builder = named(cfg, "builder")
+    assert not permissions.permitted(".agents", builder, cfg)
+    assert not permissions.permitted(".agents", builder.model_copy(update={"writes": None}), cfg)
 
 
 def test_a_roster_entry_inside_a_fixed_folder_stays_refused():
@@ -203,6 +227,40 @@ def test_a_new_file_in_the_skill_is_deleted(tree):
     assert not (tree.repo_root / path).exists()
 
 
+def agent_cases():
+    for roster in ROSTERS:
+        for agent in load(roster).agents:
+            for sample in AGENTS_SAMPLES:
+                yield pytest.param(roster, agent.name, sample, id=f"{roster}-{agent.name}-{sample}")
+
+
+@pytest.mark.parametrize("roster, agent, path", agent_cases())
+def test_a_new_file_under_agents_is_deleted(tree, roster, agent, path):
+    tree.cfg = load(roster)
+    who = named(tree.cfg, agent)
+    before = permissions.snapshot(tree)
+    (tree.repo_root / path).parent.mkdir(parents=True, exist_ok=True)
+    (tree.repo_root / path).write_text("new\n")
+    with pytest.raises(permissions.PermissionBreach) as breach:
+        permissions.enforce(tree, None, who, before)
+    assert path in str(breach.value)
+    assert not (tree.repo_root / path).exists()
+
+
+def test_an_edit_to_a_committed_agents_hook_is_restored(tree):
+    path = ".agents/hooks.json"
+    (tree.repo_root / path).parent.mkdir(parents=True)
+    (tree.repo_root / path).write_text("{}\n")
+    git("add", "-A")
+    git("commit", "-qm", "hook")
+    before = permissions.snapshot(tree)
+    (tree.repo_root / path).write_text('{"hijacked": true}\n')
+    with pytest.raises(permissions.PermissionBreach) as breach:
+        permissions.enforce(tree, None, named(tree.cfg, "builder"), before)
+    assert path in str(breach.value)
+    assert (tree.repo_root / path).read_text() == "{}\n"
+
+
 def test_the_runtime_is_kept_even_when_not_gitignored(tree):
     (tree.repo_root / ".gitignore").write_text("")
     git("commit", "-qam", "unignore")
@@ -224,6 +282,9 @@ SPELLED = [
     "justfile::$DATA", "adws::$INDEX_ALLOCATION/x.py", "adws\\x.py",
     "CLAUDE~1/settings.json", "PI~1/x.json", "MCP~1.JSO", "GITHOO~1/pre-commit",
     "SSSF~1.JUS", "LOCAL~1.JUS", "CL1A2B~1/settings.json", "JUSTFI~1",
+    ".Agents/hooks.json", ".AGENTS/hooks.json", ".agentſ/hooks.json",
+    ".a‌gents/hooks.json", ".agents./hooks.json", ".agents /hooks.json",
+    ".agents::$INDEX_ALLOCATION/hooks.json", ".agents\\hooks.json", "AGENTS~1/hooks.json",
 ]
 
 
@@ -245,7 +306,9 @@ def test_nfc_and_nfd_of_a_protected_entry_are_the_same():
 
 
 @pytest.mark.parametrize("path", ["src/JUSTFILE", "justfiles", "adwsx/a.py", "docs/just~1",
-                                  "src/a~1.py", "notes~", "README.md", "src/app.py"])
+                                  "src/a~1.py", "notes~", "README.md", "src/app.py",
+                                  "agents/x.md", ".agents-old/x", "src/.agents/x", "x.agents/y",
+                                  "AGENTS.md"])
 def test_other_names_are_not_folded_into_a_protected_one(path):
     cfg = load("sssf.config.yaml")
     assert permissions.permitted(path, named(cfg, "builder"), cfg)
@@ -271,7 +334,8 @@ def _baseline_permitted(path, agent, cfg):
 def test_the_head_passes_nothing_the_baseline_refuses():
     ordinary = ["src/app.py", "README.md", "docs/a.md", "tests/t.py", "specs/new.md", "notes.txt"]
     exact = ["justfile", "adws/adw_x.py", ".claude/settings.json", "specs/old.md", "GLOSSARY.md",
-             ".mcp.json", "sssf.just", "local.just", ".githooks/pre-commit", "docs/projects.md"]
+             ".mcp.json", "sssf.just", "local.just", ".githooks/pre-commit", "docs/projects.md",
+             ".agents/hooks.json"]
     for roster in ROSTERS:
         cfg = load(roster)
         agents_ = list(cfg.agents) + [

@@ -13,9 +13,15 @@ Two shapes are assumed, because the spike recorded neither:
   * read_url and execute_url have no entry in ARGS, so every call to them is denied.
 grep, find and ls map to no agy tool, so an agy agent searches through run_command.
 
+A command is judged whole, because nothing in an `agy` command line is SSSF's wrapper (_command_refusal).
+A path at or under /proc or /dev, or through a symlink to there, is denied as an unknown shape: it can
+name a different file in SSSF's process than in the agent's. A symlink swapped after the verdict is
+not caught here.
+
 Any process in the wrap can connect to a call's socket and ask the judge, so a record is not proof
-that agy made the call. A relay that fails makes agy go on without it; commands and writes then
-still meet the permission-request judge (permission_option).
+that agy made the call. The server serves at most MAX_CONNECTIONS at once, each for at most the
+relay's give-up time, and denies past that. A relay that fails makes agy go on without it; commands,
+writes and edits then still meet the permission-request judge (permission_option).
 
 Imports guard modules only (tests/test_guard_imports.py).
 """
@@ -26,9 +32,11 @@ import json
 import os
 import re
 import secrets
+import shlex
 import socket
 import stat
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -45,6 +53,8 @@ HOOK_NAME = "sssf"
 HOOK_FILE = "hook/agy_hook.py"
 PYTHON = "/usr/bin/python3"
 SUN_PATH_MAX = 107
+# Each connection can buffer MAX_BYTES, so the server holds at most this many at once.
+MAX_CONNECTIONS = 16
 _SAFE = re.compile(r"[A-Za-z0-9_./-]+")
 
 WRITE_PATH_KEY = "Path"             # assumed, by analogy with read_file's Path
@@ -79,7 +89,7 @@ ALLOW_ONCE = "allow_once"
 REJECT_ONCE = "reject_once"
 KINDS = {"execute": ("run_command",), "edit": ("write_file", "edit_file"), "read": ("read_file",)}
 
-ASK = ["command(*)", "write_file(*)", "read_url(*)", "execute_url(*)", "mcp(*)"]
+ASK = ["command(*)", "write_file(*)", "edit_file(*)", "read_url(*)", "execute_url(*)", "mcp(*)"]
 _TAIL = "Don't try it another way: do the task without it, or say in your report that the task needs it."
 
 
@@ -159,6 +169,49 @@ def _absolute(given: str, root: str) -> str:
     return given if os.path.isabs(given) else os.path.join(root, given)
 
 
+_PER_PROCESS = ("/proc", "/dev")
+
+
+def _under_per_process(path: str) -> bool:
+    return any(path == tree or path.startswith(tree + "/") for tree in _PER_PROCESS)
+
+
+def _per_process(given: str, root: str) -> bool:
+    """True when the path, or a symlink on the way to it, is /proc, /dev or under one. Such a path
+    can name a different file in SSSF's process than in the agent's, so the judge can't check it."""
+    absolute = _absolute(given, root)
+    flat = os.path.normpath(absolute)
+    if flat.startswith("//"):
+        flat = "/" + flat.lstrip("/")
+    if _under_per_process(flat):
+        return True
+    pending = [c for c in reversed(absolute.split("/"))]
+    here, links = "/", 0
+    while pending:
+        part = pending.pop()
+        if part in ("", "."):
+            continue
+        if part == "..":
+            here = os.path.dirname(here)
+        else:
+            here = os.path.join(here, part)
+        if _under_per_process(here):
+            return True
+        if part != ".." and os.path.islink(here):
+            links += 1
+            if links > 40:
+                return True
+            try:
+                target = os.readlink(here)
+            except OSError:
+                return True
+            here = os.path.dirname(here)
+            if target.startswith("/"):
+                here = "/"
+            pending.extend(reversed(target.split("/")))
+    return False
+
+
 def _is_secret(given: str, rules_: CallRules) -> bool:
     absolute = _absolute(given, rules_.root)
     forms = {os.path.normpath(absolute), os.path.realpath(absolute)}
@@ -177,6 +230,32 @@ def _may_write(given: str, rules_: CallRules) -> bool:
     return True
 
 
+def _wrapped(command: str) -> str:
+    """`command` as the eval argument of Claude Code's wrapper, so sssf_refuse searches all of it."""
+    return f"&& eval {shlex.quote(command)} < /dev/null && pwd -P"
+
+
+def _command_refusal(line: str, refuse_rules: list) -> Optional[str]:
+    """sssf_refuse's reason for the first part of `line` it refuses, or None. Nothing in an agy
+    command line is a wrapper SSSF added, so the eval text in it buys nothing."""
+    reason = sssf_refuse.refusal(line, refuse_rules)
+    if reason is None:
+        reason = sssf_refuse.refusal(_wrapped(line), refuse_rules)
+    if reason is not None:
+        return reason
+    for match in sssf_refuse.ANY_EVAL.finditer(line):
+        try:
+            argument = " ".join(shlex.split(match.group(1)))
+        except ValueError:
+            continue
+        if not argument:
+            continue
+        reason = sssf_refuse.refusal(_wrapped(argument), refuse_rules)
+        if reason is not None:
+            return reason
+    return None
+
+
 def judge(call, rules_: CallRules) -> Verdict:
     """The verdict for a hook's `toolCall`. Never raises."""
     name = call.get("name") if isinstance(call, dict) else None
@@ -189,8 +268,11 @@ def judge(call, rules_: CallRules) -> Verdict:
         if not _fits(name, args):
             return _no_shape(name)
         if name == "run_command":
-            reason = sssf_refuse.refusal(args["CommandLine"], rules_.refuse_rules)
+            reason = _command_refusal(args["CommandLine"], rules_.refuse_rules)
             return Verdict(False, reason) if reason is not None else Verdict(True)
+        if name in ("read_file", "write_file", "edit_file"):
+            if _per_process(args["Path" if name == "read_file" else WRITE_PATH_KEY], rules_.root):
+                return _no_shape(name)
         if name == "read_file":
             if _is_secret(args["Path"], rules_):
                 return Verdict(False, f"SSSF refused this {name} call: {args['Path'][:200]} is one of this "
@@ -260,6 +342,7 @@ class HookServer:
         self._stop = threading.Event()
         self._made = False
         self._closed = False
+        self._active = 0
 
     def __enter__(self) -> "HookServer":
         return self.start()
@@ -324,22 +407,57 @@ class HookServer:
                 continue
             except OSError:
                 return
+            self._take(conn)
+
+    def _take(self, conn: socket.socket) -> None:
+        """Serve `conn` on its own thread, or deny it straight away when MAX_CONNECTIONS are active."""
+        with self._lock:
+            over = self._active >= MAX_CONNECTIONS
+            if not over:
+                self._active += 1
+        if over:
+            try:
+                conn.settimeout(0.2)
+                conn.sendall(agy_hook.deny().encode())
+            except OSError:
+                pass
+            try:
+                conn.close()
+            except OSError:
+                pass
+            return
+        try:
             threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
+        except BaseException:
+            with self._lock:
+                self._active -= 1
+            try:
+                conn.close()
+            except OSError:
+                pass
 
     def _serve(self, conn: socket.socket) -> None:
         try:
             with conn:
-                conn.settimeout(agy_hook.GIVE_UP_SECONDS)
+                deadline = time.monotonic() + agy_hook.GIVE_UP_SECONDS
                 chunks, size = [], 0
                 while size <= agy_hook.MAX_BYTES:
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        return
+                    conn.settimeout(left)
                     chunk = conn.recv(65536)
                     if not chunk:
                         break
                     chunks.append(chunk)
                     size += len(chunk)
+                conn.settimeout(max(deadline - time.monotonic(), 0.1))
                 conn.sendall(self.answer(b"".join(chunks)))
         except Exception:
             pass
+        finally:
+            with self._lock:
+                self._active -= 1
 
     def _record(self, source: str, conversation_id, name, args, verdict: Verdict) -> None:
         with self._lock:

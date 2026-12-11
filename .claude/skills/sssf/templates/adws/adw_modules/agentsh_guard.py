@@ -212,7 +212,16 @@ AGY_CONFIG = [f"{_AGY}/.gemini/config", f"{_AGY}/.gemini/config/**",
               "${PROJECT_ROOT}/.agents", "${PROJECT_ROOT}/.agents/**"]
 # The relay (agy_hook.py) connects to its call's judge here, and to nothing else. SSSF's own
 # process binds it, outside the wrap. Any process in the wrap may connect to it too.
-AGY_HOOK_SOCKET = [f"${{HOME}}/{AGY_CALLS}/*/hook.sock"]
+# agentsh fills in ${HOME} in file and network rules only, so a socket rule needs the real path,
+# settled at render time from Path.home(). The `*` for the session folder rests on the stock
+# policy's `/var/run/**` socket rule (agentsh's source was not read); run 3b's smoke test confirms it.
+def agy_hook_socket() -> list[str]:
+    """The glob for every call's hook.sock under the home folder. agentsh fills in ${HOME} in
+    file and network rules only, so a socket rule needs the real path."""
+    home = str(Path.home())
+    if not os.path.isabs(home):
+        raise AgentshRefused(f"the home folder {home!r} is not an absolute path, so the agy socket rule can't name it")
+    return [f"{glob_escape(os.path.join(home, AGY_CALLS))}/*/hook.sock"]
 AGENTSH_SOCKETS = ["/run/agentsh", "/run/agentsh/**"]
 UNIX_OPS = ["connect", "bind", "listen", "sendto"]
 # The agent's own commands run in the same wrap, so they can write the runtime state too: an
@@ -476,15 +485,17 @@ def unix_socket_rules(agent: str) -> str:
     """The Unix-socket rules: "" for every agent but `agy`, so the other two policies don't move.
     The shape is the stock policy's (name, paths, operations, decision). On `main` a connect with
     no rule is refused. Whether ptrace mode reads these rules at all is unproven until run 3b's
-    smoke test; if it doesn't, the relay can't connect and every tool call is denied (fails closed)."""
+    smoke test; if it doesn't, the relay can't connect and every tool call is denied (fails closed).
+    `${HOME}` is not filled in for socket rules, so the allow names the path from Path.home(). A
+    datagram needs no `connect`, so the last rule denies `sendto` too."""
     if agent != "agy":
         return ""
     return "\n".join(["unix_socket_rules:",
                       # First, so no later rule can open the API socket.
                       rule("sssf-no-agentsh-socket", AGENTSH_SOCKETS, UNIX_OPS, "deny"),
-                      rule("sssf-agy-hook-socket", AGY_HOOK_SOCKET, ["connect"], "allow"),
-                      # Keeps every other connect denied if this build allows one that matches no rule.
-                      rule("sssf-unix-connect-deny", ["/", "/**"], ["connect"], "deny")]) + "\n"
+                      rule("sssf-agy-hook-socket", agy_hook_socket(), ["connect"], "allow"),
+                      # Keeps every other connect and sendto denied if this build allows one that matches no rule.
+                      rule("sssf-unix-connect-deny", ["/", "/**"], ["connect", "sendto"], "deny")]) + "\n"
 
 
 def signal_rules() -> str:

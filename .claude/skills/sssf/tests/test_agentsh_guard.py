@@ -34,7 +34,7 @@ SKILL = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SKILL / "templates" / "adws"))
 
 from adw_modules import guard_run, utils, worktree
-from adw_modules import account, agent_cc, agent_pi, agents, agentsh_guard, kill, repo_settings, rules, sandbox, session, silence
+from adw_modules import account, agent_cc, agent_pi, agents, agentsh_guard, agy_hook, kill, repo_settings, rules, sandbox, session, silence
 from adw_modules.data_types import LocalGuard, Policy
 
 sys.path.insert(0, str(SKILL / "tests"))
@@ -4868,7 +4868,8 @@ def unix_decision(text: str, path: str, op: str = "connect", home: str = HOME) -
     return "", "deny" if op == "connect" else "none"
 
 
-def test_the_agy_hook_socket_is_the_only_connect_allowed():
+def test_the_agy_hook_socket_is_the_only_connect_allowed(monkeypatch):
+    monkeypatch.setenv("HOME", HOME)
     text = agy_text()
     assert [r["name"] for r in yaml.safe_load(text)["unix_socket_rules"]] == [
         "sssf-no-agentsh-socket", "sssf-agy-hook-socket", "sssf-unix-connect-deny"]
@@ -4880,6 +4881,45 @@ def test_the_agy_hook_socket_is_the_only_connect_allowed():
     # bind on the hook socket matches no allow
     assert unix_decision(text, f"{AGY_CALL}/hook.sock", "bind")[1] != "allow"
     assert unix_decision(text, "/tmp/x.sock", "bind") == ("", "none")
+
+
+def test_the_agy_hook_socket_rule_names_the_absolute_path(monkeypatch):
+    monkeypatch.setenv("HOME", HOME)
+    doc = yaml.safe_load(agy_text())
+    assert "${" not in yaml.safe_dump(doc["unix_socket_rules"])
+    allow = next(r for r in doc["unix_socket_rules"] if r["name"] == "sssf-agy-hook-socket")
+    assert allow["paths"] == [f"{HOME}/{agentsh_guard.AGY_CALLS}/*/hook.sock"]
+    relay = agy_hook.socket_path(os.path.join(HOME, agentsh_guard.AGY_CALLS), "sess-1")
+    assert unix_decision(agy_text(), relay) == ("sssf-agy-hook-socket", "allow")
+
+
+def test_the_agy_hook_socket_follows_the_home_folder(monkeypatch):
+    monkeypatch.setenv("HOME", "/home/other")
+    text = agy_text()
+    allow = next(r for r in yaml.safe_load(text)["unix_socket_rules"] if r["name"] == "sssf-agy-hook-socket")
+    assert allow["paths"] == [f"/home/other/{agentsh_guard.AGY_CALLS}/*/hook.sock"]
+    assert unix_decision(text, f"{AGY_CALL}/hook.sock") == ("sssf-unix-connect-deny", "deny")
+    assert unix_decision(text, f"/home/other/{agentsh_guard.AGY_CALLS}/s/hook.sock")[1] == "allow"
+
+
+def test_the_agy_deny_rule_names_sendto(monkeypatch):
+    monkeypatch.setenv("HOME", HOME)
+    text = agy_text()
+    deny = next(r for r in yaml.safe_load(text)["unix_socket_rules"] if r["name"] == "sssf-unix-connect-deny")
+    assert deny["operations"] == ["connect", "sendto"]
+    for path in ("/dev/log", "/run/systemd/journal/socket", "/tmp/x.sock", f"{AGY_CALL}/hook.sock"):
+        assert unix_decision(text, path, "sendto") == ("sssf-unix-connect-deny", "deny"), path
+    assert unix_decision(text, "/run/agentsh/agentsh.sock", "sendto") == ("sssf-no-agentsh-socket", "deny")
+    assert unix_decision(text, "/tmp/x.sock", "bind") == ("", "none")
+
+
+def test_a_relative_home_refuses_the_agy_policy_only(monkeypatch):
+    monkeypatch.setenv("HOME", "relative/home")
+    with pytest.raises(agentsh_guard.AgentshRefused):
+        agy_text()
+    for harness in ("claude_code", "pi"):
+        text = agy_text(name=f"sssf-repo-{agentsh_guard.SHORT[harness]}", harness=harness)
+        assert hashlib.sha256(text.encode()).hexdigest() == BASELINE_22E1AF0[("default", harness)]
 
 
 @pytest.mark.parametrize("harness", ["claude_code", "pi"])

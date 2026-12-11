@@ -521,7 +521,7 @@ def test_settings_json_is_merged_not_replaced(tmp_path):
     assert got["telemetryEnabled"] is False and got["theme"] == "dark"
     assert got["enableTerminalSandbox"] is False and got["agentMode"] == "" and got["toolPermission"] == "request-review"
     assert got["permissions"]["extra"] == 1
-    assert got["permissions"]["ask"] == ["command(*)", "write_file(*)", "read_url(*)", "execute_url(*)", "mcp(*)"]
+    assert got["permissions"]["ask"] == ["command(*)", "write_file(*)", "edit_file(*)", "read_url(*)", "execute_url(*)", "mcp(*)"]
     assert got["permissions"]["deny"] == [] and got["permissions"]["allow"] == []
     assert (settings.stat().st_mode & 0o777) == 0o600
 

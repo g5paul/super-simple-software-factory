@@ -1,0 +1,631 @@
+"""The judge for an `agy` agent's tool calls, its per-call server, and the files `agy` reads.
+
+`agy` (Google's Antigravity CLI) runs the relay (agy_hook.py) before each tool call. The relay
+sends the call to a HookServer in SSSF's process, which judges it here. The judge adds no rules
+of its own: a command meets sssf_refuse.refusal, a path meets secret_files and permissions.permitted.
+What it adds is a closed table of the tools and argument shapes it knows (ARGS). Anything else is
+denied, so a wrong guess costs a working tool, never an unchecked call.
+
+Two shapes are assumed, because the spike recorded neither:
+  * write_file and edit_file take WRITE_PATH_KEY, and optionally WRITE_CONTENT_KEY and toolSummary,
+    and no other key. A real write in another shape is denied until it is recorded; an edit that
+    carries old and new text most likely is.
+  * read_url and execute_url have no entry in ARGS, so every call to them is denied.
+grep, find and ls map to no agy tool, so an agy agent searches through run_command.
+
+A command is judged whole, because nothing in an `agy` command line is SSSF's wrapper (_command_refusal).
+A path at or under /proc or /dev, or through a symlink to there, is denied as an unknown shape: it can
+name a different file in SSSF's process than in the agent's. A symlink swapped after the verdict is
+not caught here.
+
+Any process in the wrap can connect to a call's socket and ask the judge, so a record is not proof
+that agy made the call. The server serves at most MAX_CONNECTIONS at once, each for at most the
+relay's give-up time, and denies past that. A relay that fails makes agy go on without it; commands,
+writes and edits then still meet the permission-request judge (permission_option).
+
+Imports guard modules only (tests/test_guard_imports.py).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import secrets
+import shlex
+import socket
+import stat
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Optional
+
+from . import agentsh_guard, agy_hook, permissions, secret_files, sssf_refuse
+from .guard_types import AgentConfig, SSSFConfig
+
+
+class AgyGuardError(RuntimeError):
+    pass
+
+
+HOOK_NAME = "sssf"
+HOOK_FILE = "hook/agy_hook.py"
+PYTHON = "/usr/bin/python3"
+SUN_PATH_MAX = 107
+# Each connection can buffer MAX_BYTES, so the server holds at most this many at once.
+MAX_CONNECTIONS = 16
+_SAFE = re.compile(r"[A-Za-z0-9_./-]+")
+
+WRITE_PATH_KEY = "Path"             # assumed, by analogy with read_file's Path
+WRITE_CONTENT_KEY = "Content"       # assumed: the research note says only "in rawInput"
+
+TOOL_NAMES = {"read": ("read_file",), "bash": ("run_command",), "edit": ("edit_file",),
+              "write": ("write_file",), "grep": (), "find": (), "ls": (),
+              "WebSearch": ("search_web",), "WebFetch": ("read_url", "execute_url")}
+ALWAYS = frozenset({"invoke_subagent", "send_message", "update_steps"})
+NEVER = frozenset({"call_mcp_tool"})
+
+_SUMMARY = "toolSummary"
+
+
+def _args(required, optional=()):
+    return (frozenset(required), frozenset(optional) | {_SUMMARY})
+
+
+# tool -> (required keys, optional keys). Both closed. No entry for read_url or execute_url.
+ARGS = {
+    "run_command": _args({"CommandLine"}, {"WaitMsBeforeAsync", "BypassSandbox"}),
+    "read_file": _args({"Path"}),
+    "search_web": _args({"query"}),
+    "invoke_subagent": _args({"Prompt"}, {"Role", "TypeName"}),
+    "send_message": _args({"Message", "Recipient"}),
+    "update_steps": _args({"steps"}),
+    "write_file": _args({WRITE_PATH_KEY}, {WRITE_CONTENT_KEY}),
+    "edit_file": _args({WRITE_PATH_KEY}, {WRITE_CONTENT_KEY}),
+}
+
+ALLOW_ONCE = "allow_once"
+REJECT_ONCE = "reject_once"
+KINDS = {"execute": ("run_command",), "edit": ("write_file", "edit_file"), "read": ("read_file",)}
+
+ASK = ["command(*)", "write_file(*)", "edit_file(*)", "read_url(*)", "execute_url(*)", "mcp(*)"]
+_TAIL = "Don't try it another way: do the task without it, or say in your report that the task needs it."
+
+
+def calls_root(home: Optional[str] = None) -> str:
+    return os.path.join(home or str(Path.home()), agentsh_guard.AGY_CALLS)
+
+
+def profile(home: Optional[str] = None) -> str:
+    return os.path.join(home or str(Path.home()), agentsh_guard.AGY_PROFILE)
+
+
+def hook_path(home: Optional[str] = None) -> str:
+    return os.path.join(home or str(Path.home()), agentsh_guard.AGY_BIN, HOOK_FILE)
+
+
+def allowed_tools(tools: Optional[list[str]]) -> frozenset:
+    """agy's tool names a roster `tools` list allows: ALWAYS plus the mapped ones."""
+    names = set(ALWAYS)
+    for key in (TOOL_NAMES if tools is None else tools):
+        names.update(TOOL_NAMES.get(key, ()) if isinstance(key, str) else ())
+    return frozenset(names)
+
+
+# ── the judge ────────────────────────────────────────────────────────────────
+
+@dataclass(frozen=True)
+class CallRules:
+    agent: AgentConfig
+    cfg: SSSFConfig
+    root: str                    # the repo root the agent works in, absolute
+    tools: Optional[list[str]]   # the agent's resolved tools, as AgentRequest.tools
+    refuse_rules: list           # as AgentRequest.refuse_rules: rules.refusing(...)'s output
+    secret_files: list           # as AgentRequest.secret_files: absolute paths
+
+
+@dataclass(frozen=True)
+class Verdict:
+    allow: bool
+    reason: str = ""
+
+
+def _label(name) -> str:
+    known = {n for names in TOOL_NAMES.values() for n in names} | ALWAYS | NEVER
+    if isinstance(name, str) and name in known:
+        return name
+    return json.dumps(name[:80] if isinstance(name, str) else "tool")
+
+
+def _no_tool(name) -> Verdict:
+    return Verdict(False, f"SSSF refused this {_label(name)} call: this agent may not use that tool. "
+                          f"Nothing ran. {_TAIL}")
+
+
+def _no_shape(name) -> Verdict:
+    return Verdict(False, f"SSSF refused this {_label(name)} call: SSSF doesn't know these arguments for it, "
+                          f"so it can't check them. Nothing ran. {_TAIL}")
+
+
+def _fits(name: str, args: dict) -> bool:
+    if name not in ARGS:
+        return False
+    required, optional = ARGS[name]
+    keys = set(args)
+    if not required <= keys or not keys <= (required | optional):
+        return False
+    if name == "run_command":
+        return isinstance(args["CommandLine"], str)
+    if name in ("read_file", "write_file", "edit_file"):
+        key = "Path" if name == "read_file" else WRITE_PATH_KEY
+        return isinstance(args[key], str) and bool(args[key])
+    return True
+
+
+def _absolute(given: str, root: str) -> str:
+    if "\x00" in given:
+        raise ValueError("NUL in a path")
+    return given if os.path.isabs(given) else os.path.join(root, given)
+
+
+_PER_PROCESS = ("/proc", "/dev")
+
+
+def _under_per_process(path: str) -> bool:
+    return any(path == tree or path.startswith(tree + "/") for tree in _PER_PROCESS)
+
+
+def _per_process(given: str, root: str) -> bool:
+    """True when the path, or a symlink on the way to it, is /proc, /dev or under one. Such a path
+    can name a different file in SSSF's process than in the agent's, so the judge can't check it."""
+    absolute = _absolute(given, root)
+    flat = os.path.normpath(absolute)
+    if flat.startswith("//"):
+        flat = "/" + flat.lstrip("/")
+    if _under_per_process(flat):
+        return True
+    pending = [c for c in reversed(absolute.split("/"))]
+    here, links = "/", 0
+    while pending:
+        part = pending.pop()
+        if part in ("", "."):
+            continue
+        if part == "..":
+            here = os.path.dirname(here)
+        else:
+            here = os.path.join(here, part)
+        if _under_per_process(here):
+            return True
+        if part != ".." and os.path.islink(here):
+            links += 1
+            if links > 40:
+                return True
+            try:
+                target = os.readlink(here)
+            except OSError:
+                return True
+            here = os.path.dirname(here)
+            if target.startswith("/"):
+                here = "/"
+            pending.extend(reversed(target.split("/")))
+    return False
+
+
+def _is_secret(given: str, rules_: CallRules) -> bool:
+    absolute = _absolute(given, rules_.root)
+    forms = {os.path.normpath(absolute), os.path.realpath(absolute)}
+    secrets_ = {form for f in rules_.secret_files for form in (os.path.abspath(f), os.path.realpath(f))}
+    return any(form in secrets_ or secret_files.is_default(os.path.basename(form)) for form in forms)
+
+
+def _may_write(given: str, rules_: CallRules) -> bool:
+    absolute = _absolute(given, rules_.root)
+    lexical = os.path.relpath(os.path.normpath(absolute), os.path.normpath(rules_.root))
+    resolved = os.path.relpath(os.path.realpath(absolute), os.path.realpath(rules_.root))
+    for rel in (lexical, resolved):
+        rel = Path(rel).as_posix()
+        if rel == "." or not permissions.permitted(rel, rules_.agent, rules_.cfg):
+            return False
+    return True
+
+
+def _wrapped(command: str) -> str:
+    """`command` as the eval argument of Claude Code's wrapper, so sssf_refuse searches all of it."""
+    return f"&& eval {shlex.quote(command)} < /dev/null && pwd -P"
+
+
+def _command_refusal(line: str, refuse_rules: list) -> Optional[str]:
+    """sssf_refuse's reason for the first part of `line` it refuses, or None. Nothing in an agy
+    command line is a wrapper SSSF added, so the eval text in it buys nothing."""
+    reason = sssf_refuse.refusal(line, refuse_rules)
+    if reason is None:
+        reason = sssf_refuse.refusal(_wrapped(line), refuse_rules)
+    if reason is not None:
+        return reason
+    for match in sssf_refuse.ANY_EVAL.finditer(line):
+        try:
+            argument = " ".join(shlex.split(match.group(1)))
+        except ValueError:
+            continue
+        if not argument:
+            continue
+        reason = sssf_refuse.refusal(_wrapped(argument), refuse_rules)
+        if reason is not None:
+            return reason
+    return None
+
+
+def judge(call, rules_: CallRules) -> Verdict:
+    """The verdict for a hook's `toolCall`. Never raises."""
+    name = call.get("name") if isinstance(call, dict) else None
+    try:
+        if not isinstance(call, dict) or not isinstance(name, str) or not isinstance(call.get("args"), dict):
+            return _no_shape(name)
+        args = call["args"]
+        if name in NEVER or name not in allowed_tools(rules_.tools):
+            return _no_tool(name)
+        if not _fits(name, args):
+            return _no_shape(name)
+        if name == "run_command":
+            reason = _command_refusal(args["CommandLine"], rules_.refuse_rules)
+            return Verdict(False, reason) if reason is not None else Verdict(True)
+        if name in ("read_file", "write_file", "edit_file"):
+            if _per_process(args["Path" if name == "read_file" else WRITE_PATH_KEY], rules_.root):
+                return _no_shape(name)
+        if name == "read_file":
+            if _is_secret(args["Path"], rules_):
+                return Verdict(False, f"SSSF refused this {name} call: {args['Path'][:200]} is one of this "
+                                      "repo's secret files, which SSSF keeps from agents. Nothing was read. "
+                                      f"{_TAIL}")
+            return Verdict(True)
+        if name in ("write_file", "edit_file"):
+            path = args[WRITE_PATH_KEY]
+            if not _may_write(path, rules_):
+                return Verdict(False, f"SSSF refused this {name} call: this agent may not write {path[:200]} "
+                                      "(its `writes` list and this repo's protected files decide). Nothing "
+                                      f"was written. {_TAIL}")
+        return Verdict(True)
+    except Exception:
+        return _no_shape(name)
+
+
+def permission_option(params, rules_: CallRules) -> tuple[str, Verdict]:
+    """The option id to send for a `session/request_permission`, and the verdict behind it."""
+    try:
+        call = params.get("toolCall") if isinstance(params, dict) else None
+        kind = call.get("kind") if isinstance(call, dict) else None
+        raw = call.get("rawInput") if isinstance(call, dict) else None
+        if kind not in KINDS or not isinstance(raw, dict):
+            verdict = _no_shape("tool")
+        else:
+            held = [n for n in KINDS[kind] if n in allowed_tools(rules_.tools)]
+            if not held:
+                verdict = _no_tool(KINDS[kind][0])
+            else:
+                verdict = next((v for v in (judge({"name": n, "args": raw}, rules_) for n in held) if v.allow),
+                               judge({"name": held[0], "args": raw}, rules_))
+        options = params.get("options") if isinstance(params, dict) else None
+        has_allow = isinstance(options, list) and any(
+            isinstance(o, dict) and o.get("optionId") == ALLOW_ONCE for o in options)
+        return (ALLOW_ONCE if verdict.allow and has_allow else REJECT_ONCE), verdict
+    except Exception:
+        return REJECT_ONCE, _no_shape("tool")
+
+
+# ── the server ───────────────────────────────────────────────────────────────
+
+@dataclass(frozen=True)
+class Record:
+    source: str                  # "hook" or "permission"
+    conversation_id: str
+    name: str
+    args: dict
+    allow: bool
+    reason: str
+
+
+class HookServer:
+    """One call's judge, listening on <calls root>/<session id>/hook.sock. SSSF's process makes the
+    folder and the socket, outside the wrap; nothing in the folder is the agent's."""
+
+    def __init__(self, calls_root_: str, session_id: str, rules_: CallRules):
+        self.calls_root = calls_root_
+        self.session_id = session_id
+        self.rules = rules_
+        self.folder = os.path.join(calls_root_, session_id) if isinstance(calls_root_, str) and isinstance(session_id, str) else ""
+        self.path = os.path.join(self.folder, agy_hook.SOCKET_NAME)
+        self._records: list[Record] = []
+        self._lock = threading.Lock()
+        self._listener: Optional[socket.socket] = None
+        self._thread: Optional[threading.Thread] = None
+        self._stop = threading.Event()
+        self._made = False
+        self._closed = False
+        self._active = 0
+
+    def __enter__(self) -> "HookServer":
+        return self.start()
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+    def start(self) -> "HookServer":
+        if not isinstance(self.session_id, str) or not agy_hook.SESSION_ID.match(self.session_id):
+            raise AgyGuardError(f"{self.session_id!r} is not a session id the hook accepts")
+        if not os.path.isabs(self.calls_root):
+            raise AgyGuardError(f"the calls root {self.calls_root} is not an absolute path")
+        os.makedirs(self.calls_root, mode=0o700, exist_ok=True)
+        info = os.lstat(self.calls_root)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+            raise AgyGuardError(f"{self.calls_root} is not a folder of yours (a link, a file or another user's)")
+        try:
+            os.mkdir(self.folder, 0o700)
+        except FileExistsError:
+            raise AgyGuardError(f"{self.folder} exists already; SSSF reuses nothing there") from None
+        self._made = True
+        try:
+            if len(os.fsencode(self.path)) > SUN_PATH_MAX:
+                raise AgyGuardError(f"the socket path {self.path} is over the {SUN_PATH_MAX}-byte limit "
+                                    "of a Unix socket path")
+            listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self._listener = listener
+            listener.bind(self.path)
+            os.chmod(self.path, 0o600)
+            listener.listen(16)
+            listener.settimeout(0.2)
+            self._thread = threading.Thread(target=self._accept_loop, daemon=True)
+            self._thread.start()
+        except BaseException:
+            self._undo()
+            raise
+        return self
+
+    def _undo(self) -> None:
+        if self._listener is not None:
+            try:
+                self._listener.close()
+            except OSError:
+                pass
+        try:
+            if stat.S_ISSOCK(os.lstat(self.path).st_mode):
+                os.unlink(self.path)
+        except OSError:
+            pass
+        try:
+            os.rmdir(self.folder)
+        except OSError:
+            pass
+        self._made = False
+
+    def _accept_loop(self) -> None:
+        listener = self._listener
+        while not self._stop.is_set():
+            try:
+                conn, _ = listener.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            self._take(conn)
+
+    def _take(self, conn: socket.socket) -> None:
+        """Serve `conn` on its own thread, or deny it straight away when MAX_CONNECTIONS are active."""
+        with self._lock:
+            over = self._active >= MAX_CONNECTIONS
+            if not over:
+                self._active += 1
+        if over:
+            try:
+                conn.settimeout(0.2)
+                conn.sendall(agy_hook.deny().encode())
+            except OSError:
+                pass
+            try:
+                conn.close()
+            except OSError:
+                pass
+            return
+        try:
+            threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
+        except BaseException:
+            with self._lock:
+                self._active -= 1
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def _serve(self, conn: socket.socket) -> None:
+        try:
+            with conn:
+                deadline = time.monotonic() + agy_hook.GIVE_UP_SECONDS
+                chunks, size = [], 0
+                while size <= agy_hook.MAX_BYTES:
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        return
+                    conn.settimeout(left)
+                    chunk = conn.recv(65536)
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                    size += len(chunk)
+                conn.settimeout(max(deadline - time.monotonic(), 0.1))
+                conn.sendall(self.answer(b"".join(chunks)))
+        except Exception:
+            pass
+        finally:
+            with self._lock:
+                self._active -= 1
+
+    def _record(self, source: str, conversation_id, name, args, verdict: Verdict) -> None:
+        with self._lock:
+            self._records.append(Record(source, conversation_id if isinstance(conversation_id, str) else "",
+                                        name if isinstance(name, str) else "",
+                                        args if isinstance(args, dict) else {}, verdict.allow, verdict.reason))
+
+    def answer(self, raw: bytes) -> bytes:
+        """The reply bytes for one hook input. A pure function of the bytes and the rules."""
+        payload = None
+        if len(raw) <= agy_hook.MAX_BYTES:
+            try:
+                payload = json.loads(raw.decode("utf-8"))
+            except ValueError:
+                payload = None
+        if not isinstance(payload, dict) or payload.get("rootConversationId") != self.session_id:
+            verdict = _no_shape("tool")
+            self._record("hook", "", "", {}, verdict)
+        else:
+            call = payload.get("toolCall")
+            verdict = judge(call, self.rules)
+            self._record("hook", payload.get("conversationId"), call.get("name") if isinstance(call, dict) else "",
+                         call.get("args") if isinstance(call, dict) else {}, verdict)
+        reply = {"decision": "allow"} if verdict.allow else {"decision": "deny", "reason": verdict.reason}
+        return json.dumps(reply).encode()
+
+    def permission(self, params: dict) -> str:
+        option, verdict = permission_option(params, self.rules)
+        call = params.get("toolCall") if isinstance(params, dict) else None
+        raw = call.get("rawInput") if isinstance(call, dict) else {}
+        kind = call.get("kind") if isinstance(call, dict) else ""
+        self._record("permission", "", kind, raw, verdict)
+        return option
+
+    def records(self) -> list[Record]:
+        with self._lock:
+            return list(self._records)
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self._stop.set()
+        if self._listener is not None:
+            try:
+                self._listener.close()
+            except OSError:
+                pass
+        if self._thread is not None:
+            self._thread.join(1)
+        if not self._made:
+            return
+        try:
+            if stat.S_ISSOCK(os.lstat(self.path).st_mode):
+                os.unlink(self.path)
+        except OSError:
+            pass
+        try:
+            os.rmdir(self.folder)
+        except FileNotFoundError:
+            pass
+        except OSError as error:
+            raise AgyGuardError(f"{self.folder} holds something SSSF didn't make ({error}); nothing there "
+                                "is SSSF's, so stop and look at it") from None
+
+
+# ── the files agy reads ──────────────────────────────────────────────────────
+
+def _replace(path: str, data: bytes, mode: int) -> None:
+    """The one way this module writes a file: a new file beside `path`, renamed into place."""
+    folder, name = os.path.split(path)
+    tmp = os.path.join(folder, f".{name}.{secrets.token_hex(8)}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _folder(path: str, mode: int) -> None:
+    os.makedirs(path, mode=mode, exist_ok=True)
+    if not stat.S_ISDIR(os.lstat(path).st_mode):
+        raise AgyGuardError(f"{path} is a link or a file, not a folder")
+
+
+def hook_command(hook: str, calls: str) -> str:
+    for path in (hook, calls):
+        if not os.path.isabs(path) or not _SAFE.fullmatch(path):
+            raise AgyGuardError(f"{path} is not an absolute path of plain characters; agy's way of splitting "
+                                "a hook command isn't recorded, so SSSF doesn't quote one")
+    return f"{PYTHON} -I {hook} {calls}"
+
+
+def _read_settings(path: str) -> dict:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return {}
+    except OSError as error:
+        raise AgyGuardError(f"can't read {path} ({error}); it was left as it is") from None
+    try:
+        with os.fdopen(fd, "rb") as handle:
+            data = json.loads(handle.read().decode("utf-8"))
+    except (ValueError, OSError):
+        raise AgyGuardError(f"{path} is not JSON; it was left as it is") from None
+    if not isinstance(data, dict):
+        raise AgyGuardError(f"{path} is not a JSON object; it was left as it is")
+    return data
+
+
+def write_profile(profile_: str, hook: str, calls: str) -> None:
+    """hooks.json whole, and settings.json merged, in agy's profile. Each is a new file renamed in."""
+    command = hook_command(hook, calls)
+    gemini = os.path.join(profile_, ".gemini")
+    config = os.path.join(gemini, "config")
+    cli = os.path.join(gemini, "antigravity-cli")
+    for folder in (gemini, config, cli):
+        _folder(folder, 0o700)
+    settings_path = os.path.join(cli, "settings.json")
+    settings = _read_settings(settings_path)
+    settings.update({"telemetryEnabled": False, "enableTerminalSandbox": False,
+                     "agentMode": "", "toolPermission": "request-review"})
+    permissions_ = settings.get("permissions")
+    permissions_ = dict(permissions_) if isinstance(permissions_, dict) else {}
+    permissions_.update({"ask": list(ASK), "deny": [], "allow": []})
+    settings["permissions"] = permissions_
+    hooks = {HOOK_NAME: {"PreToolUse": [{"matcher": "*", "hooks": [
+        {"type": "command", "command": command, "timeout": agy_hook.HOOK_TIMEOUT}]}]}}
+    _replace(os.path.join(config, "hooks.json"), json.dumps(hooks, indent=2).encode(), 0o600)
+    _replace(settings_path, json.dumps(settings, indent=2).encode(), 0o600)
+
+
+def _source() -> bytes:
+    return Path(agy_hook.__file__).read_bytes()
+
+
+def _is_current(dest: str) -> bool:
+    try:
+        info = os.lstat(dest)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            return False
+        return Path(dest).read_bytes() == _source()
+    except OSError:
+        return False
+
+
+def install_hook(dest: Optional[str] = None) -> str:
+    dest = dest or hook_path()
+    _folder(os.path.dirname(dest), 0o755)
+    try:
+        if stat.S_ISDIR(os.lstat(dest).st_mode):
+            raise AgyGuardError(f"{dest} is a folder")
+    except FileNotFoundError:
+        pass
+    if not _is_current(dest):
+        _replace(dest, _source(), 0o444)
+    return dest
+
+
+def check_hook(dest: Optional[str] = None) -> None:
+    dest = dest or hook_path()
+    if not _is_current(dest):
+        raise AgyGuardError(f"{dest} is not the relay SSSF installed (changed, linked or not a plain file)")

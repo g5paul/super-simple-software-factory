@@ -137,12 +137,20 @@
       "source": "adws/adw_modules/agents.py"
     },
     "adws/adw_modules/agentsh_guard.py": {
-      "sha256": "92e8bd805def154dc18c0e0d9cc8fa787554cfc5d5d7bacc105ea760b84f168a",
+      "sha256": "872f8dd3bb88dd569e87e0fbb4d184c07fab2c05ee84c2f6e492497348da8c33",
       "source": "adws/adw_modules/agentsh_guard.py"
     },
     "adws/adw_modules/agentsh_sssf.yaml": {
       "sha256": "c9fdd535c0dc006df9382b004f6bae8f0b099305f1dd7a0ae4937f60c819bc1e",
       "source": "adws/adw_modules/agentsh_sssf.yaml"
+    },
+    "adws/adw_modules/agy_guard.py": {
+      "sha256": "5044da44d9bb4f4ab4587989359ff182bcba838ec3996675ccaa758a88974cea",
+      "source": "adws/adw_modules/agy_guard.py"
+    },
+    "adws/adw_modules/agy_hook.py": {
+      "sha256": "54310f17ad75c9a82a9b4f722d4025510be4d78714805cee01d4929929d9cf7b",
+      "source": "adws/adw_modules/agy_hook.py"
     },
     "adws/adw_modules/budget.py": {
       "sha256": "f7d9d726e372a547a5f31a9b231aa8acf133fa15c45e9743bad5b3007a4b146d",
@@ -369,5 +377,5 @@
       "source": "justfile"
     }
   },
-  "skill": "3306b3e"
+  "skill": "b32f6b4"
 }

@@ -1233,6 +1233,18 @@ The first spec review blocked once: the threat model covered only the hub under 
 
 The first prune at 2 hours ran at 16:40, in a gap between the run's agent calls. It deleted 5.2 million rows, and `audit_bytes` fell from 3.68 GB to 1.25 GB, so the old `.6` to `.10` files are gone. The store file stays near 11 GB, since freed pages are reused rather than returned.
 
+### The Unix socket build, 2026-12-11
+
+In ptrace mode agentsh judged a connect, bind or datagram send to a Unix socket with the network rules, so a policy's `unix_socket_rules` were never read. The agy hook relay from guard runs d99ffd43 and fd91390e connects to a socket in its call folder, so it needs them ([the hook transport](agy-driver.md#the-hook-transport)). The agentsh session's run ae304995 made ptrace mode judge Unix sockets with `unix_socket_rules`: connect as `connect`, bind as `bind`, `sendto` and `sendmsg` as `sendto`. Only an explicit allow passes, and a policy with no Unix rules denies them all as `default-deny-unix`. Before the engine sees a path, the handler refuses one with a `..` component (`unix-path-dotdot`) or a relative one (`unix-path-relative`) and cleans the rest, because the engine's `*` matches `.` and `..`. The event stays `ptrace_network`, with the Unix rule's name, `family: unix` and `unix_operation`. TCP, UDP and DNS are unchanged.
+
+`export/ae304995` is `sssf/links-listing` with the bind fix from run 3c724f0e (73f29e22, e21fc6aa) and this change (f04de696). Its `test` and `vet` checks fail on `sssf/links-listing`'s own gaps, the `ocsf` test and the postgres vet, as `export/3c724f0e` does alone.
+
+| Build | Version | sha256 | Folder |
+|---|---|---|---|
+| `export/ae304995` at `f04de696`. Built three times with the same bytes, in `golang:1.25.4-bookworm` under podman, CGO on, linked to libseccomp (`build.sh` in the folder) | `0.20.6-dev.fork+f04de696` | `4a47b236eb7b02558c081bd9222657d8a8c7bea57518198ec924ce64ccc3ab00` | `~/.local/share/agentsh-builds/unix-sockets/out1/` |
+
+Not installed. The bind fix comes with it, and SSSF's policies have no bind rule, so every bind is refused once it's installed. Before the engineer installs it, a guard run pins `PINNED_SHA256` to it, decides whether any roster needs a bind rule, and checks the `agy` policy's socket rule against the handler's path rules. Then a smoke run in sssf-sandbox.
+
 ### Status on 2026-11-09: published, opt-in
 
 The default stays `local_guard: text`, in the template and in `config.md`, so publishing the hub changes no repo's guard. A repo turns agentsh on itself, with `local_guard: agentsh` and the engineer's sudo install. Two repos have: the hub since dd07d8f, and sssf-sandbox. Both are Python with Claude Code rosters. Projects update from the local hub, not the fork, so they're one `sssf-update` from this code either way, and still on the text guard after it.

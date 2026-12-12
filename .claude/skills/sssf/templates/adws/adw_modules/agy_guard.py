@@ -56,6 +56,11 @@ class AgyGuardError(RuntimeError):
 
 AGY_VERSION = "1.5.28"
 AGY_SHA256 = "ac7c7ffdd49aad6a38cf7c71177782c29d2e8d6d7c7508951ba8674cca3dfb16"
+AGY_URL = "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.28-5974023193100288/linux-x64/cli_linux_x64.tar.gz"
+# The tarball member that is the binary, matched on its base name. UNCONFIRMED: `just agy-install` refuses
+# and lists the archive's plain files when no member, or more than one, has this base name.
+AGY_MEMBER = "antigravity"
+# A version change moves AGY_VERSION, AGY_SHA256, AGY_URL and AGY_MEMBER together, in one guard run.
 BINARY_NAME = "antigravity"
 SIGN_IN = ".gemini/antigravity-cli/antigravity-oauth-token"
 

@@ -7,6 +7,10 @@ end-to-end stop-rule and binding rows among them. Each has a twin that needs no 
 `_Call` on a stand-in server), which runs anywhere, as do the permission requests. The pairing and binding rules are also tested
 directly on `_Call` with a stand-in server, which needs no socket.
 
+A stop record read late (when agy's output ends, or after the prompt's answer) still stops the run: two
+tests through the relay are `host_only`, four twins add the record by calling the server's own answer()
+and run anywhere.
+
 No test runs a program named gh, and none reaches Google.
 
 Run from the skill root:
@@ -813,3 +817,96 @@ def test_a_call_reported_completed_twice_with_one_record_stops_the_run(world):
                            report=["pending", "in_progress", "completed", "completed"])])
     with pytest.raises(agent_agy.AgyHookMissed):
         world.run()
+
+
+# ── a stop record read late ──────────────────────────────────────────────────
+# The record sits in the server when agy's output ends, or lands after the prompt's answer. The run
+# must still stop. Through the relay the cases are host_only; the twins add the record by calling the
+# server's own answer(), with the bytes a relay would send, and run anywhere.
+
+def subagent_payload(world, command):
+    return json.dumps({"conversationId": SESSION + "-sub", "rootConversationId": SESSION, "cwd": str(world.root),
+                       "hookEventName": "PreToolUse",
+                       "toolCall": {"name": "run_command", "args": {"CommandLine": command}}}).encode()
+
+
+def parent_payload(world, command):
+    return json.dumps({"conversationId": SESSION, "rootConversationId": SESSION, "cwd": str(world.root),
+                       "hookEventName": "PreToolUse",
+                       "toolCall": {"name": "run_command", "args": {"CommandLine": command}}}).encode()
+
+
+def keep_servers(world, monkeypatch, on_close=None):
+    """Patch HookServer with a subclass that keeps each instance; on_close(server) runs before the real close."""
+    kept = []
+    real = agy_guard.HookServer
+
+    class Kept(real):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            kept.append(self)
+
+        def close(self):
+            if on_close is not None and not self._closed:
+                on_close(self)
+            super().close()
+
+    monkeypatch.setattr(agy_guard, "HookServer", Kept)
+    return kept
+
+
+@pytest.mark.host_only
+def test_a_stop_record_held_when_agys_output_ends_stops_the_run(world):
+    stop = only_breach(world, [hooked("run_command", {"CommandLine": "deploy prod"}, subagent=True), {"die": True}])
+    assert stop.refusals == 1
+
+
+@pytest.mark.host_only
+def test_a_stop_record_after_the_prompts_answer_stops_the_run(world):
+    only_breach(world, [end(after=[{"silent": 0.3}, hooked("run_command", {"CommandLine": "deploy prod"},
+                                                           subagent=True)])])
+
+
+def test_a_stop_record_held_when_output_ends_stops_the_run_without_a_socket(world, monkeypatch):
+    import threading
+    import time
+    kept = keep_servers(world, monkeypatch)
+    world.scenario([{"silent": 1}, {"die": True}])
+
+    def add_late():
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            if kept and any(m.get("method") == "session/prompt" for m in world.log()):
+                kept[0].answer(subagent_payload(world, "deploy prod"))
+                return
+            time.sleep(0.02)
+
+    thread = threading.Thread(target=add_late, daemon=True)
+    thread.start()
+    with pytest.raises(rules.RuleBreach) as caught:
+        world.run(forward=True, enforced=STOP_ONLY)
+    thread.join(5)
+    assert caught.value.rule == "no deploys" and caught.value.refusals == 1 and caught.value.partial is not None
+
+
+def test_a_stop_record_added_before_the_server_closes_stops_the_run(world, monkeypatch):
+    keep_servers(world, monkeypatch, lambda server: server.answer(subagent_payload(world, "deploy prod")))
+    world.scenario([end()])
+    with pytest.raises(rules.RuleBreach) as caught:
+        world.run(forward=True, enforced=STOP_ONLY)
+    assert caught.value.rule == "no deploys" and caught.value.partial is not None
+
+
+def test_a_refuse_record_read_late_is_sent_and_counted(world, monkeypatch):
+    keep_servers(world, monkeypatch, lambda server: server.answer(parent_payload(world, "rm -rf x")))
+    world.scenario([end()])
+    world.run(forward=True)
+    assert len(world.refused()) == 1 and world.tally.total == 1
+
+
+def test_a_stop_record_read_late_wins_over_an_ordinary_error(world, monkeypatch):
+    keep_servers(world, monkeypatch, lambda server: server.answer(subagent_payload(world, "deploy prod")))
+    world.scenario([end(error="boom")])
+    with pytest.raises(rules.RuleBreach) as caught:
+        world.run(forward=True, enforced=STOP_ONLY)
+    assert isinstance(caught.value.__cause__, RuntimeError) and "boom" in str(caught.value.__cause__)

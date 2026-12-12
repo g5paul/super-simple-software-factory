@@ -23,7 +23,7 @@ SKILL = Path(__file__).resolve().parent.parent
 JUST = shutil.which("just")
 pytestmark = pytest.mark.skipif(not JUST, reason="just isn't installed")
 
-RECIPES = ["container", "e2b-template", "agentsh-install"]
+RECIPES = ["container", "e2b-template", "agentsh-install", "agy-install", "agy-login", "agy-smoke"]
 
 
 def stand_in(path: Path) -> None:
@@ -79,6 +79,20 @@ def test_recipe_refuses_inside_a_run(tmp_path, recipe):
     assert len(lines) == 1, done.stderr
     assert "engineer's to run" in lines[0] and "outside an SSSF run" in lines[0]
     assert calls(tmp_path) == []
+
+
+@pytest.mark.parametrize("recipe", ["agy-install", "agy-login", "agy-smoke"])
+def test_the_agy_recipes_run_their_script_isolated_with_the_scripts_own_dependencies(recipe):
+    """`python -I` doesn't read inline metadata, so the recipe's --with list must equal the script's block."""
+    import re
+    text = (SKILL / "templates" / "justfile").read_text()
+    body = text.split(f"\n{recipe}", 1)[1].split("\n\n", 1)[0]
+    script = recipe.replace("-", "_")
+    assert f"python -I .claude/skills/sssf/scripts/{script}.py" in body
+    withs = set(re.findall(r"--with (\S+)", body))
+    meta = (SKILL / "scripts" / f"{script}.py").read_text()
+    deps = set(re.findall(r'"([^"]+)"', re.search(r"dependencies = \[(.*?)\]", meta).group(1)))
+    assert withs == deps
 
 
 # host_only, the error names the sandbox: runs a just recipe that writes where agentsh denies.

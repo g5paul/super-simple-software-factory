@@ -18,7 +18,8 @@ The dashboard's token counts for `agy` calls are a separate run, not this one.
    - The fix: read the records on the end-of-output path, and once more after the server closes. A stop record found either way ends `run()` with the `RuleBreach`, and a refuse record is counted and traced as usual.
 2. **`agent_agy` joins the import test.**
    - Add `agent_agy` to `tests/test_guard_imports.py`'s `GUARD`. Its `WIRING` entry is the non-guard modules it imports, today `account`, `session_files` and `silence`, as `agent_pi`'s is.
-   - Nothing else in that test changes. After the merge the engineer adds `agent_agy.py` to the hub's protected lists, which the hub's path test allows only once the import test names it.
+   - Nothing else in that test changes.
+   - The hub side is already done on this run's branch: `agent_agy.py` and its stand-in forms are in `protected_files` and the guard builder's `writes`, and in `adws/tests/test_guard_paths.py` and `GUARD_MODULES`. So `test_guard_paths.py::test_the_import_test_names_the_same_guard_modules_as_this_list` fails on this branch until `GUARD` names `agent_agy`, and passes once it does. Run c9be9440 stopped because those hub files were outside its writes.
 3. **`just agy-install`.**
    - A recipe in `templates/justfile` that calls a new `scripts/agy_install.py`, run with `python3 -I`, the way `agentsh-install` runs its script.
    - It refuses inside an SSSF run (`SSSF_ADW_ID` set), as `agentsh-install` does.
@@ -28,6 +29,7 @@ The dashboard's token counts for `agy` calls are a separate run, not this one.
    - It installs the binary to `agy_guard.binary_path()`, readable and executable but not writable.
    - It is safe to run twice: if the installed binary already matches, it says so and changes nothing.
    - The URL lives in one constant beside `AGY_VERSION`, so a version change is one guard run.
+   - Like every script a recipe launches, each new script under `scripts/` carries the metadata block `tests/test_launcher_no_project.py` checks for.
 4. **`just agy-login`.**
    - A recipe that signs the pinned binary into SSSF's own profile (`agy_guard.profile()`, decision 6), interactively, in the engineer's terminal.
    - It refuses inside an SSSF run.
@@ -73,7 +75,7 @@ Keep the Claude Code and pi policies byte for byte as on `8222c0d`. Leave `sssf_
 
 **Red on `8222c0d` and green after:**
 - Through `agent_agy.run` and the fake agy, a stop record that the server holds when agy's output ends makes `run` raise `RuleBreach`. So does one that arrives after the prompt's answer, before the server closes.
-- `tests/test_guard_imports.py`'s `GUARD` names `agent_agy`, and the import test passes.
+- `tests/test_guard_imports.py`'s `GUARD` names `agent_agy`, the import test passes, and so does the hub's `test_guard_paths.py`.
 - `agy_install.py`:
   - installs a matching binary to `binary_path()` without write permission
   - refuses a mismatched one and leaves nothing at `binary_path()`

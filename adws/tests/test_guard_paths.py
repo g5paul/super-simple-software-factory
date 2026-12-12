@@ -40,6 +40,7 @@ LISTED = [
     MODULES + "agentsh_guard.py",
     MODULES + "agy_guard.py",
     MODULES + "agy_hook.py",
+    MODULES + "agent_agy.py",
     MODULES + "agentsh_sssf.yaml",
     SKILL + "scripts/agentsh_install.py",
     TESTS + "test_rules.py",
@@ -136,9 +137,9 @@ def ok(path: str, name: str) -> bool:
     return permissions.permitted(path, agent(name), CFG)
 
 
-def test_the_list_has_120_entries_and_each_exists_in_the_hub_unless_it_guards_a_new_file():
-    assert len(PY_GUARDS) == 17
-    assert len(LISTED) == 120 and len(set(LISTED)) == 120
+def test_the_list_has_124_entries_and_each_exists_in_the_hub_unless_it_guards_a_new_file():
+    assert len(PY_GUARDS) == 18
+    assert len(LISTED) == 124 and len(set(LISTED)) == 124
     for entry in LISTED:
         if entry.endswith(".*"):
             # Each stand-in glob matches only the listed .py (the empty __init__.py for __init__.*).

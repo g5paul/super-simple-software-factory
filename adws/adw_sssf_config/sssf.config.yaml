@@ -71,6 +71,7 @@ defaults:
     - .claude/skills/sssf/templates/adws/adw_modules/agentsh_guard.py
     - .claude/skills/sssf/templates/adws/adw_modules/agy_guard.py
     - .claude/skills/sssf/templates/adws/adw_modules/agy_hook.py
+    - .claude/skills/sssf/templates/adws/adw_modules/agent_agy.py
     - .claude/skills/sssf/templates/adws/adw_modules/agentsh_sssf.yaml
     - .claude/skills/sssf/scripts/agentsh_install.py
     - .claude/skills/sssf/tests/test_rules.py
@@ -170,6 +171,9 @@ defaults:
     - .claude/skills/sssf/templates/adws/adw_modules/agy_hook
     - .claude/skills/sssf/templates/adws/adw_modules/agy_hook/
     - .claude/skills/sssf/templates/adws/adw_modules/agy_hook.*
+    - .claude/skills/sssf/templates/adws/adw_modules/agent_agy
+    - .claude/skills/sssf/templates/adws/adw_modules/agent_agy/
+    - .claude/skills/sssf/templates/adws/adw_modules/agent_agy.*
     - .claude/skills/sssf/templates/adws/adw_modules/checkout
     - .claude/skills/sssf/templates/adws/adw_modules/checkout/
     - .claude/skills/sssf/templates/adws/adw_modules/checkout.*
@@ -378,6 +382,7 @@ agents:
       - .claude/skills/sssf/templates/adws/adw_modules/agentsh_guard.py
       - .claude/skills/sssf/templates/adws/adw_modules/agy_guard.py
       - .claude/skills/sssf/templates/adws/adw_modules/agy_hook.py
+      - .claude/skills/sssf/templates/adws/adw_modules/agent_agy.py
       - .claude/skills/sssf/templates/adws/adw_modules/agentsh_sssf.yaml
       - .claude/skills/sssf/scripts/agentsh_install.py
       - .claude/skills/sssf/tests/test_rules.py
@@ -463,6 +468,9 @@ agents:
       - .claude/skills/sssf/templates/adws/adw_modules/agy_hook
       - .claude/skills/sssf/templates/adws/adw_modules/agy_hook/
       - .claude/skills/sssf/templates/adws/adw_modules/agy_hook.*
+      - .claude/skills/sssf/templates/adws/adw_modules/agent_agy
+      - .claude/skills/sssf/templates/adws/adw_modules/agent_agy/
+      - .claude/skills/sssf/templates/adws/adw_modules/agent_agy.*
       - .claude/skills/sssf/templates/adws/adw_modules/checkout
       - .claude/skills/sssf/templates/adws/adw_modules/checkout/
       - .claude/skills/sssf/templates/adws/adw_modules/checkout.*

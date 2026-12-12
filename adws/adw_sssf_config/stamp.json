@@ -137,7 +137,7 @@
       "source": "adws/adw_modules/agents.py"
     },
     "adws/adw_modules/agentsh_guard.py": {
-      "sha256": "872f8dd3bb88dd569e87e0fbb4d184c07fab2c05ee84c2f6e492497348da8c33",
+      "sha256": "3e99b1bcc96cd96a81568dbc36dd3d21f7df71d598a2e940dc3bc475d1b82f35",
       "source": "adws/adw_modules/agentsh_guard.py"
     },
     "adws/adw_modules/agentsh_sssf.yaml": {
@@ -377,5 +377,5 @@
       "source": "justfile"
     }
   },
-  "skill": "b32f6b4"
+  "skill": "f001f02"
 }

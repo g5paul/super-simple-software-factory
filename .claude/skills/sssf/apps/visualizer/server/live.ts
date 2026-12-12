@@ -3,6 +3,7 @@
  * (parallel-worktree-runs decisions 66 to 72). The same rows and the same
  * liveness test as worktree.py's live_spend, so the gauge and check_live
  * agree, except that a call still in flight counts only once it ends.
+ * Dollars only: subscription (agy) calls are left out of `spent`.
  */
 import { hostname } from "node:os";
 import type { LiveSpend } from "../shared/types.ts";
@@ -15,6 +16,8 @@ export interface LiveRow {
   host: string | null;
   status: string | null;
   cost: number;
+  /** agent_end calls on a subscription harness (agy) since the process started; absent in old traces. */
+  subscription_calls?: number;
 }
 
 /** worktree.py's _alive: a pid that exists, even one we may not signal. */
@@ -35,10 +38,13 @@ export function readLiveCap(root: string): number | null {
 export function liveSpend(rows: LiveRow[], cap: number | null,
                           alive: (pid: number) => boolean = pidAlive, here: string = hostname()): LiveSpend {
   const spent = new Map<string, number>();
+  const onSub = new Set<string>();
   for (const row of rows) {
     const live = row.pid && (row.host || here) === here ? alive(row.pid) : row.status === "running";
-    if (live) spent.set(row.adw_id, Math.max(spent.get(row.adw_id) ?? 0, row.cost));
+    if (!live) continue;
+    spent.set(row.adw_id, Math.max(spent.get(row.adw_id) ?? 0, row.cost));
+    if ((row.subscription_calls ?? 0) > 0) onSub.add(row.adw_id);
   }
-  const runs = [...spent].map(([adw_id, cost]) => ({ adw_id, cost })).sort((a, b) => b.cost - a.cost);
+  const runs = [...spent].map(([adw_id, cost]) => (onSub.has(adw_id) ? { adw_id, cost, subscription: true as const } : { adw_id, cost })).sort((a, b) => b.cost - a.cost);
   return { spent: runs.reduce((sum, r) => sum + r.cost, 0), cap, runs };
 }

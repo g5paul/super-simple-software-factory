@@ -220,3 +220,23 @@ test("an agent whose leftovers were stopped is listed, in order", () => {
   ]);
   expect(leftovers([])).toEqual([]);
 });
+
+test("a ticket built by an agy agent has no dollars and its subscription tokens; a Claude Code ticket keeps its cost", () => {
+  const phases = [phase("t01_build", "success"), phase("t03_build", "success")];
+  const agyUsage = { input_tokens: 100000, output_tokens: 50000, cache_read_tokens: 120000, cache_write_tokens: 10000, reasoning_tokens: 30000, total_tokens: 310000 };
+  const events = [
+    ev("agent_start", "builder", { coding_agent: "agy", model: "gemini-4-neon" }, phases[0].phase_id),
+    ev("agent_end", "builder", { cost: 0, usage: agyUsage }, phases[0].phase_id),
+    ev("agent_start", "builder", { coding_agent: "claude_code", model: "claude-sonnet-5-5" }, phases[1].phase_id),
+    ev("agent_end", "builder", { cost: 1.24 }, phases[1].phase_id),
+  ];
+  const run = ticketRun([listing, ...events], phases);
+  const row = (n: string) => run!.tickets.find((t) => t.number === n)!;
+  expect(row("01").status).toBe("done_before");
+  expect(row("03").cost).toBe(1.24);
+  expect("subscription_tokens" in row("03")).toBe(false);
+  const agyListing = ev("log", "tickets", { feature: "f", folder: "x", tickets: [{ number: "01", title: "A", path: "p", done: false }] });
+  const agyRun = ticketRun([agyListing, ...events.slice(0, 2)], phases);
+  expect(agyRun!.tickets[0].cost).toBe(0);
+  expect(agyRun!.tickets[0].subscription_tokens).toBe(310000);
+});

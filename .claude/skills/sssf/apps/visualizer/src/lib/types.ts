@@ -10,6 +10,7 @@ export type {
   SessionSummary,
   SessionUsage,
   SessionDetail,
+  SubscriptionUse,
   PlanWindowSpend,
   ChatGptPlan,
   ChatGptLimits,

@@ -15,6 +15,7 @@ import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { SANDBOX_EVENTS, caps, leftovers, sandbox, stopReason, ticketRun, worktree, type RunEvent } from "./runview.ts";
+import { SUBSCRIPTION_AGENTS } from "../shared/harness.ts";
 import { runTrial, type AttemptRow } from "./trials.ts";
 import type {
   AgentSession,
@@ -30,6 +31,7 @@ import type {
   SessionDetail,
   SessionSummary,
   SessionUsage,
+  SubscriptionUse,
   TrialView,
 } from "../shared/types.ts";
 
@@ -38,6 +40,13 @@ const MAX_LIMIT = 1000;
 /** The events runview.worktree reads: where a run worked, and how its branch ended. */
 const WORKTREE_EVENTS = "'worktree', 'worktree_merged', 'worktree_discarded'";
 const DEFAULT_LIMIT = 500;
+/** The coding_agent of the agent_start a call (alias e) belongs to: the latest earlier one of its run and agent. */
+const CALL_AGENT = `(SELECT json_extract(st.payload_json, '$.coding_agent') FROM events st
+   WHERE st.adw_id = e.adw_id AND st.name = e.name AND st.type = 'agent_start' AND st.rowid < e.rowid
+   ORDER BY st.rowid DESC LIMIT 1)`;
+const SUBSCRIPTION_SQL = SUBSCRIPTION_AGENTS.map((a) => `'${a}'`).join(", ");   // constants, never input
+/** True for a priced call; a call with no agent_start, or one without coding_agent, is priced. */
+const PRICED = `coalesce(${CALL_AGENT}, '') NOT IN (${SUBSCRIPTION_SQL})`;
 
 /**
  * Resolve the db path: --db arg wins, then SSSF_DB, then <cwd>/adws/adw_data/sssf.db.
@@ -270,18 +279,20 @@ export class SssfDb {
     // dots are colored per agent — without this it would be one request per card.
     const agentsByAdw = this.agentsFor(ids);
     const worktreeByAdw = this.worktreesFor(ids);
+    const subscriptionByAdw = this.subscriptionFor(ids);
 
     const summaries: SessionSummary[] = [];
     for (const session of rows) {
       const phases = byAdw.get(session.adw_id) ?? [];
-      summaries.push(
-        Object.assign(session, {
-          phases,
-          phase_count: phases.length,
-          agents: agentsByAdw.get(session.adw_id) ?? [],
-          worktree: worktreeByAdw.get(session.adw_id) ?? null,
-        }),
-      );
+      const summary: SessionSummary = Object.assign(session, {
+        phases,
+        phase_count: phases.length,
+        agents: agentsByAdw.get(session.adw_id) ?? [],
+        worktree: worktreeByAdw.get(session.adw_id) ?? null,
+      });
+      const subscription = subscriptionByAdw.get(session.adw_id);
+      if (subscription) summary.subscription = subscription;
+      summaries.push(summary);
     }
     return summaries;
   }
@@ -377,7 +388,7 @@ export class SssfDb {
       append(row.adw_id, {
         adw_id: row.adw_id,
         agent: row.agent,
-        coding_agent: null,
+        coding_agent: payload.coding_agent ?? null,
         model: payload.model ?? null,
         session_id: payload.session_id ?? null,
         color: payload.color ?? null,
@@ -398,7 +409,7 @@ export class SssfDb {
 
     const phases = this.phases(adwId);
     const events = this.runEvents(adwId);
-    return {
+    const detail: SessionDetail = {
       session,
       caps: caps(events),
       stop: stopReason(events, phases, session.status),
@@ -411,6 +422,36 @@ export class SssfDb {
       phases,
       agents: this.agentSessions(adwId),
     };
+    const subscription = this.subscriptionFor([adwId]).get(adwId);
+    if (subscription) detail.subscription = subscription;
+    return detail;
+  }
+
+  /** Each run's calls on a subscription harness (agy). A run with none has no entry. */
+  subscriptionFor(adwIds: string[]): Map<string, SubscriptionUse> {
+    const out = new Map<string, SubscriptionUse>();
+    if (adwIds.length === 0 || !this.hasColumn("events", "name")) return out;
+    try {
+      const placeholders = adwIds.map(() => "?").join(", ");
+      const rows = this.db
+        .query<{ adw_id: string; calls: number; tokens: number; priced_calls: number }, string[]>(
+          `SELECT e.adw_id,
+                  sum(CASE WHEN ${PRICED} THEN 0 ELSE 1 END) AS calls,
+                  sum(CASE WHEN ${PRICED} THEN 0
+                           ELSE coalesce(json_extract(e.payload_json, '$.usage.total_tokens'), 0) END) AS tokens,
+                  sum(CASE WHEN ${PRICED} THEN 1 ELSE 0 END) AS priced_calls
+             FROM events e
+            WHERE e.adw_id IN (${placeholders}) AND e.type = 'agent_end'
+            GROUP BY e.adw_id`,
+        )
+        .all(...adwIds);
+      for (const r of rows) {
+        if (r.calls > 0) out.set(r.adw_id, { calls: r.calls, tokens: r.tokens, priced_calls: r.priced_calls });
+      }
+    } catch {
+      return new Map();
+    }
+    return out;
   }
 
   /** Each `--worktree` run's branch and how it ended, for the list's cards. A plain run has no entry. */
@@ -446,7 +487,7 @@ export class SssfDb {
     return this.db
       .query<RunEvent, [string]>(
         `SELECT type, name, phase_id, payload_json FROM events
-          WHERE adw_id = ? AND (type IN ('agent_end', 'error')
+          WHERE adw_id = ? AND (type IN ('agent_start', 'agent_end', 'error')
                                 OR name IN ('run_caps', 'tickets', 'trial', 'trial_panel', ${WORKTREE_EVENTS},
                                             ${SANDBOX_EVENTS.map((n) => `'${n}'`).join(", ")}))
           ORDER BY rowid`,
@@ -557,16 +598,17 @@ export class SssfDb {
 
   /** Every call that ended at or after `since`, oldest first: budget.py's spend_since. */
   dayCalls(since: string): { at: string; cost: number }[] {
+    const priced = this.hasColumn("events", "name") ? `AND ${PRICED}` : "";
     return this.db
       .query<{ at: string; cost: number }, [string]>(
-        `SELECT started_at AS at, coalesce(json_extract(payload_json, '$.cost'), 0) AS cost
-           FROM events WHERE type = 'agent_end' AND started_at >= ? ORDER BY started_at`,
+        `SELECT e.started_at AS at, coalesce(json_extract(e.payload_json, '$.cost'), 0) AS cost
+           FROM events e WHERE e.type = 'agent_end' AND e.started_at >= ? ${priced} ORDER BY e.started_at`,
       )
       .all(since);
   }
 
   /** worktree.py's live_spend rows: each open adw process, and what its run's calls cost since it started. */
-  liveRows(): { adw_id: string; pid: number | null; host: string | null; status: string | null; cost: number }[] {
+  liveRows(): { adw_id: string; pid: number | null; host: string | null; status: string | null; cost: number; subscription_calls?: number }[] {
     try {
       return this.liveQuery();
     } catch {
@@ -575,12 +617,19 @@ export class SssfDb {
   }
 
   private liveQuery() {
+    const named = this.hasColumn("events", "name");
+    const priced = named ? `AND ${PRICED}` : "";
+    const subscriptionCalls = named
+      ? `, (SELECT count(*) FROM events e
+             WHERE e.adw_id = p.adw_id AND e.type = 'agent_end'
+               AND e.started_at >= p.started_at AND NOT ${PRICED}) AS subscription_calls`
+      : "";
     return this.db
-      .query<{ adw_id: string; pid: number | null; host: string | null; status: string | null; cost: number }, []>(
+      .query<{ adw_id: string; pid: number | null; host: string | null; status: string | null; cost: number; subscription_calls?: number }, []>(
         `SELECT p.adw_id, p.pid, p.host, s.status,
                 coalesce((SELECT sum(json_extract(e.payload_json, '$.cost')) FROM events e
                            WHERE e.adw_id = p.adw_id AND e.type = 'agent_end'
-                             AND e.started_at >= p.started_at), 0) AS cost
+                             AND e.started_at >= p.started_at ${priced}), 0) AS cost${subscriptionCalls}
            FROM processes p LEFT JOIN sessions s ON s.adw_id = p.adw_id
           WHERE p.kind = 'adw' AND p.ended_at IS NULL`,
       )

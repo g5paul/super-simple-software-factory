@@ -39,9 +39,20 @@ export interface Session {
   started_at: string | null;
   ended_at: string | null;
   total_tokens: number | null;
+  /** Dollars; subscription (agy) calls are left out. */
   total_cost: number | null;
   /** 1 once archived out of the review list. Review state, not run state. */
   archived: number | null;
+}
+
+/** A run's calls on a subscription harness (agy): they report tokens and no dollars. */
+export interface SubscriptionUse {
+  /** agent_end events whose agent ran on a subscription harness. */
+  calls: number;
+  /** The sum of those calls' usage.total_tokens. */
+  tokens: number;
+  /** agent_end events on a priced harness. 0 means the run is subscription only. */
+  priced_calls: number;
 }
 
 /**
@@ -49,6 +60,8 @@ export interface Session {
  * mini-progress dots without a second request per row.
  */
 export interface SessionSummary extends Session {
+  /** Calls on a subscription harness (agy); absent when the run has none. */
+  subscription?: SubscriptionUse;
   /** Full phase rows, ordered by seq — one dot each. */
   phases: Phase[];
   phase_count: number;
@@ -413,8 +426,10 @@ export interface TicketRow {
   status: TicketStatus;
   /** Fix passes after a failed verify. */
   retries: number;
-  /** What this run's agents spent on the ticket. */
+  /** Dollars this run's agents spent on the ticket; subscription (agy) calls are left out. */
   cost: number;
+  /** Tokens of the ticket's subscription (agy) calls; absent when it has none. */
+  subscription_tokens?: number;
   /** The ticket's first phase in this run, to jump to. */
   phase_id: string | null;
 }
@@ -427,6 +442,8 @@ export interface TicketRun {
 }
 
 export interface SessionDetail {
+  /** Calls on a subscription harness (agy); absent when the run has none. */
+  subscription?: SubscriptionUse;
   session: Session;
   /** null for a run from before caps were recorded. */
   caps: RunCaps | null;
@@ -512,16 +529,18 @@ export interface ProjectSummary {
 
 /** GET /api/projects/:project/live: what the live runs spend together against max_live_cost. */
 export interface LiveSpend {
+  /** Dollars; subscription (agy) calls are left out. */
   spent: number;
   /** repo.yaml's max_live_cost, null when it's off. */
   cap: number | null;
   /** Each live run's current attempt, largest first. */
-  runs: { adw_id: string; cost: number }[];
+  runs: { adw_id: string; cost: number; subscription?: true }[];
 }
 
 /** GET /api/machine/day: every registered repo's last 24 hours against limits.yaml's max_daily_cost. */
 export interface MachineDay extends DaySpend {
   /** Each repo's share, largest first. */
+  /** Dollars; subscription (agy) calls are left out. */
   repos: { name: string; spent: number }[];
   /** Why limits.yaml can't be read; runs stop until it's fixed. */
   error: string | null;
@@ -530,6 +549,7 @@ export interface MachineDay extends DaySpend {
 
 /** GET /api/projects/:project/day: the last 24 hours' spend against max_daily_cost. */
 export interface DaySpend {
+  /** Dollars; subscription (agy) calls are left out. */
   spent: number;
   /** repo.yaml's max_daily_cost, null when it's off. */
   cap: number | null;
@@ -752,7 +772,10 @@ export interface TrialAttemptCard {
   coding_agent?: string;
   family: string;
   status: SessionStatus | null;
+  /** Dollars; subscription (agy) calls are left out. */
   cost: number;
+  /** Calls on a subscription harness (agy); absent when the attempt has none. */
+  subscription?: SubscriptionUse;
   tokens: number;
   seconds: number | null;
   /** The last full quality.py check; null before it ran. */
@@ -802,8 +825,10 @@ export interface RosterRow {
   attempts: number;
   passed: number;
   wins: number;
-  /** Over the attempts that passed every gate. */
+  /** Dollars, over the attempts that passed every gate; subscription-only attempts are left out. */
   median_cost: number | null;
+  /** Passed attempts made only of subscription (agy) calls; absent when none. */
+  subscription_attempts?: number;
   median_seconds: number | null;
 }
 

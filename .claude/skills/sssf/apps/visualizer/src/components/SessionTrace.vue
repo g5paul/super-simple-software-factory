@@ -12,6 +12,7 @@ import type {
   RunCaps,
   RunTrial, RunSandbox, RunLeftover, RunWorktree,
   SessionUsage,
+  SubscriptionUse,
   StopReason,
   TicketRun,
 } from '../lib/types'
@@ -20,6 +21,7 @@ import { fetchEnvelopes, fetchEvents, fetchGates, fetchSession } from '../lib/ap
 import { axisTicks, fmtDate, payloadOk, ts } from '../lib/format'
 import { modelIcon, modelName } from '../lib/models'
 import { agentColor, hexAlpha, parseAgentStart } from '../lib/events'
+import { agentSpendLabel } from '../lib/spend'
 import { navigate, phaseCrumb } from '../lib/router'
 import StatusChip from './StatusChip.vue'
 import StatChip from './StatChip.vue'
@@ -32,6 +34,7 @@ const session = ref<Session | null>(null)
 const phases = ref<Phase[]>([])
 const agents = ref<AgentSession[]>([])
 const usage = ref<SessionUsage>({ read: 0, written: 0 })
+const subscription = ref<SubscriptionUse | null>(null)
 const caps = ref<RunCaps | null>(null)
 const stop = ref<StopReason | null>(null)
 const tickets = ref<TicketRun | null>(null)
@@ -61,6 +64,7 @@ async function tick() {
     phases.value = detail.phases.toSorted((a, b) => (a.seq ?? 0) - (b.seq ?? 0))
     agents.value = detail.agents
     usage.value = detail.usage
+    subscription.value = detail.subscription ?? null
     caps.value = detail.caps
     stop.value = detail.stop
     tickets.value = detail.tickets
@@ -131,6 +135,8 @@ interface Lane {
   /** Context-window occupancy, or null while unknown (running / old db). */
   context: LaneContext | null
   metaLines: string[]
+  /** Subscription harness, tokens, and no price; null for a priced agent. */
+  spend: string | null
   color: string
   kind: PhaseKind
   phases: Phase[]
@@ -195,6 +201,7 @@ const lanes = computed<Lane[]>(() => {
       model: null,
       context: null,
       metaLines: ['engineer'],
+      spend: null,
       color: ENGINEER_COLOR,
       kind: 'engineer' as const,
       phases: ph.filter((p) => p.kind === 'engineer'),
@@ -207,6 +214,7 @@ const lanes = computed<Lane[]>(() => {
       model: null,
       context: null,
       metaLines: ['workspace'],
+      spend: null,
       color: CODE_COLOR,
       kind: 'code' as const,
       phases: codePhases,
@@ -215,6 +223,8 @@ const lanes = computed<Lane[]>(() => {
   for (const [i, owner] of agentOwners.entries()) {
     const info = agents.value.find((a) => a.agent === owner)
     const start = ownerStart.value[owner]
+    const laneEnds = ph.filter((p) => p.kind === 'agent' && p.owner === owner).map((p) => p.phase_id)
+    const ends = events.value.filter((e) => e.type === 'agent_end' && e.phase_id && laneEnds.includes(e.phase_id))
     out.push({
       id: `agent:${owner}`,
       label: owner,
@@ -223,6 +233,7 @@ const lanes = computed<Lane[]>(() => {
       model: info?.model ?? start?.model ?? null,
       context: laneContext(info),
       metaLines: [],
+      spend: agentSpendLabel(info?.coding_agent ?? start?.coding_agent, ends),
       color: agentColor(info?.color, start?.color, i),
       kind: 'agent' as const,
       phases: ph.filter((p) => p.kind === 'agent' && p.owner === owner),
@@ -454,7 +465,7 @@ function selectPhase(p: Phase) {
       <StatusChip :status="session.status ?? 'fail'" />
       <span class="dim">started {{ fmtDate(session.started_at) }}</span>
       <span class="run-stats">
-        <StatChip kind="cost" :value="session.total_cost" />
+        <StatChip kind="cost" :value="session.total_cost" :subscription="subscription" />
         <StatChip kind="runtime" :value="sessionDurationMs" />
         <StatChip kind="tokens" :value="session.total_tokens" />
         <StatChip kind="read" :value="usage.read" />
@@ -465,6 +476,7 @@ function selectPhase(p: Phase) {
     <RunSummary
       v-if="session"
       :cost="session.total_cost"
+      :subscription="subscription"
       :caps="caps"
       :stop="stop"
       :leftovers="leftovers"
@@ -520,6 +532,7 @@ function selectPhase(p: Phase) {
               />
             </span>
           </span>
+          <span v-if="lane.spend" class="lane-meta">{{ lane.spend }}</span>
           <span v-for="(line, i) in lane.metaLines" :key="i" class="lane-meta">{{ line }}</span>
         </div>
         <div class="track">

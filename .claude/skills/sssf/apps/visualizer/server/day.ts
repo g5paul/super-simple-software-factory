@@ -2,7 +2,8 @@
  * What a repo spent in the last 24 hours, against repo.yaml's max_daily_cost
  * (parallel-worktree-runs decisions 58 to 65). The same sum and clear-time
  * walk as budget.py's _daily_over, so the gauge and the check agree, except
- * that a call still in flight counts only once it ends.
+ * that a call still in flight counts only once it ends. Dollars only:
+ * subscription (agy) calls are left out.
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";

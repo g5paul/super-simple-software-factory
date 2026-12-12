@@ -36,7 +36,7 @@ const clears = computed(() =>
   day.value?.clears_at ? `${day.value.clears_at.slice(0, 16).replace('T', ' ')} UTC` : '',
 )
 const shares = computed(() => (day.value?.repos ?? []).filter((r) => r.spent > 0))
-const tip = computed(() => `max_daily_cost in ${day.value?.path ?? 'limits.yaml'}. Calls that ended in the last 24 hours, in every registered repo. A call still running counts once it ends.`)
+const tip = computed(() => `max_daily_cost in ${day.value?.path ?? 'limits.yaml'}. Calls that ended in the last 24 hours, in every registered repo. A call still running counts once it ends. Subscription (Antigravity) calls have no dollar price and are left out.`)
 </script>
 
 <template>

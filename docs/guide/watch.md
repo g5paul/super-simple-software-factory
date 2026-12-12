@@ -55,6 +55,8 @@ A run opens as swim lanes on a time axis, one lane per owner. Each agent's lane 
 - spend for the last 24 hours against `max_daily_cost`, and live spend against `max_live_cost`;
 - an archive button on each run card, which takes the run out of the review list.
 
+Antigravity (`coding_agent: agy`) calls report tokens and no dollars, because a Google plan pays for them. The dashboard shows their tokens and "subscription" where a price would go, and names the agent's harness "Antigravity". A run's total shows its dollars plus "N tokens on subscription", or just "subscription" when every call was on Antigravity. The 24-hour and live spend, the run cap and the roster cost median count dollars only, so those calls are left out of them. Claude Code and pi calls show as before.
+
 `just obs-all` reads `~/.config/sssf/projects.json`, where `install.py` records each repo. It opens on a list of projects, running ones first. The registry is machine-wide, so `just obs-all` shows the same list from any repo. Each repo builds the dashboard from its own copy of the skill, though, so run it from the repo with the newest copy, such as the repo you update the others from. To drop a repo, delete its entry from the file. For a repo on another machine, run `just obs` there and reach it through a tunnel, for example `ssh -L 4600:localhost:4600 host`.
 
 ### The account panel

@@ -5,6 +5,7 @@ import { archiveSession, fetchEvents } from '../lib/api'
 import { axisTicks, fmtDate, fmtOffset, ts } from '../lib/format'
 import { agentColor, dotColor, eventLabel } from '../lib/events'
 import { hrefFor } from '../lib/router'
+import { harnessName, onSubscription } from '../../shared/harness'
 import StatusChip from './StatusChip.vue'
 import StatChip from './StatChip.vue'
 import PhaseDots from './PhaseDots.vue'
@@ -164,7 +165,8 @@ const rows = computed<TimelineRow[]>(() => {
     return {
       owner,
       color: agentColor(info?.color, null, i),
-      title: info?.model ? `${owner} ${info.model}` : owner,
+      title: (info?.model ? `${owner} ${info.model}` : owner) +
+        (onSubscription(info?.coding_agent) ? ` · ${harnessName(info!.coding_agent!)}, on subscription` : ''),
       dots: byOwner.get(owner) ?? [],
     }
   })
@@ -252,7 +254,7 @@ const hiddenRowCount = computed(() =>
       <span class="dim">{{ fmtDate(session.started_at) }}</span>
     </div>
     <div class="card-stats">
-      <StatChip kind="cost" :value="session.total_cost" />
+      <StatChip kind="cost" :value="session.total_cost" :subscription="session.subscription" />
       <StatChip kind="runtime" :value="durationMs" />
       <StatChip kind="tokens" :value="session.total_tokens" />
       <span

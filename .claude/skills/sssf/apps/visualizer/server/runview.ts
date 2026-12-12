@@ -7,6 +7,7 @@
  * Everything is derived from what the tracer already wrote: a run from before
  * these events existed simply has no caps and no ticket table.
  */
+import { onSubscription } from "../shared/harness.ts";
 import type { Phase, RunCaps, RunLanded, RunLeftover, RunRebased, RunSandbox, RunWorktree, SandboxEnd, SessionStatus, StopReason, TicketRow, TicketRun } from "../shared/types.ts";
 
 /** The event columns these functions read. */
@@ -137,9 +138,21 @@ export function ticketRun(events: RunEvent[], phases: Phase[]): TicketRun | null
   const list = listing && payload<{ feature: string; folder: string; tickets: { number: string; title: string; done: boolean }[] }>(listing);
   if (!list) return null;
 
+  const subscriptionPhases = new Set<string>();
+  for (const e of events) {
+    if (e.type === "agent_start" && e.phase_id && onSubscription(payload<{ coding_agent?: string }>(e)?.coding_agent)) {
+      subscriptionPhases.add(e.phase_id);
+    }
+  }
   const costByPhase = new Map<string, number>();
+  const tokensByPhase = new Map<string, number>();
   for (const e of events) {
     if (e.type !== "agent_end" || !e.phase_id) continue;
+    if (subscriptionPhases.has(e.phase_id)) {
+      const tokens = payload<{ usage?: { total_tokens?: number } }>(e)?.usage?.total_tokens ?? 0;
+      tokensByPhase.set(e.phase_id, (tokensByPhase.get(e.phase_id) ?? 0) + tokens);
+      continue;
+    }
     const cost = payload<{ cost?: number }>(e)?.cost ?? 0;
     costByPhase.set(e.phase_id, (costByPhase.get(e.phase_id) ?? 0) + cost);
   }
@@ -153,7 +166,7 @@ export function ticketRun(events: RunEvent[], phases: Phase[]): TicketRun | null
 
   const tickets: TicketRow[] = list.tickets.map((t) => {
     const own = byTicket.get(t.number) ?? [];
-    return {
+    const row: TicketRow = {
       number: t.number,
       title: t.title,
       status: ticketStatus(t.done, own),
@@ -161,6 +174,9 @@ export function ticketRun(events: RunEvent[], phases: Phase[]): TicketRun | null
       cost: own.reduce((sum, p) => sum + (costByPhase.get(p.phase_id) ?? 0), 0),
       phase_id: own[0]?.phase_id ?? null,
     };
+    const subscriptionTokens = own.reduce((sum, p) => sum + (tokensByPhase.get(p.phase_id) ?? 0), 0);
+    if (subscriptionTokens > 0) row.subscription_tokens = subscriptionTokens;
+    return row;
   });
   return { feature: list.feature, folder: list.folder, tickets };
 }

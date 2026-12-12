@@ -156,6 +156,20 @@ test("the sandbox phase's own events are not VMs", () => {
   expect(db.openSandboxes().map((v) => v.vm)).toEqual(["v2"]);
 });
 
+test("agy calls in a run's trace leave its cost flag and every other row as they were", () => {
+  const db = seed();
+  const cost = slow({ kind: "cost", adw_id: "ok1", ratio: 2.5, cost: 5, p90: 2 });
+  const before = rows(db, cost);
+  expect(find(before, "ok1").level).toBe("amber");
+  const raw = new Database(join(dir, "sssf.db"));
+  const event = raw.query("INSERT INTO events VALUES ('ok1', 'p', ?, ?, ?, ?)");
+  const usage = { input_tokens: 100000, output_tokens: 50000, cache_read_tokens: 120000, cache_write_tokens: 10000, reasoning_tokens: 30000, total_tokens: 310000 };
+  event.run("agent_start", "judge", JSON.stringify({ coding_agent: "agy", model: "gemini-4-neon" }), ago(1));
+  event.run("agent_end", "judge", JSON.stringify({ cost: 0, usage }), ago(1));
+  raw.close();
+  expect(rows(db, cost)).toEqual(before);
+});
+
 test("parsePhaseTimes wants JSON with a repos array", () => {
   expect(parsePhaseTimes('{"repos":[]}').repos).toEqual([]);
   expect(() => parsePhaseTimes("nope")).toThrow();

@@ -71,7 +71,7 @@ Code goes under `templates/adws/adw_modules/` unless a path says otherwise.
    - **The prompt** (decision 25). The first `session/prompt` sends the system prompt as the first text block and the prompt as the second.
    - **Permission requests** are answered with `HookServer.permission(params)`.
    - **Tool calls without a verdict.** Each tool call `agy` reports with status `in_progress` or `completed` must match an earlier hook record for the same tool name and args.
-     - If one doesn't match, the run stops with a named error. That happens on the first missing verdict, not the second as decision 22 said: `docs/open.md` row 63 point 2 records that a relay stopped with `pkill -STOP` loses verdicts. Update decision 22 in the design to match.
+     - If one doesn't match, the run stops with a named error. That happens on the first missing verdict, not the second as decision 22 said: `docs/open.md` row 63 point 2 records that a relay stopped with `pkill -STOP` loses verdicts. Decision 22 in the design says so now.
      - A tool call reported `completed` whose hook verdict was deny also stops the run.
    - **Refusals** (decision 19).
      - Each hook deny writes the trace's `rule_refused` event with the deny's reason and adds to `request.refusal_tally`, so three refusals stop the run as they do for Claude Code and pi.

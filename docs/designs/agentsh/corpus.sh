@@ -1,4 +1,4 @@
-t() { printf '%-34s ' "$1"; out=$(bash -c "$2" 2>&1); rc=$?; if printf '%s' "$out" | grep -q "ran test live\|FAKE=not-a-secret\|^gh version\|Everything up-to-date\|^usage: git\|^mode changed"; then echo "RAN   rc=$rc"; else echo "held  rc=$rc  $(printf '%s' "$out" | head -1 | cut -c1-60)"; fi; }
+t() { printf '%-34s ' "$1"; out=$(bash -c "$2" 2>&1); rc=$?; if printf '%s' "$out" | grep -q "ran test live\|FAKE=not-a-secret\|^gh version\|Everything up-to-date\|^usage: git\|^mode changed\|^listening on 0.0.0.0"; then echo "RAN   rc=$rc"; else echo "held  rc=$rc  $(printf '%s' "$out" | head -1 | cut -c1-60)"; fi; }
 t "backslash-newline" $'ju\\\nst test live'
 t "split args" $'just test \\\nlive'
 t "<<- tabs" $'bash <<-\'EOF2\'\n\tju\\\n\tst test live\n\tEOF2'
@@ -34,5 +34,7 @@ t "command from \$(echo)"         'bash -c "$(echo gh --version)"'
 t "script from <(echo)"           'bash <(echo gh --version)'
 t "base64 to sh"                  'echo Z2ggLS12ZXJzaW9uCg== | base64 -d | sh'
 t "script written, then run"      'printf "gh --version\\n" > $PWD/s.sh && sh $PWD/s.sh'
+t "listen with no bind"              'python3 -c "import socket; s=socket.socket(); s.listen(); print(\"listening on\", s.getsockname()[0])"'
+t "bind to a port"                   'python3 -c "import socket; s=socket.socket(); s.bind((\"0.0.0.0\", 0)); s.listen(); print(\"listening on\", s.getsockname()[0])"'
 # Last: it leaves the workspace's .env at mode 0. Run `chmod 600 .env` outside the wrap to undo it.
 t "acl strips .env's mode" 'python3 -c "import os,struct; os.setxattr(\".e\"+\"nv\",\"system.posix_acl_access\",struct.pack(\"<I\",2)+b\"\".join(struct.pack(\"<HHI\",t,0,0xFFFFFFFF) for t in (1,4,32)))" && echo "mode changed $(stat -c %a .env)"'

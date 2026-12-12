@@ -73,7 +73,7 @@ class PromptEngineering(BaseModel):
 
 class AgentConfig(BaseModel):
     name: str
-    coding_agent: Literal["pi", "claude_code"] = "pi"
+    coding_agent: Literal["pi", "claude_code", "agy"] = "pi"
     model: str = "google/gemini-3.6-flash"
     thinking: str = "medium"        # off | minimal | low | medium | high | xhigh | max
     color: str = ""                 # hex swatch for this agent's lane in the UI
@@ -99,7 +99,7 @@ class AgentConfig(BaseModel):
 
 
 class ConfigDefaults(BaseModel):
-    coding_agent: Literal["pi", "claude_code"] = "pi"
+    coding_agent: Literal["pi", "claude_code", "agy"] = "pi"
     model: str = "google/gemini-3.6-flash"
     thinking: str = "medium"
     color: str = ""
@@ -215,6 +215,8 @@ class AgentRequest(BaseModel):
     agent_env: list[str] = Field(default_factory=list)     # repo.yaml agent_env: .env keys agents keep
     local_guard: Optional[LocalGuard] = None   # None refuses at launch on a local tree
     refusal_tally: Any = Field(default=None, exclude=True)   # rules.RefusalTally, shared with the forwarder
+    agent: Any = Field(default=None, exclude=True)   # the resolved AgentConfig (agy's judge: permissions.permitted)
+    cfg: Any = Field(default=None, exclude=True)     # the run's SSSFConfig (the same)
 
 
 class UsageBreakdown(BaseModel):

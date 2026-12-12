@@ -119,7 +119,7 @@ From the [Antigravity Additional Terms of Service](https://antigravity.google/te
 
 **On paid Pro:** Gemini 4 Neon (the default), Gemini 4 Carbon, Gemini 4 Hydrogen, Orchestrator (a planner model paired with an executor), and Claude Sonnet 5.5 and Claude Opus 5.5 with thinking. The Claude models need a paid Pro plan, not a trial. Gemini 4 Argon and the Flash models are Enterprise only (AG/models). The usage page names a "Claude and GPT" group, but the models page lists no GPT model.
 
-**Per session: yes.** `agy acp` exposes Model ("The models available to your account") and Thinking level (`Low`, `Medium`, `High`, `Extra`, `Max`) as session options (AG/ide/extensions/acp). The binary handles both `session/set_model` and `session/set_config_option`. Headless takes `--model` and `--effort`, and `agy models` lists them. A roster could name a model per agent, as it does for pi and Claude Code.
+**Per session: yes.** `agy acp` exposes Model ("The models available to your account") and Thinking level (`Low`, `Medium`, `High`, `Extra`, `Max`) as session options (AG/ide/extensions/acp). The binary handles both `session/set_model` and `session/set_config_option`. Step 3b1's driver sends `session/set_config_option` with `{sessionId, configId, value}`, `configId` being `model` or `thought_level`. The method is recorded here; those params are ACP's session-config-option shape and unconfirmed until the 3b2 smoke test. Headless takes `--model` and `--effort`, and `agy models` lists them. A roster could name a model per agent, as it does for pi and Claude Code.
 
 ## 7. What it means for SSSF
 

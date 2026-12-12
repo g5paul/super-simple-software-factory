@@ -690,3 +690,54 @@ def test_agy_guard_imports_guard_modules_only_and_agy_hook_imports_no_package_mo
             if isinstance(node, ast.ImportFrom) and node.level:
                 found = {a.name for a in node.names} if node.module is None else {node.module.split(".")[0]}
                 assert found <= names, (module.__name__, found)
+
+
+# ── Verdict.builtin and tool_problems (the driver counts refusals by them) ───
+
+def test_a_secret_read_is_a_builtin_deny(world):
+    verdict = judged(world, "read_file", {"Path": ".env"})
+    assert not verdict.allow and verdict.builtin
+
+
+def test_a_command_only_the_builtin_rule_refuses_is_a_builtin_deny(world):
+    verdict = judged(world, "run_command", {"CommandLine": "cat .env"})
+    assert not verdict.allow and verdict.builtin
+
+
+def test_a_command_a_repo_rule_refuses_is_not_builtin(world):
+    verdict = judged(world, "run_command", {"CommandLine": "rm -rf build"})
+    assert not verdict.allow and not verdict.builtin
+
+
+def test_a_command_both_rules_refuse_is_not_builtin(world):
+    verdict = judged(world, "run_command", {"CommandLine": "rm -rf build; cat .env"})
+    assert not verdict.allow and not verdict.builtin
+
+
+def test_other_denies_and_allows_are_not_builtin(world):
+    assert not judged(world, "call_mcp_tool", {}).builtin
+    assert not judged(world, "run_command", {"CommandLine": "ls"}).builtin
+
+
+def test_the_record_carries_builtin(world):
+    server = HookServer(str(world.root / "calls"), SESSION, world.rules)
+    reply = server.answer(json.dumps({"rootConversationId": SESSION, "conversationId": SESSION,
+                                      "toolCall": {"name": "read_file", "args": {"Path": ".env"}}}).encode())
+    assert json.loads(reply)["decision"] == "deny"
+    assert [r.builtin for r in server.records()] == [True]
+
+
+def test_tool_problems():
+    assert agy_guard.tool_problems(None) == []
+    assert agy_guard.tool_problems(["read", "bash", "grep", "find", "ls"]) == []
+    found = agy_guard.tool_problems(["read", "teleport"])
+    assert len(found) == 1 and "teleport" in found[0]
+
+
+def test_agy_agents_and_refuse_roster(world):
+    assert agy_guard.agy_agents(world.cfg) == []
+    agy_guard.refuse_roster(world.cfg, "--sandbox e2b")
+    world.cfg.agents[0].coding_agent = "agy"
+    assert agy_guard.agy_agents(world.cfg) == [world.cfg.agents[0].name]
+    with pytest.raises(SystemExit, match="--sandbox e2b"):
+        agy_guard.refuse_roster(world.cfg, "--sandbox e2b")

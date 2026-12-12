@@ -38,7 +38,7 @@ import time
 from pathlib import Path
 from statistics import mean
 
-from . import agent_cc, agent_pi, agents, budget, gates, kill, repo_settings, sandbox, session_files, worktree
+from . import agent_agy, agent_cc, agent_pi, agents, budget, gates, kill, repo_settings, sandbox, session_files, worktree
 from .data_types import (AgentCall, EventRecord, PanelOutput, PhaseParams, PromptEngineering,
                          SSSFConfig, TrialAttempt, TrialAttempts)
 from .tracer import Tracer
@@ -87,12 +87,14 @@ def sha256(path: Path) -> str:
 def provider(agent) -> str:
     if agent.coding_agent == "claude_code":
         return "anthropic"
+    if agent.coding_agent == "agy":
+        return "google-antigravity"
     if "/" in agent.model:
         return agent.model.split("/", 1)[0]
     return agent_pi.resolve_model(agent.model)[0]
 
 
-CODING_AGENTS = {"claude_code": "Claude Code", "pi": "pi"}
+CODING_AGENTS = {"claude_code": "Claude Code", "pi": "pi", "agy": "Antigravity"}
 
 
 def coding_agent(cfg) -> str:
@@ -165,6 +167,8 @@ def problems(cfg: SSSFConfig, name: str) -> list[str]:
             agent_cc.check_login()
         except agent_cc.NotLoggedIn as error:
             found.append(f"{name}: {error}")
+    if any(a.coding_agent == "agy" for a in used):
+        found += [f"{name}: {p}" for p in agent_agy.problems()]
     for made_by in sorted({provider(a) for a in used if a.coding_agent == "pi"}):
         found += [f"{name}: {p}" for p in pi_problems(made_by)]
     return found

@@ -74,6 +74,7 @@ class LocalProcess:
         self.pid = popen.pid
         self.stdout = popen.stdout
         self.stderr = popen.stderr
+        self.stdin = popen.stdin     # None unless Local.start was asked for a pipe
 
     def wait(self) -> int:
         return self._popen.wait()
@@ -183,10 +184,12 @@ class Local:
                 raise
         return subprocess.CompletedProcess(command, proc.returncode, out, err)
 
-    def start(self, command: list[str], *, cwd=None, env=None) -> LocalProcess:
+    def start(self, command: list[str], *, cwd=None, env=None, stdin: bool = False) -> LocalProcess:
         # stdin is DEVNULL: an agent's prompt travels in argv, and an inherited
         # non-TTY stdin can leave the child waiting forever (see agent_pi).
-        return LocalProcess(subprocess.Popen(command, stdin=subprocess.DEVNULL,
+        # `stdin=True` gives the child a pipe instead (line-buffered text), for a harness that
+        # talks to its child over stdin (agent_agy's ACP). The default keeps every other call as it is.
+        return LocalProcess(subprocess.Popen(command, stdin=subprocess.PIPE if stdin else subprocess.DEVNULL,
                                              stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                              text=True, bufsize=1, cwd=cwd, env=env))
 

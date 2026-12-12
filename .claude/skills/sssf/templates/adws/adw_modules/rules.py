@@ -237,6 +237,12 @@ def calls(event: dict) -> list[tuple[str, str]]:
                 found.append((block.get("id"), block.get("name"), block.get("arguments") or {}))
     elif etype == "tool_execution_start":
         found.append((event.get("toolCallId"), event.get("toolName"), event.get("args") or {}))
+    elif etype == "agy_tool_call":
+        args = event.get("args")
+        if event.get("toolName") == "run_command" and isinstance(args, dict) \
+                and isinstance(args.get("CommandLine"), str):
+            return [(str(event.get("toolCallId")), args["CommandLine"])]
+        return []
     return [(str(call_id or args.get("command")), str(args.get("command")))
             for call_id, tool, args in found
             if tool in SHELL_TOOLS and isinstance(args, dict) and args.get("command")]

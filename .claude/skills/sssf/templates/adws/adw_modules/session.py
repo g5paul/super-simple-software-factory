@@ -30,7 +30,7 @@ from pathlib import Path
 
 import yaml
 
-from . import (account, agent_cc, agents, agentsh_guard, budget, changes, permissions, repo_settings,
+from . import (account, agent_agy, agent_cc, agents, agentsh_guard, agy_guard, budget, changes, permissions, repo_settings,
                rules, sandbox, silence, task_scope, worktree)
 from .data_types import EventRecord, PhaseParams, SSSFConfig
 from .runner import Run
@@ -277,6 +277,12 @@ def ensure(cfg: SSSFConfig, adw_id: str | None = None, use_worktree: bool = Fals
     # Read once, here: before worktree.enter moves the process, and before any agent
     # can rewrite repo.yaml or the worktree's .git file (agentsh_guard.py).
     guard = agentsh_guard.read(cfg)
+    if agy_guard.agy_agents(cfg):
+        # Per roster, not per required agent: ensure doesn't know which agents a chain will call. Before
+        # check_machine, a worktree or a run row.
+        recorded_vm = (worktree.recorded(_db_path(cfg.observability.db), adw_id) or {}).get("sandbox") if adw_id else None
+        agent_agy.check_run(worktree.main_checkout(), guard,
+                            sandbox_name or (recorded_vm if recorded_vm not in (None, "", "none") else None))
     if guard.mode == "agentsh" and not sandbox_name and not _vm_resume(cfg, adw_id):
         try:
             agentsh_guard.check_machine(guard)   # before a worktree or a run row exists

@@ -42,7 +42,7 @@ agents:
 
 | Field | Type | Meaning |
 |---|---|---|
-| `coding_agent` | `pi` \| `claude_code` | Which coding agent runs the agent: pi through `agent_pi.py`, or Claude Code through `agent_cc.py`. See [Claude Code](#claude-code-coding_agent-claude_code) for how the other fields map onto `claude`. |
+| `coding_agent` | `pi` \| `claude_code` \| `agy` | Which coding agent runs the agent: pi through `agent_pi.py`, Claude Code through `agent_cc.py`, or Google's Antigravity CLI through `agent_agy.py`. See [Claude Code](#claude-code-coding_agent-claude_code) for how the other fields map onto `claude`, and [Antigravity](#antigravity-coding_agent-agy) for `agy`. |
 | `model` | string | Model id. For pi, any id registered in `~/.pi/agent/models.json`. Default `google/gemini-3.6-flash`. |
 | `thinking` | string | Reasoning effort, see [Thinking levels](#thinking-levels). SSSF does not check the value. Pi gets it as written, and Claude Code maps a value it doesn't know to `medium`. Default `medium`. |
 | `color` | hex string | Lane color for every agent that does not set its own. Default empty, and the dashboard then uses its own palette. |
@@ -52,7 +52,7 @@ agents:
 | `writes` | list[string] | The roster-wide default for each agent's `writes`. `load_config` copies it into every agent that doesn't set its own. Unset means each agent without `writes` is unrestricted, except for `protected_files`. |
 | `data_dir` | path | Runtime home. Sessions land at `{data_dir}/sessions/{adw_id}/{agent_name}/`. Default `adws/adw_data`. |
 | `rate_limit_stop` | fraction or `null` | Claude Code agents only. Before an agent starts, SSSF reads the account's last reported usage and stops the run if the 5-hour or 7-day window is at or over this fraction, with the time the window resets. A subscription without a 5-hour window, such as a verified Ultra account, is checked on its 7-day window alone. It also stops a run when the account has moved onto usage credits, which bill at API rates once a Pro, Max or Ultra subscription's limit is used up. It checks for credits before an agent starts, if the last report says so, and during a call, where it kills the agent the moment Claude Code reports the switch. Default `0.8`. `null` turns off both checks, and lets runs spend credits. Each `claude` send records the report in `rate_limits.json` beside the project registry, so every repo sees the same account, and `just obs-all` shows it. Interactive sessions add readings too once the engineer sets SSSF's statusline, `scripts/statusline.py` in the skill. Claude Code hands it the same windows after every reply, and it merges them into `rate_limits.json`. Without it, the sample is as fresh as the last SSSF send. |
-| `max_run_cost` | dollars or `null` | Before every send, retries and corrections included, SSSF compares what the run has spent with this cap and stops the run at or over it. Spend comes from the coding agent's own cost reports, at list prices, so on a subscription it's an estimate of usage, not a bill. A run can go over by one call. The stop is recorded as `budget_stop`, and the message says how to look at, keep, or drop any uncommitted work. Default `5.0`. `null` turns it off. |
+| `max_run_cost` | dollars or `null` | Before every send, retries and corrections included, SSSF compares what the run has spent with this cap and stops the run at or over it. Spend comes from the coding agent's own cost reports, at list prices, so on a subscription it's an estimate of usage, not a bill. An `agy` call reports no dollars, so it costs $0 here and `max_run_cost` doesn't count it. A run can go over by one call. The stop is recorded as `budget_stop`, and the message says how to look at, keep, or drop any uncommitted work. Default `5.0`. `null` turns it off. |
 | `max_call_cost` | dollars or `null` | The roster-wide default for each agent's `max_call_cost`. Default `null`. |
 
 ### `observability`
@@ -74,7 +74,7 @@ agents:
 | `coding_agent`, `model`, `thinking`, `color`, `harness_engineering` | no | Override the corresponding `defaults` key. |
 | `tools` | no | Allowlist. Omitting the key makes every tool usable. The list grants capabilities and sets no boundary. `writes` sets the boundary. |
 | `writes` | no | What this agent may modify in the repo, enforced after every call. Omitted means unrestricted, but still barred from `protected_files` and SSSF's factory files. `[]` means no repo writes at all. A list means only those paths: a trailing `/` is a directory prefix, `*` matches within one path segment, `**` crosses segments, and anything else is an exact path. Naming a `protected_files` path here is what unlocks it. The session runtime (`data_dir/sessions/`, `agent-cache/`) is always writable, so `writes: []` makes the agent read-only in the repo but still lets it write its own report. |
-| `max_call_cost` | no | Claude Code only. The most one call may spend, in estimated dollars, passed to `claude -p --max-budget-usd`. Claude Code counts it per call, even on a resumed session, and checks it after each API request. A call that hits it stops the run with no retry, recorded as `call_budget_stop`, and its spend still counts toward `max_run_cost`. A call that keeps hitting it is doing too much, so split the task. |
+| `max_call_cost` | no | Claude Code only (an `agy` agent that sets it fails validation). The most one call may spend, in estimated dollars, passed to `claude -p --max-budget-usd`. Claude Code counts it per call, even on a resumed session, and checks it after each API request. A call that hits it stops the run with no retry, recorded as `call_budget_stop`, and its spend still counts toward `max_run_cost`. A call that keeps hitting it is doing too much, so split the task. |
 
 The roster has no output types. The roster says who an agent is, and the ADW's call site says how it's used. One agent serves many calls, each with the same system prompt and its own user prompt and output type.
 
@@ -90,9 +90,11 @@ Pi's reasoning-effort levels, lowest to highest:
 off | minimal | low | medium | high | xhigh | max
 ```
 
-SSSF passes the level to pi's reasoning-effort control. Pi honors it when the model is registered with `reasoning: true` in `~/.pi/agent/models.json`. On a model without reasoning, the setting has no effect and raises no error. As a rough guide, use `high` or `xhigh` for planners and reviewers, `medium` for builders, and `low` for agents that only read and report. On Claude Code the field maps to `--effort`, as [Claude Code](#claude-code-coding_agent-claude_code) describes.
+SSSF passes the level to pi's reasoning-effort control. Pi honors it when the model is registered with `reasoning: true` in `~/.pi/agent/models.json`. On a model without reasoning, the setting has no effect and raises no error. As a rough guide, use `high` or `xhigh` for planners and reviewers, `medium` for builders, and `low` for agents that only read and report. On Claude Code the field maps to `--effort`, as [Claude Code](#claude-code-coding_agent-claude_code) describes. An `agy` agent takes `low`, `medium`, `high`, `xhigh` or `max` (`off` and `minimal` fail validation), and the driver sets the session's `thought_level` option to that value, failing the call with the list the session offers when it isn't there.
 
 ## Model resolution
+
+An `agy` agent's `model` is a value of its session's `model` option, written bare (`gemini-4-neon`), not `provider/model-id`; `agents.validate()` doesn't resolve it, and the call fails with the offered values when the session doesn't offer it.
 
 Always write `model` as `provider/model-id`. `agents.py` hands the string to `agent_pi.py`, which resolves it against pi's merged catalog, the models in `~/.pi/agent/models.json` plus pi's built-in providers. The same model is usually carried by more than one provider. For example, `gemini-3.6-flash` is under `google`, and also under `openrouter` as `google/gemini-3.6-flash`. A bare id that matches several raises an error at resolution:
 
@@ -112,6 +114,8 @@ Other things to know:
 - SSSF records the resolved model per session in `agent_map.json`, and copies it into the `agent_sessions` table. **Changing an agent's model invalidates its session.** A joined run starts that agent fresh instead of resuming a context window built by a different model.
 
 ## Tools
+
+On an `agy` agent `tools` maps onto agy's tools: `read`→`read_file`, `bash`→`run_command`, `edit`→`edit_file`, `write`→`write_file`, and `grep`, `find` and `ls` to none, so an `agy` agent searches through `run_command`. Any other name fails validation. See [Antigravity](#antigravity-coding_agent-agy).
 
 `tools` maps to `pi --tools`. Pi has seven built-in tools:
 
@@ -921,7 +925,7 @@ Install step, once per repo and again after those settings change:
 - **A broken agent dir.** If something that isn't a file sits at the agent dir's `auth.json` or `models.json`, the call stops and names it.
 - **Reinstall.** The pi policy changed, so rerun `just agentsh-install` and the sudo lines it prints.
 
-**`agy` agents under agentsh.** The generator can render `sssf-<repo>-agy` for Google's Antigravity CLI, but no roster can select it until the `agy` driver ships.
+**`agy` agents under agentsh.** The generator renders `sssf-<repo>-agy` for Google's Antigravity CLI, and a roster can select it with `coding_agent: agy`. Every `agy` call stops at the binary check until `just agy-install` ships (step 3b2).
 
 - **Three folders.** `~/.sssf/agy` is the agent's profile (its `HOME`, with the sign-in), `~/.sssf/agy-calls/<session id>/` holds a call's `hook.sock` only, and `~/.sssf/agy-bin/` holds the binary (`<version>/`) and the relay (`hook/agy_hook.py`).
 - **What it can write.** The profile's `.gemini/antigravity-cli/` and `.config/antigravity/` (its runtime state) and the workspace. Nothing in a call folder. It can't write the profile's `.gemini/config`, `settings.json`, `bin/` or `builtin/`, the relay, the binary, or the workspace's `.agents/`. It reads its own profile, the calls folder and the binary.
@@ -1199,3 +1203,17 @@ Data usually lands within 4 hours, and can take up to 24, so the API shows a day
 **Context.** `context_tokens` is the last top-level assistant turn's `input + cache_creation + cache_read + output`. `context_window` comes from the `result` event's `modelUsage`.
 
 `CLAUDE_CODE_PATH` in `.env` points at the binary when `claude` is not on PATH. In a VM only the file name crosses, and a name other than `claude` is found through the VM's `PATH`, unchecked.
+
+## Antigravity (`coding_agent: agy`)
+
+`adw_modules/agent_agy.py` starts `agy acp` and talks ACP over its stdin and stdout, with the same contract as `agent_pi.run()`. It is tested against a fake `agy`; the real binary arrives with `just agy-install` (step 3b2), so until then each call stops with "run `just agy-install`".
+
+- **Public repos only.** Google's terms keep `agy` to public repos. At run start, `session.ensure` reads `origin`'s visibility with `gh repo view` and stops unless it is exactly `PUBLIC`. A private or internal repo, no `origin`, a failed `gh` or an unreadable answer all stop the run.
+- **The host, under agentsh, only.** `sandbox: none` with `local_guard: agentsh`. `--sandbox <name>` and `local_guard: none` are refused, at run start, in `sandbox.check_roster` and by the driver itself.
+- **Checked per roster.** The run-start check can't know which agents a chain will call, so a roster with any `agy` agent is checked: a private repo can't keep an unused `agy` agent in a roster it runs.
+- **The pinned version.** The binary is `~/.sssf/agy-bin/<version>/antigravity`, and its sha256 must be the pinned one. `agy`'s home is its own profile, `~/.sssf/agy`, where its sign-in is (`just agy-login`). SSSF only checks that the sign-in file exists; it never opens it. No `ANTHROPIC_*`, `OPENAI_*`, `GEMINI_*` or `GOOGLE_*` variable, no pi provider key and no `CLAUDE_CODE_OAUTH_TOKEN` reaches `agy`, even one `agent_env` names.
+- **One process and one session per call.** The system prompt is the first block of the prompt, since ACP has no separate slot for it. The call stops on a client method SSSF doesn't serve (it answers an error and goes on), and serves no file or terminal method.
+- **Refusals.** A command, write or edit meets the same judge twice: the hook's relay, and the permission request. A refused call counts once toward the three-refusal stop. A refusal by SSSF's secret-file rule is traced as `rule_refused` and not counted. A tool call `agy` reports as running with no hook verdict stops the run at the first one (the relay failed, and a read or web search has already run), as does a call the hook denied that `agy` reports completed.
+- **Quota.** A 429 or `RESOURCE_EXHAUSTED` answer stops the run as a `rate_limit_stop` with agy's message, reset time included when `agy` gives one. SSSF doesn't parse it.
+- **What validation refuses.** `max_call_cost`, `harness_engineering`, a `thinking` outside `low`..`max`, a `tools` name `agy` has no mapping for, and an empty `model`.
+- **No guard-change chain.** The guard-change chain refuses an `agy` agent (design decision 12).

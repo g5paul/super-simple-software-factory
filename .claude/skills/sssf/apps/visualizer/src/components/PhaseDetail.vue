@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import type {
-  AgentEndPayload,
   Envelope,
   EventRow,
   GateCheck,
@@ -23,6 +22,8 @@ import {
   SquareTerminal,
 } from 'lucide-vue-next'
 import { fmtClock, payloadOk, ts } from '../lib/format'
+import { fmtUsageCost, usageRows } from '../lib/spend'
+import { harnessName } from '../../shared/harness'
 import { highlightJson, highlightJsonText } from '../lib/highlight'
 import { eventLabel, parseAgentStart, parseToolCall } from '../lib/events'
 import { modelIcon, modelName } from '../lib/models'
@@ -65,68 +66,12 @@ const agentConfig = computed(() => {
   return start ? parseAgentStart(start) : null
 })
 
-interface UsageRow {
-  label: string
-  tokens: number
-  /** null: the coding agent reported only a total, so this share is unknown. */
-  cost: number | null
-  /** Total gets a rule above it; reasoning is indented under output. */
-  kind?: 'total' | 'nested'
-  title?: string
-}
-
-/**
- * What this phase's agent run spent, off its `agent_end` event.
- *
- * Returns null for non-agent phases and for a run still in flight. Older runs
- * recorded only a lump `cost`, so the breakdown is optional and rows are built
- * from whatever was written.
- */
-const phaseUsage = computed<{ rows: UsageRow[]; partial: boolean } | null>(() => {
+/** What this phase's agent run spent, off its `agent_end` event; null for non-agent phases and calls in flight. */
+const phaseUsage = computed(() => {
   if (props.phase.kind !== 'agent') return null
   const end = phaseEvents.value.find((e) => e.type === 'agent_end')
   if (!end) return null
-  let payload: AgentEndPayload = {}
-  try {
-    payload = JSON.parse(end.payload_json ?? '{}') as AgentEndPayload
-  } catch {
-    // A malformed payload is a missing panel, never a broken detail view.
-  }
-  const u = payload.usage
-  if (!u) {
-    // Pre-breakdown run: the event's own token count and the lump cost still hold.
-    return {
-      partial: true,
-      rows: [{ label: 'total', tokens: end.tokens ?? 0, cost: payload.cost ?? 0, kind: 'total' }],
-    }
-  }
-  // Claude Code reports one total cost and no breakdown. Its components arrive
-  // as zero; showing $0 would claim those tokens were free.
-  const unsplit =
-    u.total_cost > 0 && !u.input_cost && !u.output_cost && !u.cache_read_cost && !u.cache_write_cost
-  const part = (cost: number) => (unsplit ? null : cost)
-  const rows: UsageRow[] = [
-    { label: 'input', tokens: u.input_tokens, cost: part(u.input_cost) },
-    { label: 'output', tokens: u.output_tokens, cost: part(u.output_cost) },
-  ]
-  if (u.reasoning_tokens) {
-    // Thinking bills at the output rate, so its share of the output cost is
-    // exact arithmetic — but it is already INSIDE the output row above.
-    const share = u.output_tokens ? (u.output_cost * u.reasoning_tokens) / u.output_tokens : 0
-    rows.push({
-      label: 'thinking',
-      tokens: u.reasoning_tokens,
-      cost: part(share),
-      kind: 'nested',
-      title: 'Thinking tokens — part of output above, billed at the output rate. Not added to the total.',
-    })
-  }
-  rows.push(
-    { label: 'cache read', tokens: u.cache_read_tokens, cost: part(u.cache_read_cost) },
-    { label: 'cache write', tokens: u.cache_write_tokens, cost: part(u.cache_write_cost) },
-    { label: 'total', tokens: u.total_tokens, cost: u.total_cost, kind: 'total' },
-  )
-  return { rows, partial: false }
+  return usageRows(end, agentConfig.value?.coding_agent)
 })
 
 const NUM = new Intl.NumberFormat('en-US')
@@ -400,7 +345,7 @@ function togglePanel(id: string) {
               <span class="cfg-k">coding agent</span>
               <span class="cfg-chip">
                 <SquareTerminal class="cfg-icon" :size="18" :stroke-width="2" />
-                {{ agentConfig.coding_agent }}
+                {{ harnessName(agentConfig.coding_agent) }}
               </span>
             </div>
             <div v-if="agentConfig.model" class="cfg-row">
@@ -582,10 +527,13 @@ function togglePanel(id: string) {
               >
                 <td class="u-k">{{ r.label }}</td>
                 <td class="u-n">{{ NUM.format(r.tokens) }}</td>
-                <td class="u-c">{{ money(r.cost) }}</td>
+                <td class="u-c">{{ fmtUsageCost(r, phaseUsage.subscription, money) }}</td>
               </tr>
             </tbody>
           </table>
+          <p v-if="phaseUsage.subscription" class="faint u-note">
+            this call ran on a subscription: tokens are counted, and there is no dollar price
+          </p>
           <p v-if="phaseUsage.partial" class="faint u-note">
             this run predates the per-component breakdown — only the total was recorded
           </p>

@@ -3,7 +3,8 @@ import { computed, onMounted, onUnmounted, shallowRef } from 'vue'
 import type { TrialAttemptCard, TrialView } from '../lib/types'
 import { fetchTrial } from '../lib/api'
 import { hrefFor } from '../lib/router'
-import { rosterLabel } from '../lib/format'
+import { fmtTokens, rosterLabel } from '../lib/format'
+import { fmtAttemptCost } from '../lib/spend'
 
 // One trial's attempts side by side (trials.md decision 24): the gates, cost,
 // time, diff, and the panel's ranks, with the suggestion trial.py recorded.
@@ -30,6 +31,9 @@ onMounted(() => {
 onUnmounted(() => clearInterval(timer))
 
 const dollars = (n: number) => `$${n.toFixed(2)}`
+const subscriptionTokens = computed(() =>
+  (view.value?.attempts ?? []).reduce((sum, a) => sum + (a.subscription?.tokens ?? 0), 0),
+)
 function duration(s: number | null): string {
   if (s === null) return '-'
   const m = Math.floor(s / 60)
@@ -82,7 +86,7 @@ const oneFamily = computed(() => (view.value?.families.length ?? 0) < 2)
             <td :class="a.review ?? ''">{{ a.review ?? '-' }}</td>
             <td>{{ rank(a.rank) }}</td>
             <td>{{ rank(a.rank_others) }}</td>
-            <td>{{ dollars(a.cost) }}</td>
+            <td>{{ fmtAttemptCost(a.cost, a.subscription, (n) => dollars(n ?? 0)) }}</td>
             <td>{{ duration(a.seconds) }}</td>
             <td>{{ diff(a) }}</td>
             <td>{{ a.tokens.toLocaleString() }}</td>
@@ -103,7 +107,7 @@ const oneFamily = computed(() => (view.value?.families.length ?? 0) < 2)
         The panel run did not finish; <code>just trial-review {{ view.trial }}</code> runs it again.
       </p>
       <p class="dim">
-        total {{ dollars(view.total_cost) }}, every attempt plus the panel ({{ dollars(view.panel_cost) }})
+        total {{ dollars(view.total_cost) }}, every attempt plus the panel ({{ dollars(view.panel_cost) }})<template v-if="subscriptionTokens">, plus {{ fmtTokens(subscriptionTokens) }} tokens on subscription</template>
       </p>
     </template>
   </div>

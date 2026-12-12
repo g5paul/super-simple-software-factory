@@ -9,12 +9,15 @@
  * command it started never finished.
  */
 import { computed } from 'vue'
-import type { RunCaps, RunLeftover, RunSandbox, RunTrial, RunWorktree, StopReason, TicketRun, TicketStatus } from '../lib/types'
+import type { RunCaps, RunLeftover, RunSandbox, RunTrial, RunWorktree, StopReason, SubscriptionUse, TicketRun, TicketStatus } from '../lib/types'
 import { trialHref } from '../lib/router'
 import { fmtCost, rosterLabel } from '../lib/format'
+import { fmtTicketCost, subscriptionOnly } from '../lib/spend'
 
 const props = defineProps<{
   cost: number | null
+  /** The run's subscription (agy) calls; they don't count toward the dollar cap. */
+  subscription?: SubscriptionUse | null
   caps: RunCaps | null
   stop: StopReason | null
   leftovers?: RunLeftover[]
@@ -130,7 +133,8 @@ function open(phaseId: string | null) {
 
     <div v-if="cap" class="budget" :title="`max_run_cost ${fmtCost(cap)}`">
       <div class="bar"><div class="fill" :class="barLevel" :style="{ width: `${spentPct}%` }" /></div>
-      <span class="dim">{{ fmtCost(cost) }} of {{ fmtCost(cap) }} run cap</span>
+      <span v-if="subscriptionOnly(subscription)" class="dim">subscription calls don't count toward the {{ fmtCost(cap) }} run cap</span>
+      <span v-else class="dim">{{ fmtCost(cost) }} of {{ fmtCost(cap) }} run cap</span>
     </div>
 
     <div v-for="(left, i) in leftovers ?? []" :key="i" class="leftover" :class="{ link: left.phase_id }"
@@ -160,7 +164,7 @@ function open(phaseId: string | null) {
           <td>{{ t.title }}</td>
           <td><span class="status" :class="t.status">{{ STATUS_LABELS[t.status] }}</span></td>
           <td class="num" :class="{ dim: !t.retries }">{{ t.retries }}</td>
-          <td class="num" :class="{ dim: !t.cost }">{{ t.cost ? fmtCost(t.cost) : '–' }}</td>
+          <td class="num" :class="{ dim: fmtTicketCost(t.cost, t.subscription_tokens) === '–' }">{{ fmtTicketCost(t.cost, t.subscription_tokens) }}</td>
         </tr>
       </tbody>
     </table>

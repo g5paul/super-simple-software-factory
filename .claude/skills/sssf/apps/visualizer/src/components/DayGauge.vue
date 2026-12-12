@@ -39,7 +39,7 @@ const dollars = (n: number) => `$${n.toFixed(2)}`
 const clears = computed(() =>
   day.value?.clears_at ? `${day.value.clears_at.slice(0, 16).replace('T', ' ')} UTC` : '',
 )
-const TIP = 'Calls that ended in the last 24 hours. A call still running counts once it ends.'
+const TIP = 'Calls that ended in the last 24 hours. A call still running counts once it ends. Subscription (Antigravity) calls have no dollar price and are left out.'
 </script>
 
 <template>

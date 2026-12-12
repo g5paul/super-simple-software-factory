@@ -94,3 +94,45 @@ describe("roster labels", () => {
     expect(trialView("t1", [tagged], null, null).attempts[0]?.coding_agent).toBe("Claude Code");
   });
 });
+
+describe("subscription (agy) attempts", () => {
+  const only = { calls: 2, tokens: 310000, priced_calls: 0 };
+  const mixed = { calls: 1, tokens: 310000, priced_calls: 1 };
+
+  test("a roster whose passed attempts are all subscription only has no cost median", () => {
+    const cards = [card("t1", [attempt("a1", "agy", 0, true), attempt("a2", "agy", 0, true)])];
+    const [r] = leaderboard(cards, new Set(), () => "sha-agy", new Map([["a1", only], ["a2", only]]));
+    expect(r?.median_cost).toBeNull();
+    expect(r?.subscription_attempts).toBe(2);
+  });
+
+  test("a subscription-only attempt stays out of the cost median", () => {
+    const cards = [card("t1", [attempt("a1", "mix", 2, true), attempt("a2", "mix", 0, true)])];
+    const [r] = leaderboard(cards, new Set(), () => "sha-mix", new Map([["a2", only]]));
+    expect(r?.median_cost).toBe(2);
+    expect(r?.subscription_attempts).toBe(1);
+  });
+
+  test("a mixed attempt counts its dollars", () => {
+    const cards = [card("t1", [attempt("a1", "mix", 1.24, true)])];
+    const [r] = leaderboard(cards, new Set(), () => "sha-mix", new Map([["a1", mixed]]));
+    expect(r?.median_cost).toBe(1.24);
+    expect("subscription_attempts" in r!).toBe(false);
+  });
+
+  test("without the subscription map the leaderboard reads as before", () => {
+    const [r] = leaderboard([card("t1", [attempt("a1", "main", 2, true)])], new Set(), () => "sha-main");
+    expect(r?.median_cost).toBe(2);
+    expect("subscription_attempts" in r!).toBe(false);
+  });
+
+  test("trialView sets subscription on the attempt whose run is in the map, scored or not", () => {
+    const sub = new Map([["a", only]]);
+    const unscored = trialView("t1", [row("a", "main", "success", 0), row("b", "main", "success", 1)], null, null, sub);
+    expect(unscored.attempts[0]?.subscription).toEqual(only);
+    expect("subscription" in unscored.attempts[1]!).toBe(false);
+    const scored = trialView("t1", [row("a", "main", "success", 0)], card("t1", [attempt("a", "main", 0, true), attempt("b", "main", 1, true)]), null, sub);
+    expect(scored.attempts[0]?.subscription).toEqual(only);
+    expect("subscription" in scored.attempts[1]!).toBe(false);
+  });
+});

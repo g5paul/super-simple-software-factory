@@ -345,7 +345,8 @@ const server = listen((port) => Bun.serve({
       const rows = db.trialAttempts(trial);
       if (!rows.length) return notFound(`no trial ${trial}`);
       const [card] = db.trialScorecards(trial);
-      return json(trialView(trial, rows, card ?? null, db.trialWinners().get(trial) ?? null) satisfies TrialView);
+      return json(trialView(trial, rows, card ?? null, db.trialWinners().get(trial) ?? null,
+                             db.subscriptionFor(rows.map((r) => r.adw_id))) satisfies TrialView);
     }),
 
     // Which roster does this repo's work best: every scored trial, per roster file.
@@ -356,7 +357,9 @@ const server = listen((port) => Bun.serve({
       const db = projects.db(project);
       if (!db) return json([] satisfies RosterRow[]);
       const winners = new Set(db.trialWinners().values());
-      return json(leaderboard(db.trialScorecards(), winners, (file) => rosterSha(project.root, file)) satisfies RosterRow[]);
+      const cards = db.trialScorecards();
+      const subscription = db.subscriptionFor(cards.flatMap((c) => c.attempts.map((a) => a.adw_id)));
+      return json(leaderboard(cards, winners, (file) => rosterSha(project.root, file), subscription) satisfies RosterRow[]);
     }),
 
     "/api/projects/:project/sessions": withDb(

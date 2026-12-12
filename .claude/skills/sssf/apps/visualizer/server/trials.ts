@@ -9,7 +9,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { RosterRow, RunTrial, SessionStatus, TrialAttemptCard, TrialView } from "../shared/types.ts";
+import type { RosterRow, RunTrial, SessionStatus, SubscriptionUse, TrialAttemptCard, TrialView } from "../shared/types.ts";
 import { payload, type RunEvent } from "./runview.ts";
 
 /** An attempt's trial tag, joined to its run. */
@@ -31,15 +31,21 @@ function seconds(start: string | null, end: string | null): number | null {
 }
 
 /** The trial as its runs stand, with the panel's scorecard when there is one. */
-export function trialView(trial: string, rows: AttemptRow[], card: Scorecard | null, merged: string | null): TrialView {
+export function trialView(trial: string, rows: AttemptRow[], card: Scorecard | null, merged: string | null,
+                          subscription: Map<string, SubscriptionUse> = new Map()): TrialView {
   const now = new Map(rows.map((r) => [r.adw_id, r]));
   if (card) {
-    const attempts = card.attempts.map((a) => ({ ...a, status: now.get(a.adw_id)?.status ?? a.status, live: now.get(a.adw_id)?.status === "running" }));
+    const attempts = card.attempts.map((a) => {
+      const sub = subscription.get(a.adw_id);
+      return { ...a, status: now.get(a.adw_id)?.status ?? a.status, live: now.get(a.adw_id)?.status === "running", ...(sub ? { subscription: sub } : {}) };
+    });
     return { ...card, attempts, merged, running: attempts.some((a) => a.live), scored: true };
   }
   const attempts: TrialAttemptCard[] = rows.map((r) => {
     const tag = JSON.parse(r.payload_json) as Partial<TrialAttemptCard> & { index?: number };
+    const sub = subscription.get(r.adw_id);
     return {
+      ...(sub ? { subscription: sub } : {}),
       adw_id: r.adw_id, roster: tag.roster ?? "?", roster_file: tag.roster_file ?? "",
       roster_sha256: tag.roster_sha256 ?? "", coding_agent: tag.coding_agent, family: tag.family ?? "",
       status: r.status, cost: r.cost, tokens: r.tokens, seconds: seconds(r.started_at, r.ended_at),
@@ -68,8 +74,9 @@ function median(values: number[]): number | null {
 }
 
 /** One row per roster name and file hash, over every scored trial. Most wins first. */
-export function leaderboard(cards: Scorecard[], winners: Set<string>, current: (rosterFile: string) => string | null): RosterRow[] {
-  const rows = new Map<string, { row: RosterRow; trials: Set<string>; costs: number[]; times: number[] }>();
+export function leaderboard(cards: Scorecard[], winners: Set<string>, current: (rosterFile: string) => string | null,
+                            subscription: Map<string, SubscriptionUse> = new Map()): RosterRow[] {
+  const rows = new Map<string, { row: RosterRow; trials: Set<string>; costs: number[]; times: number[]; subscriptionAttempts: number }>();
   for (const card of cards) {
     for (const a of card.attempts) {
       const key = `${a.roster}\u0000${a.roster_sha256}`;
@@ -78,7 +85,7 @@ export function leaderboard(cards: Scorecard[], winners: Set<string>, current: (
         entry = {
           row: { roster: a.roster, sha256: a.roster_sha256, current: current(a.roster_file) === a.roster_sha256,
                  trials: 0, attempts: 0, passed: 0, wins: 0, median_cost: null, median_seconds: null },
-          trials: new Set(), costs: [], times: [],
+          trials: new Set(), costs: [], times: [], subscriptionAttempts: 0,
         };
         rows.set(key, entry);
       }
@@ -88,13 +95,18 @@ export function leaderboard(cards: Scorecard[], winners: Set<string>, current: (
       if (winners.has(a.adw_id)) entry.row.wins += 1;
       if (a.passed) {
         entry.row.passed += 1;
-        entry.costs.push(a.cost);
+        const sub = subscription.get(a.adw_id);
+        if (sub && sub.calls > 0 && sub.priced_calls === 0) entry.subscriptionAttempts += 1;
+        else entry.costs.push(a.cost);
         if (a.seconds !== null) entry.times.push(a.seconds);
       }
     }
   }
   return [...rows.values()]
-    .map(({ row, trials, costs, times }) => ({ ...row, trials: trials.size, median_cost: median(costs), median_seconds: median(times) }))
+    .map(({ row, trials, costs, times, subscriptionAttempts }) => ({
+      ...row, trials: trials.size, median_cost: median(costs), median_seconds: median(times),
+      ...(subscriptionAttempts > 0 ? { subscription_attempts: subscriptionAttempts } : {}),
+    }))
     .sort((a, b) => b.wins - a.wins || b.passed - a.passed || a.roster.localeCompare(b.roster));
 }
 

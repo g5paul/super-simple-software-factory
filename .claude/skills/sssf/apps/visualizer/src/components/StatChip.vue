@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { BookOpen, CircleDollarSign, Coins, PenLine, Timer } from 'lucide-vue-next'
-import { fmtCost, fmtDuration, fmtTokens } from '../lib/format'
+import { fmtDuration, fmtTokens } from '../lib/format'
+import type { SubscriptionUse } from '../lib/types'
+import { fmtRunCost, runCostTitle } from '../lib/spend'
 
 const props = defineProps<{
   kind: 'cost' | 'tokens' | 'runtime' | 'read' | 'written'
@@ -9,6 +11,8 @@ const props = defineProps<{
   value: number | null | undefined
   /** Bare value, no pill chrome — for tight spots like waterfall blocks. */
   compact?: boolean
+  /** The run's subscription (agy) calls, beside its dollars. */
+  subscription?: SubscriptionUse | null
 }>()
 
 const ICONS = {
@@ -38,15 +42,20 @@ const TITLES = {
     'once, so this is a true count of output.',
 }
 
+const title = computed(() => {
+  const extra = props.kind === 'cost' ? runCostTitle(props.subscription) : null
+  return extra ? `${TITLES.cost} ${extra}` : TITLES[props.kind]
+})
+
 const text = computed(() => {
-  if (props.kind === 'cost') return fmtCost(props.value)
+  if (props.kind === 'cost') return fmtRunCost(props.value, props.subscription)
   if (props.kind === 'runtime') return fmtDuration(props.value ?? NaN)
   return fmtTokens(props.value)
 })
 </script>
 
 <template>
-  <span class="stat" :class="{ compact }" :title="TITLES[kind]">
+  <span class="stat" :class="{ compact }" :title="title">
     <component :is="ICONS[kind]" class="stat-icon" :size="compact ? 17 : 19" :stroke-width="2" />
     <span class="stat-value">{{ text }}</span>
   </span>

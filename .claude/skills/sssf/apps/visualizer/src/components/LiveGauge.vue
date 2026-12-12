@@ -62,7 +62,7 @@ const TIP = "Each live run's current attempt: calls that ended since its process
     <div v-if="live.runs.length" class="runs dim">
       <span v-for="r in live.runs" :key="r.adw_id" class="run">
         <a v-if="links" :href="runHref(r.adw_id)">{{ r.adw_id }}</a><template v-else>{{ r.adw_id }}</template>
-        {{ dollars(r.cost) }}
+        {{ r.subscription && r.cost === 0 ? 'subscription' : dollars(r.cost) }}
       </span>
     </div>
     <div v-if="level === 'high'" class="stops">new runs and sends stop until a run finishes</div>

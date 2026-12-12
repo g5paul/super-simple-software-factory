@@ -3,6 +3,7 @@ import { onMounted, shallowRef } from 'vue'
 import type { RosterRow } from '../lib/types'
 import { fetchRosters } from '../lib/api'
 import { rosterLabel } from '../lib/format'
+import { fmtRosterCost } from '../lib/spend'
 
 // Which roster does this repo's work best (trials.md decision 25): one row per
 // roster file version, from every trial whose panel ran. Shown once there is one.
@@ -20,7 +21,7 @@ onMounted(async () => {
 
 const dollars = (n: number | null) => (n === null ? '-' : `$${n.toFixed(2)}`)
 const minutes = (s: number | null) => (s === null ? '-' : `${(s / 60).toFixed(1)}m`)
-const TIP = 'From every trial whose panel ran. Medians are over the attempts that passed every gate.'
+const TIP = 'From every trial whose panel ran. Medians are over the attempts that passed every gate. An attempt made only of subscription calls has no dollar cost and stays out of the cost median.'
 </script>
 
 <template>
@@ -41,7 +42,7 @@ const TIP = 'From every trial whose panel ran. Medians are over the attempts tha
           <td>{{ r.trials }}</td>
           <td>{{ r.passed }} of {{ r.attempts }}</td>
           <td>{{ r.wins }}</td>
-          <td>{{ dollars(r.median_cost) }}</td>
+          <td>{{ fmtRosterCost(r.median_cost, r.subscription_attempts, dollars) }}</td>
           <td>{{ minutes(r.median_seconds) }}</td>
         </tr>
       </tbody>

@@ -99,6 +99,7 @@ Code goes under `templates/adws/adw_modules/` unless a path says otherwise.
    - **The run start.** Before the first `agy` call of a run:
      - The run is `sandbox: none` with `local_guard: agentsh` (decision 2). Any other setting stops it, before any agent starts, with a message naming the setting.
      - `gh repo view --json visibility` on the repo's origin reports `PUBLIC` (decision 1). A private or internal repo stops the run, and so does a failure to read the visibility. Ask once per run.
+     - Hold the program's name in a module constant (`GH = "gh"`), so tests can point it at a stand-in with another name. See "Running the tests" for why.
    - **The sandboxes.** `sandbox.py` and `sandbox_remote.py` refuse a roster with an `agy` agent under OpenShell, Vercel or E2B, with the decision 2 message.
    - **`trial.py`.** Handle `agy` wherever it branches on `coding_agent`. Its provider is `google-antigravity`.
    - **The guard-change chain** (`adws/adw_guard_change.py`, decision 12) refuses to start if any agent it uses has `coding_agent: agy`.
@@ -142,7 +143,7 @@ A stdlib Python script under `tests/fixtures/` (decision 21), started in place o
 **The wiring:**
 - **A roster with an `agy` agent validates.**
 - **Validation refuses,** on an `agy` agent: `max_call_cost`, `extensions`, `harness_engineering`, an unknown `thinking`, and a `tools` name with no `agy` mapping.
-- **Run start refuses** `local_guard: none` and each `--sandbox` value. A `gh` stand-in on `PATH` reporting `PRIVATE`, `INTERNAL`, or an error stops the run. `PUBLIC` lets it through.
+- **Run start refuses** `local_guard: none` and each `--sandbox` value. A stand-in for `gh` reporting `PRIVATE`, `INTERNAL`, or an error stops the run. `PUBLIC` lets it through.
 - **The guard-change chain refuses** a config whose agents include `agy`.
 - **A mixed roster,** one agent each of `pi`, `claude_code` and `agy`, picks the right driver for each.
 - **A Claude Code or pi call** is unchanged: same command, same environment, same events.
@@ -158,6 +159,8 @@ A stdlib Python script under `tests/fixtures/` (decision 21), started in place o
 ## Running the tests
 
 From `.claude/skills/sssf`, run only the test files this change touches and the ones the bar names, with `-m 'not pushes and not host_only'`. Don't run the whole suite: the chain's verify step does that. Under agentsh, every command a test starts becomes an event, and the chain reads every event back after the build. No test calls Google or the real `agy`.
+
+**Never run a program named `gh` in a test, stand-in or not.** Inside a run, agentsh refuses every exec of a command named `gh` (rule `sssf-no-gh`), and each refusal counts toward the build's stop. Run 67608ff9 ended this way: its tests put a stand-in called `gh` on `PATH`, and the build stopped after 150 refusals. Point the `GH` constant at a stand-in with another name, such as `fake-gh`, and keep the real `gh` out of every test.
 
 ## Out of scope
 

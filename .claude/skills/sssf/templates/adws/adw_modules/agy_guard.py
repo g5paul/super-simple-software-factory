@@ -2,7 +2,9 @@
 
 `agy` (Google's Antigravity CLI) runs the relay (agy_hook.py) before each tool call. The relay
 sends the call to a HookServer in SSSF's process, which judges it here. The judge adds no rules
-of its own: a command meets sssf_refuse.refusal, a path meets secret_files and permissions.permitted.
+of its own: a command meets the agent's stop rules (rules.breach) and then sssf_refuse.refusal, a path
+meets secret_files and permissions.permitted. A stop-rule deny is marked (Verdict.stop) and the driver
+stops the run on it (agent_agy.py), so a stop rule's command never runs, a subagent's included.
 What it adds is a closed table of the tools and argument shapes it knows (ARGS). Anything else is
 denied, so a wrong guess costs a working tool, never an unchecked call.
 
@@ -44,7 +46,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-from . import agentsh_guard, agy_hook, permissions, secret_files, sssf_refuse
+from . import agentsh_guard, agy_hook, permissions, rules, secret_files, sssf_refuse
 from .guard_types import AgentConfig, SSSFConfig
 
 
@@ -139,6 +141,7 @@ class CallRules:
     tools: Optional[list[str]]   # the agent's resolved tools, as AgentRequest.tools
     refuse_rules: list           # as AgentRequest.refuse_rules: rules.refusing(...)'s output
     secret_files: list           # as AgentRequest.secret_files: absolute paths
+    stop_rules: list = ()        # as AgentRequest.stop_rules: rules.stopping(...)'s output
 
 
 @dataclass(frozen=True)
@@ -146,6 +149,7 @@ class Verdict:
     allow: bool
     reason: str = ""
     builtin: bool = False        # SSSF's own secret-file rule made the deny, not a repo's rule or the tool table
+    stop: Optional[tuple] = None  # (rule, pattern) when a stop rule made the deny: the driver stops the run
 
 
 def tool_problems(tools: Optional[list[str]]) -> list[str]:
@@ -300,6 +304,12 @@ def _command_refusal(line: str, refuse_rules: list) -> Optional[str]:
     return None
 
 
+def _stop_verdict(rule, pattern: str) -> Verdict:
+    return Verdict(False, f"{sssf_refuse.REFUSED}: it matches this repo's rule {rule.rule[:200]!r} "
+                          f"(pattern {json.dumps(pattern)}). Nothing ran. SSSF is stopping the run, "
+                          "because this rule stops a run on a match.", stop=(rule, pattern))
+
+
 def judge(call, rules_: CallRules) -> Verdict:
     """The verdict for a hook's `toolCall`. Never raises."""
     name = call.get("name") if isinstance(call, dict) else None
@@ -312,6 +322,9 @@ def judge(call, rules_: CallRules) -> Verdict:
         if not _fits(name, args):
             return _no_shape(name)
         if name == "run_command":
+            found = rules.breach(list(rules_.stop_rules or ()), args["CommandLine"])
+            if found:
+                return _stop_verdict(*found)
             reason = _command_refusal(args["CommandLine"], rules_.refuse_rules)
             if reason is None:
                 return Verdict(True)
@@ -371,6 +384,7 @@ class Record:
     allow: bool
     reason: str
     builtin: bool = False
+    stop: Optional[tuple] = None
 
 
 class HookServer:
@@ -512,7 +526,7 @@ class HookServer:
             self._records.append(Record(source, conversation_id if isinstance(conversation_id, str) else "",
                                         name if isinstance(name, str) else "",
                                         args if isinstance(args, dict) else {}, verdict.allow, verdict.reason,
-                                        verdict.builtin))
+                                        verdict.builtin, verdict.stop))
 
     def answer(self, raw: bytes) -> bytes:
         """The reply bytes for one hook input. A pure function of the bytes and the rules."""

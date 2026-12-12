@@ -3,8 +3,11 @@
 Starts `agy acp` under agentsh and talks ACP (JSON-RPC lines) over its stdin and stdout: one process and
 one session per call. SSSF is the client. It serves no file or terminal method, answers each
 `session/request_permission` with the judge's verdict (agy_guard.HookServer.permission), and binds every
-tool call agy reports as running to a record the hook's judge made. A call with no record stops the run
-(AgyHookMissed): the relay failed, and agy goes on without it when it does.
+tool call agy reports as running or finished (in_progress, completed, failed) to a record the hook's judge
+made. A call with no record stops the run (AgyHookMissed): the relay failed, and agy goes on without it
+when it does. A hook record binds to one tool run: a finished call reported again needs a record of its
+own. A record a stop rule made (Verdict.stop) ends the run with a rules.RuleBreach, raised in
+records_check before any agy_refused is sent.
 
 What it trusts: the HookServer's records, which live in SSSF's memory. Never a line from agy's stdout
 for a verdict, a refusal count or a trace of a refusal. Events handed to `on_event` are built here from
@@ -91,7 +94,8 @@ class AgyNotSignedIn(AgyRefused):
 
 
 class AgyHookMissed(AgyRefused):
-    """A tool call agy reported as running has no hook verdict."""
+    """A tool call agy reported as running or finished (in_progress, completed or failed) has no hook
+    verdict, or a finished call was reported again and no second record covers it."""
 
 
 class AgyDeniedCallRan(AgyRefused):
@@ -458,11 +462,15 @@ class _Call:
         name = next((update[k] for k in ("name", "toolName", "title") if isinstance(update.get(k), str)), None)
         args = update.get("rawInput") if isinstance(update.get("rawInput"), dict) else update.get("args")
         new_status = update.get("status") if isinstance(update.get("status"), str) else None
+        if call["finished"] and new_status is None:
+            return          # nothing to say about a finished call: no name, args or text is merged
         record = call["record"]
-        # A bound call that changes its name or args, or starts again after it finished, is a new call:
-        # it needs a hook record of its own.
-        if call["bound"] and ((name and name != record.name) or (isinstance(args, dict) and args != record.args)
-                              or (call["finished"] and new_status in ("pending", "in_progress"))):
+        # A hook record binds to one tool run. A finished call reported again with any status, or a bound
+        # call that changes its name or args, is a new run: it needs a hook record of its own. A finished
+        # call keeps its name and args unless the update gives new ones.
+        if call["finished"]:
+            call.update({"status": "", "text": "", "record": None, "bound": False, "finished": False})
+        elif call["bound"] and ((name and name != record.name) or (isinstance(args, dict) and args != record.args)):
             call.update({"args": None, "status": "", "text": "", "record": None, "bound": False,
                          "finished": False})
         if name:
@@ -475,7 +483,7 @@ class _Call:
         if text:
             call["text"] = text
         status = call["status"]
-        if status in ("in_progress", "completed") and not call["bound"]:
+        if status in ("in_progress", "completed", "failed") and not call["bound"]:
             self._bind(call_id, call)
         if status == "completed" and call["record"] is not None and not call["record"].allow:
             raise AgyDeniedCallRan(
@@ -498,8 +506,14 @@ class _Call:
                 if record.allow:
                     self.emit({"type": "agy_tool_call", "toolCallId": call_id.split(":", 1)[1], "toolName": name, "args": args})
                 return
+        status = call["status"]
+        shown = json.dumps(args, default=str)[:200]
+        if status == "failed":
+            raise AgyHookMissed(
+                f"agy reported {name!r} {status} ({shown}) with no verdict from SSSF's hook, so the relay "
+                "didn't run or didn't answer, and SSSF can't tell what ran. The run is stopped.")
         raise AgyHookMissed(
-            f"agy reported {name!r} running ({json.dumps(args, default=str)[:200]}) with no verdict from SSSF's "
+            f"agy reported {name!r} {status} ({shown}) with no verdict from SSSF's "
             "hook, so the relay didn't run or didn't answer. The run is stopped: the call has already started.")
 
     # the judge's records
@@ -512,6 +526,15 @@ class _Call:
             self.records.append(record)
             if record.allow:
                 continue
+            if record.stop is not None:
+                # A stop rule's deny: the command didn't run. Stop the run here, before any agy_refused,
+                # so the forwarder never counts, traces or re-checks this record.
+                rule, pattern = record.stop
+                line = record.args.get("CommandLine")
+                stop = rules.RuleBreach(self.request.agent_name, rule, pattern,
+                                        line if isinstance(line, str) else "", refusals=1)
+                stop.partial = self.result
+                raise stop
             if record.source == "hook":
                 self.unmatched.append(record)
             elif record.source == "permission":
@@ -592,9 +615,12 @@ def _converse(call: _Call, process, result: AgentResult) -> None:
     if request.agent is None or request.cfg is None:
         raise AgyRefused("the request carries no agent and no config, so SSSF can't judge agy's calls; "
                          "this is a bug in the caller")
+    if request.stop_rules is None:
+        raise AgyRefused("the request carries no stop rules (not even an empty list), so SSSF can't judge "
+                         "agy's calls against them; this is a bug in the caller")
     rules_ = agy_guard.CallRules(agent=request.agent, cfg=request.cfg, root=os.path.abspath(request.cwd),
                                  tools=request.tools, refuse_rules=request.refuse_rules,
-                                 secret_files=request.secret_files)
+                                 secret_files=request.secret_files, stop_rules=list(request.stop_rules))
     try:
         call.server = agy_guard.HookServer(agy_guard.calls_root(), session_id, rules_).start()
     except agy_guard.AgyGuardError as error:

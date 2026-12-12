@@ -235,3 +235,27 @@ def test_agentsh_start_passes_stdin_to_the_tree_only_when_true():
     agentsh_guard.start(tree, "pi", ["x"], cwd=".", env={}, guard=guard)
     agentsh_guard.start(tree, "agy", ["x"], cwd=".", env={}, guard=guard, stdin=True)
     assert seen == [{}, {"stdin": True}]
+
+
+def test_stop_rules_go_to_an_agy_agent_only():
+    from adw_modules import rules
+    enforced = [rules.AgentRule(rule="no deploys", forbid=[r"\bdeploy\b"]),
+                rules.AgentRule(rule="no rm", on_match="refuse", forbid=["rm"]), "plain"]
+    cfg = config("pi", "claude_code", "agy")
+    pi, claude, agy = cfg.agents[:3]
+    assert agents._stop_rules(pi, enforced) is None and agents._stop_rules(claude, enforced) is None
+    assert agents._stop_rules(agy, enforced) == rules.stopping(enforced) == [enforced[0]]
+
+
+def test_the_stop_rules_stay_out_of_the_request_dump():
+    from adw_modules.data_types import AgentRequest
+    fields = dict(prompt="p", system_prompt="s", agent_name="a", adw_id="i", model="m", thinking="t",
+                  session_id="s", session_dir="/d", raw_output_path="/r", data_root="/x", cwd="/c")
+    given = AgentRequest(**fields, stop_rules=["x"])
+    assert "stop_rules" not in given.model_dump() and "stop_rules" not in given.model_dump_json()
+    assert AgentRequest(**fields).stop_rules is None
+
+
+def test_claude_code_and_pi_never_read_stop_rules():
+    for module in (agent_cc, agent_pi):
+        assert "stop_rules" not in Path(module.__file__).read_text()

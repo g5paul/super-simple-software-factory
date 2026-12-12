@@ -279,6 +279,7 @@ def execute(run, phase: Phase, call: AgentCall) -> EnvelopeBase:
             refusal_tally=tally,
             agent=agent,
             cfg=run.cfg,
+            stop_rules=_stop_rules(agent, enforced),
         )
         forward = _event_forwarder(run, phase, agent.name, interface, enforced,
                                    uncounted=(builtin,) if builtin else (), tally=tally)
@@ -714,6 +715,11 @@ def _secret_guard(run) -> tuple[list[str], Optional[rules.AgentRule]]:
     return files, secret_files.shell_rule(files)
 
 
+def _stop_rules(agent, enforced: list) -> Optional[list]:
+    """The stop rules agy's judge applies: rules.stopping(enforced) for an agy agent, else None."""
+    return rules.stopping(enforced) if agent.coding_agent == "agy" else None
+
+
 def _event_forwarder(run, phase: Phase, agent_name: str, interface, enforced: list = (),
                      can_refuse: bool = True, uncounted: tuple = (), tally=None):
     """One tool_call event per real tool call, with its exact args and result.
@@ -740,6 +746,9 @@ def _event_forwarder(run, phase: Phase, agent_name: str, interface, enforced: li
     judge's own record; `refused` counts it (not a built-in secret-file refusal, `counted` false),
     traces it as `rule_refused`, and raises RuleBreach at the third. Only calls the judge allowed are
     announced as `agy_tool_call`, so a forbid rule's match there stops the run at once.
+    The judge denies a stop rule's match before the command runs, and the driver raises that
+    RuleBreach itself, without an `agy_refused` event. The two stop-rule checks here are the backstop,
+    for a deny the judge made before its command check and for a request that carried no stop rules.
     On any other harness an `agy_` event counts for nothing.
 
     The rule reads cover only the event types of the harness `interface` runs

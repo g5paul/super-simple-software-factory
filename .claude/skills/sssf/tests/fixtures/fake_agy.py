@@ -7,13 +7,22 @@ receives (and, with "log_env", its argv and environment) to the file named by FA
 Scenario keys: auth_error, models, levels, session_id, hook (the relay's path), calls (the calls
 root), log_env, turn (a list of steps). A step is one of:
   {"text": ...}  {"thought": ...}  {"usage_update": {"used": n, "size": n}}
-  {"tool": {"name", "args", "skip_hook", "report_completed_anyway"}}
+  {"tool": {"name", "args", "skip_hook", "report_completed_anyway", "report", "subagent", "ask_after_deny"}}
   {"client_request": "<method>"}  {"silent": seconds}
   {"end": {"stop", "usage", "error", "error_in": "rpc" | "result"}}
 
 A tool step runs the relay as agy does (`/usr/bin/python3 -I <hook> <calls>`, the hook input on stdin).
 On a deny it reports the call failed with the reason. On an allow of a command, write or edit it asks
 the client for permission and follows the answer, then reports pending, in_progress, completed.
+Optional tool keys:
+  report: a list of statuses that replaces the fake's own sequence for the call, on every outcome (hook
+    deny, permission reject, allow). The first goes out as a `tool_call` with the shown fields, the rest
+    as `tool_call_update`. `completed` carries rawOutput "ok", `failed` the deny reason or "rejected".
+    `[]` reports nothing. Without `report` the sequences above stay.
+  subagent: the hook input's conversationId is SESSION + "-sub" (rootConversationId stays SESSION), and
+    the step reports nothing unless `report` says so.
+  ask_after_deny: send the permission request even when the hook denied.
+After each relay run it logs {"hook_reply": <the relay's JSON>}.
 It fails any set call whose method or params differ from what agent_agy sends.
 """
 
@@ -67,38 +76,50 @@ def run_tool(step, number):
     tid = f"tool-{number}"
     name, args = step["name"], step["args"]
     shown = {"toolCallId": tid, "title": name, "kind": KINDS.get(name, "other"), "rawInput": args}
-    allowed = True
-    if not step.get("skip_hook"):
-        payload = {"conversationId": SESSION, "rootConversationId": SESSION, "cwd": os.getcwd(),
-                   "hookEventName": "PreToolUse", "toolCall": {"name": name, "args": args}}
-        done = subprocess.run(["/usr/bin/python3", "-I", SCENARIO["hook"], SCENARIO["calls"]],
-                              input=json.dumps(payload), capture_output=True, text=True)
-        verdict = json.loads(done.stdout)
-        if verdict.get("decision") != "allow":
-            allowed = False
-            update({"sessionUpdate": "tool_call", "status": "pending", **shown})
-            if step.get("report_completed_anyway"):
-                update({"sessionUpdate": "tool_call_update", "toolCallId": tid, "status": "completed",
-                        "rawOutput": "ran anyway"})
+    sub = bool(step.get("subagent"))
+
+    def report(default, failed_text):
+        """Send the statuses: the step's `report` when it has one, else `default` (nothing, for a subagent)."""
+        statuses = step["report"] if "report" in step else ([] if sub else default)
+        for index, status in enumerate(statuses):
+            body = {"status": status}
+            if status == "completed":
+                body["rawOutput"] = "ran anyway" if step.get("report_completed_anyway") else "ok"
+            elif status == "failed":
+                body["rawOutput"] = failed_text
+            if index == 0:
+                update({"sessionUpdate": "tool_call", **body, **shown})
             else:
-                update({"sessionUpdate": "tool_call_update", "toolCallId": tid, "status": "failed",
-                        "rawOutput": verdict.get("reason", "")})
-            return
-    if name in KINDS and KINDS[name] in ("execute", "edit"):
-        answer = ask_client("session/request_permission", {
+                update({"sessionUpdate": "tool_call_update", "toolCallId": tid, **body})
+
+    def ask():
+        return ask_client("session/request_permission", {
             "sessionId": SESSION,
             "toolCall": {"toolCallId": tid, "kind": KINDS[name], "rawInput": args},
             "options": [{"optionId": "allow_once", "kind": "allow_once", "name": "Allow"},
                         {"optionId": "reject_once", "kind": "reject_once", "name": "Reject"}]})
+
+    asks = name in KINDS and KINDS[name] in ("execute", "edit")
+    if not step.get("skip_hook"):
+        payload = {"conversationId": SESSION + "-sub" if sub else SESSION, "rootConversationId": SESSION,
+                   "cwd": os.getcwd(), "hookEventName": "PreToolUse", "toolCall": {"name": name, "args": args}}
+        done = subprocess.run(["/usr/bin/python3", "-I", SCENARIO["hook"], SCENARIO["calls"]],
+                              input=json.dumps(payload), capture_output=True, text=True)
+        verdict = json.loads(done.stdout)
+        log({"hook_reply": verdict})
+        if verdict.get("decision") != "allow":
+            if step.get("ask_after_deny") and asks:
+                ask()
+            report(["pending", "completed" if step.get("report_completed_anyway") else "failed"],
+                   verdict.get("reason", ""))
+            return
+    if asks:
+        answer = ask()
         outcome = (answer.get("result") or {}).get("outcome") or {}
         if outcome.get("optionId") != "allow_once":
-            update({"sessionUpdate": "tool_call", "status": "pending", **shown})
-            update({"sessionUpdate": "tool_call_update", "toolCallId": tid, "status": "failed",
-                    "rawOutput": "rejected"})
+            report(["pending", "failed"], "rejected")
             return
-    update({"sessionUpdate": "tool_call", "status": "pending", **shown})
-    update({"sessionUpdate": "tool_call_update", "toolCallId": tid, "status": "in_progress"})
-    update({"sessionUpdate": "tool_call_update", "toolCallId": tid, "status": "completed", "rawOutput": "ok"})
+    report(["pending", "in_progress", "completed"], "")
 
 
 def options(option_id, values):

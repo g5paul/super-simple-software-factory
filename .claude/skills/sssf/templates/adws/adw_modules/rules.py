@@ -30,6 +30,9 @@ reads only the running harness's own event types (`agents.RULE_EVENT_TYPES`),
 so a line of the other harness's type that a command writes to the stream
 counts for nothing.
 
+On agy the judge denies a stop rule's match before the command runs, and the driver then stops the run
+(`agy_guard.judge`, `agent_agy`).
+
 So every `forbid` pattern must read the same in both languages: the settings fail to load on Python syntax JavaScript reads differently or can't compile (`_python_only`).
 """
 
@@ -174,7 +177,7 @@ class RuleBreach(RuntimeError):
         self.partial = None         # the AgentResult so far, set by the interface that killed it
         if refusals:
             super().__init__(
-                f"SSSF refused {agent} {refusals} times for {whose}: {rule.rule} "
+                f"SSSF refused {agent} {refusals} time{'' if refusals == 1 else 's'} for {whose}: {rule.rule} "
                 f"(matched {pattern!r}; last `{command[:300]}`). Nothing refused ran. SSSF "
                 "stopped the agent so it doesn't keep trying: give it another way, or do "
                 "that step yourself.")
@@ -326,6 +329,12 @@ def refusing(rules: list, builtin: Optional["AgentRule"] = None) -> list[dict]:
     return [{"rule": rule.rule, "forbid": rule.forbid, **({"builtin": True} if rule is builtin else {})}
             for rule in rules
             if isinstance(rule, AgentRule) and rule.on_match == "refuse" and rule.forbid]
+
+
+def stopping(rules: list) -> list[AgentRule]:
+    """The stop rules: the AgentRule objects (not copies) with a `forbid` whose `on_match` isn't refuse."""
+    return [rule for rule in rules
+            if isinstance(rule, AgentRule) and rule.forbid and rule.on_match != "refuse"]
 
 
 def breach(rules: list, command: str) -> Optional[tuple[AgentRule, str]]:

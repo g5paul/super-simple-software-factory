@@ -1,7 +1,7 @@
 """The config and request models the guard reads, and the loader that builds the config.
 Guard code.
 
-`writes`, `protected_files`, `refuse_rules`, `secret_files`, `agent_env` and `local_guard`
+`writes`, `protected_files`, `refuse_rules`, `stop_rules`, `secret_files`, `agent_env` and `local_guard`
 decide verdicts, so the models that carry them live here and `permissions`, `gates`,
 `agent_cc` and `agent_pi` import them from here, not from `data_types.py`. `data_types.py`
 re-exports these names; `agents.py` re-exports `load_config`. Imports: standard library,
@@ -217,6 +217,8 @@ class AgentRequest(BaseModel):
     refusal_tally: Any = Field(default=None, exclude=True)   # rules.RefusalTally, shared with the forwarder
     agent: Any = Field(default=None, exclude=True)   # the resolved AgentConfig (agy's judge: permissions.permitted)
     cfg: Any = Field(default=None, exclude=True)     # the run's SSSFConfig (the same)
+    # agy's judge only: rules.stopping(...)'s output. None on pi and Claude Code, which never read it.
+    stop_rules: Any = Field(default=None, exclude=True)
 
 
 class UsageBreakdown(BaseModel):

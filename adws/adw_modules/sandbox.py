@@ -109,6 +109,8 @@ def check_roster(provider: str, cfg) -> None:
         raise SystemExit(f"--sandbox runs pi agents on the ChatGPT sign-in only (openai/ models), "
                          f"and {', '.join(other)} use another provider, whose key would have to "
                          "go into the VM.")
+    from . import agy_guard
+    agy_guard.refuse_roster(cfg, f"--sandbox {provider}")
 
 
 def extensions_in_clone(cfg, root: Path, commit: str, tree: Path) -> None:

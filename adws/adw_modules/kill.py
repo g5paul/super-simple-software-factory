@@ -33,11 +33,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .agent_cc import CLAUDE_PATH
+from .agy_guard import BINARY_NAME as AGY_BINARY
 from .agent_pi import PI_PATH
 from .tracer import Tracer
 from .utils import just
 
-BINARIES = {"claude_code": Path(CLAUDE_PATH).name, "pi": Path(PI_PATH).name}
+BINARIES = {"claude_code": Path(CLAUDE_PATH).name, "pi": Path(PI_PATH).name, "agy": AGY_BINARY}
 CLOCK_SLACK_SECONDS = 5     # the row is written just after the spawn, not before
 # On WSL, `ps` sometimes gives a process a few milliseconds old an age of
 # 441,077,234 days: its start reads as just after "now", and the negative age

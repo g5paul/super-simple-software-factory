@@ -93,8 +93,11 @@ defaults:
     - .claude/skills/sssf/tests/test_agy_guard.py
     - .claude/skills/sssf/tests/test_agy_guard_review.py
     - .claude/skills/sssf/tests/test_agy_hook.py
+    - .claude/skills/sssf/tests/test_agent_agy.py
+    - .claude/skills/sssf/tests/test_agy_wiring.py
     - .claude/skills/sssf/tests/fixtures/cc_turn1.jsonl
     - .claude/skills/sssf/tests/fixtures/cc_turn2.jsonl
+    - .claude/skills/sssf/tests/fixtures/fake_agy.py
     - .claude/skills/sssf/tests/fixtures/agentsh-first-real-runs/
     - .claude/skills/sssf/templates/harness_engineering/subagents.ts
     - .claude/skills/sssf/tests/test_subagents_extension.py
@@ -397,8 +400,11 @@ agents:
       - .claude/skills/sssf/tests/test_agy_guard.py
       - .claude/skills/sssf/tests/test_agy_guard_review.py
       - .claude/skills/sssf/tests/test_agy_hook.py
+      - .claude/skills/sssf/tests/test_agent_agy.py
+      - .claude/skills/sssf/tests/test_agy_wiring.py
       - .claude/skills/sssf/tests/fixtures/cc_turn1.jsonl
       - .claude/skills/sssf/tests/fixtures/cc_turn2.jsonl
+      - .claude/skills/sssf/tests/fixtures/fake_agy.py
       - .claude/skills/sssf/tests/fixtures/agentsh-first-real-runs/
       - .claude/skills/sssf/templates/harness_engineering/subagents.ts
       - .claude/skills/sssf/tests/test_subagents_extension.py

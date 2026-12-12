@@ -421,6 +421,7 @@ def main(prompt: str, config: str = "adws/adw_sssf_config/sssf.config.yaml",
          allow_false_positives: bool = False) -> int:
     cfg = agents.load_config(config)
     agents.validate(cfg, REQUIRED_AGENTS)
+    agents.refuse_agy(cfg, REQUIRED_AGENTS, "the guard-change chain")
     if not worktree and not adw_id and git_helper.current_branch() in ("main", "master"):
         raise SystemExit("a guard change runs on its own branch: cut one from main first, "
                          "or pass --worktree")

@@ -2,7 +2,9 @@
 
 `agy` (Google's Antigravity CLI) runs the relay (agy_hook.py) before each tool call. The relay
 sends the call to a HookServer in SSSF's process, which judges it here. The judge adds no rules
-of its own: a command meets sssf_refuse.refusal, a path meets secret_files and permissions.permitted.
+of its own: a command meets the agent's stop rules (rules.breach) and then sssf_refuse.refusal, a path
+meets secret_files and permissions.permitted. A stop-rule deny is marked (Verdict.stop) and the driver
+stops the run on it (agent_agy.py), so a stop rule's command never runs, a subagent's included.
 What it adds is a closed table of the tools and argument shapes it knows (ARGS). Anything else is
 denied, so a wrong guess costs a working tool, never an unchecked call.
 
@@ -23,6 +25,9 @@ that agy made the call. The server serves at most MAX_CONNECTIONS at once, each 
 relay's give-up time, and denies past that. A relay that fails makes agy go on without it; commands,
 writes and edits then still meet the permission-request judge (permission_option).
 
+agent_agy.py is the caller: it starts `agy acp`, serves each call's HookServer, binds every tool call agy
+reports to a hook record, and stops the run on one with no verdict.
+
 Imports guard modules only (tests/test_guard_imports.py).
 """
 
@@ -41,13 +46,18 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-from . import agentsh_guard, agy_hook, permissions, secret_files, sssf_refuse
+from . import agentsh_guard, agy_hook, permissions, rules, secret_files, sssf_refuse
 from .guard_types import AgentConfig, SSSFConfig
 
 
 class AgyGuardError(RuntimeError):
     pass
 
+
+AGY_VERSION = "1.5.28"
+AGY_SHA256 = "ac7c7ffdd49aad6a38cf7c71177782c29d2e8d6d7c7508951ba8674cca3dfb16"
+BINARY_NAME = "antigravity"
+SIGN_IN = ".gemini/antigravity-cli/antigravity-oauth-token"
 
 HOOK_NAME = "sssf"
 HOOK_FILE = "hook/agy_hook.py"
@@ -101,6 +111,14 @@ def profile(home: Optional[str] = None) -> str:
     return os.path.join(home or str(Path.home()), agentsh_guard.AGY_PROFILE)
 
 
+def binary_path(home: Optional[str] = None) -> str:
+    return os.path.join(home or str(Path.home()), agentsh_guard.AGY_BIN, AGY_VERSION, BINARY_NAME)
+
+
+def sign_in_path(profile_: str) -> str:
+    return os.path.join(profile_, SIGN_IN)
+
+
 def hook_path(home: Optional[str] = None) -> str:
     return os.path.join(home or str(Path.home()), agentsh_guard.AGY_BIN, HOOK_FILE)
 
@@ -123,12 +141,42 @@ class CallRules:
     tools: Optional[list[str]]   # the agent's resolved tools, as AgentRequest.tools
     refuse_rules: list           # as AgentRequest.refuse_rules: rules.refusing(...)'s output
     secret_files: list           # as AgentRequest.secret_files: absolute paths
+    stop_rules: list = ()        # as AgentRequest.stop_rules: rules.stopping(...)'s output
 
 
 @dataclass(frozen=True)
 class Verdict:
     allow: bool
     reason: str = ""
+    builtin: bool = False        # SSSF's own secret-file rule made the deny, not a repo's rule or the tool table
+    stop: Optional[tuple] = None  # (rule, pattern) when a stop rule made the deny: the driver stops the run
+
+
+def tool_problems(tools: Optional[list[str]]) -> list[str]:
+    """One message per name in a roster `tools` list that agy has no mapping for. A name that maps
+    to no agy tool (grep, find, ls) is fine. None allows all and gives none."""
+    if tools is None:
+        return []
+    return [f"tool {name!r} is not one an agy agent knows; use one of {', '.join(sorted(TOOL_NAMES))}"
+            for name in tools if not isinstance(name, str) or name not in TOOL_NAMES]
+
+
+HOST_ONLY = ("`coding_agent: agy` runs only on the host under agentsh (`sandbox: none` with "
+             "`local_guard: agentsh`), and this run has {setting}. There is no tested way to get agy's "
+             "sign-in into a VM, and without agentsh a planted hook's code would run with nothing around "
+             "it. Move the agy agents to pi or claude_code, or change that setting.")
+
+
+def agy_agents(cfg) -> list[str]:
+    """The names of a roster's agents that run on agy."""
+    return [a.name for a in getattr(cfg, "agents", None) or [] if getattr(a, "coding_agent", None) == "agy"]
+
+
+def refuse_roster(cfg, setting: str) -> None:
+    """SystemExit when the roster has an agy agent and the run's `setting` can't run it."""
+    names = agy_agents(cfg)
+    if names:
+        raise SystemExit(f"agent(s) {', '.join(map(repr, names))}: " + HOST_ONLY.format(setting=setting))
 
 
 def _label(name) -> str:
@@ -256,6 +304,12 @@ def _command_refusal(line: str, refuse_rules: list) -> Optional[str]:
     return None
 
 
+def _stop_verdict(rule, pattern: str) -> Verdict:
+    return Verdict(False, f"{sssf_refuse.REFUSED}: it matches this repo's rule {rule.rule[:200]!r} "
+                          f"(pattern {json.dumps(pattern)}). Nothing ran. SSSF is stopping the run, "
+                          "because this rule stops a run on a match.", stop=(rule, pattern))
+
+
 def judge(call, rules_: CallRules) -> Verdict:
     """The verdict for a hook's `toolCall`. Never raises."""
     name = call.get("name") if isinstance(call, dict) else None
@@ -268,8 +322,14 @@ def judge(call, rules_: CallRules) -> Verdict:
         if not _fits(name, args):
             return _no_shape(name)
         if name == "run_command":
+            found = rules.breach(list(rules_.stop_rules or ()), args["CommandLine"])
+            if found:
+                return _stop_verdict(*found)
             reason = _command_refusal(args["CommandLine"], rules_.refuse_rules)
-            return Verdict(False, reason) if reason is not None else Verdict(True)
+            if reason is None:
+                return Verdict(True)
+            repo_only = [r for r in rules_.refuse_rules if not (isinstance(r, dict) and r.get("builtin"))]
+            return Verdict(False, reason, builtin=_command_refusal(args["CommandLine"], repo_only) is None)
         if name in ("read_file", "write_file", "edit_file"):
             if _per_process(args["Path" if name == "read_file" else WRITE_PATH_KEY], rules_.root):
                 return _no_shape(name)
@@ -277,7 +337,7 @@ def judge(call, rules_: CallRules) -> Verdict:
             if _is_secret(args["Path"], rules_):
                 return Verdict(False, f"SSSF refused this {name} call: {args['Path'][:200]} is one of this "
                                       "repo's secret files, which SSSF keeps from agents. Nothing was read. "
-                                      f"{_TAIL}")
+                                      f"{_TAIL}", builtin=True)
             return Verdict(True)
         if name in ("write_file", "edit_file"):
             path = args[WRITE_PATH_KEY]
@@ -323,6 +383,8 @@ class Record:
     args: dict
     allow: bool
     reason: str
+    builtin: bool = False
+    stop: Optional[tuple] = None
 
 
 class HookServer:
@@ -463,7 +525,8 @@ class HookServer:
         with self._lock:
             self._records.append(Record(source, conversation_id if isinstance(conversation_id, str) else "",
                                         name if isinstance(name, str) else "",
-                                        args if isinstance(args, dict) else {}, verdict.allow, verdict.reason))
+                                        args if isinstance(args, dict) else {}, verdict.allow, verdict.reason,
+                                        verdict.builtin, verdict.stop))
 
     def answer(self, raw: bytes) -> bytes:
         """The reply bytes for one hook input. A pure function of the bytes and the rules."""

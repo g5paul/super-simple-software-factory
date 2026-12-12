@@ -342,6 +342,7 @@ def chain(tmp_path, monkeypatch, reviews, spec_reviews=(APPROVED,), state=None, 
     monkeypatch.setattr(gc.agents, "load_config", lambda path: None)
     run.validated = []
     monkeypatch.setattr(gc.agents, "validate", lambda cfg, names: run.validated.append(list(names)))
+    monkeypatch.setattr(gc.agents, "refuse_agy", lambda cfg, names, chain: None)
     monkeypatch.setattr(gc.session, "ensure", lambda *a, **k: run)
     monkeypatch.setattr(gc.git_helper, "current_branch", lambda: branch)
     monkeypatch.setattr(gc.git_helper, "rev", lambda ref: "f" * 40)
@@ -478,6 +479,23 @@ def test_a_third_rejection_stops_the_run(tmp_path, monkeypatch):
 def test_a_guard_change_refuses_to_run_on_main(tmp_path, monkeypatch):
     with pytest.raises(SystemExit):
         chain(tmp_path, monkeypatch, [review()], branch="main")
+
+
+def test_a_guard_change_refuses_an_agy_agent_before_anything_else(monkeypatch):
+    """Decision 12 of docs/designs/agy-driver.md: the chain never runs an agy agent."""
+    from adw_modules import agents
+    cfg = agents.load_config("adws/adw_sssf_config/sssf.config.yaml")
+    builder = next(a for a in cfg.agents if a.name == "guard_builder")
+    builder.coding_agent, builder.model, builder.thinking = "agy", "gemini-4-neon", "high"
+    builder.harness_engineering, builder.max_call_cost, builder.tools = [], None, None
+    monkeypatch.setattr(gc.agents, "load_config", lambda path: cfg)
+    monkeypatch.setattr(gc.agents, "validate", lambda cfg, names: None)
+
+    def no_branch_check():
+        raise AssertionError("the branch was checked before the roster")
+    monkeypatch.setattr(gc.git_helper, "current_branch", no_branch_check)
+    with pytest.raises(SystemExit, match="'guard_builder'"):
+        gc.main("tighten the guard", worktree=True)
 
 
 @pytest.mark.parametrize("role", ["bypass_reviewer", "guard_spec_reviewer"])

@@ -74,6 +74,9 @@ defaults:
     - .claude/skills/sssf/templates/adws/adw_modules/agent_agy.py
     - .claude/skills/sssf/templates/adws/adw_modules/agentsh_sssf.yaml
     - .claude/skills/sssf/scripts/agentsh_install.py
+    - .claude/skills/sssf/scripts/agy_install.py
+    - .claude/skills/sssf/scripts/agy_login.py
+    - .claude/skills/sssf/scripts/agy_smoke.py
     - .claude/skills/sssf/tests/test_rules.py
     - .claude/skills/sssf/tests/test_rules_continuation.py
     - .claude/skills/sssf/tests/test_rules_heredoc.py
@@ -385,6 +388,9 @@ agents:
       - .claude/skills/sssf/templates/adws/adw_modules/agent_agy.py
       - .claude/skills/sssf/templates/adws/adw_modules/agentsh_sssf.yaml
       - .claude/skills/sssf/scripts/agentsh_install.py
+      - .claude/skills/sssf/scripts/agy_install.py
+      - .claude/skills/sssf/scripts/agy_login.py
+      - .claude/skills/sssf/scripts/agy_smoke.py
       - .claude/skills/sssf/tests/test_rules.py
       - .claude/skills/sssf/tests/test_rules_continuation.py
       - .claude/skills/sssf/tests/test_rules_heredoc.py

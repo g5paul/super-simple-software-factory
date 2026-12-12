@@ -73,8 +73,36 @@ Each step is a guard-change run with the bypass review before its merge.
 1. **Protect `.agents/`** (decision 5). Add it to SSSF's fixed factory files (`permissions.FACTORY_FILES`) and its tests. It closes a hole whatever happens to the rest, so it goes first.
 2. **The `agy` agentsh policy generator** (decision 15). The policy is installed by the engineer's sudo step. `agentsh_guard.py` holds the three fixed paths under the home folder as `AGY_PROFILE` (`.sssf/agy`), `AGY_CALLS` (`.sssf/agy-calls`, one `<session id>/` folder per call, which holds the hook's socket after step 3a) and `AGY_BIN` (`.sssf/agy-bin`, `<version>/antigravity`), and step 3 imports them.
 3. **Split into two runs** (the engineer, 2026-12-11).
-   - **3a, the hook:** `agy_hook.py`, the judge, the socket server, the profile writer and the hook installer, and the `agy` policy's socket rule (decisions 4, 10, 11, 18, 20, 22 to 24). Not live. Brief: `specs/tasks/guard-agy-hook.md`.
+   - **3a, the hook:** `agy_hook.py`, the judge, the socket server, the profile writer and the hook installer, and the `agy` policy's socket rule (decisions 4, 10, 11, 18, 20, 22 to 24). Not live. Brief: `specs/tasks/guard-agy-hook.md`. Built by guard runs d99ffd43 and fd91390e, merged as 06434bc. Its socket can't be reached yet: see [the hook transport](#the-hook-transport).
+   - **3a2, the agentsh fork patch** (the engineer, 2026-12-11): see [the hook transport](#the-hook-transport). It goes before 3b, which needs a relay that can connect.
    - **3b, the driver:** `agent_agy.py` with `coding_agent: agy` validation (decisions 1 to 3, 7 to 9, 12 to 14, 17, 19, 21, 25 and 26), the dashboard's token counts, `just agy-install`, `just agy-login` and `just agy-smoke`. For the step 2 policy, the smoke test must also try a rename onto `.agents` and onto the profile's `settings.json` under the installed policy and record whether agentsh judges a rename's destination, and show how `${HOME}` expands when `agy`'s `HOME` is the profile.
+
+
+## The hook transport
+
+**The problem, found by the `bypass-reviewer` on run fd91390e and checked in agentsh's source.** SSSF runs agentsh in ptrace mode, with `sandbox.unix_sockets.enabled: false` (`agentsh_sssf.yaml`). seccomp can't install under WSL's PID 1 listener, so the seccomp Unix socket monitor, the only caller of `CheckUnixSocket` (`internal/netmonitor/unix/handler.go`), never runs. In ptrace mode the tracer reads an AF_UNIX address as a path or `@name` (`internal/ptrace/handle_network.go`), and `HandleNetwork` (`internal/api/ptrace_handlers.go`) judges it with `CheckNetwork(path, 0)`, or `CheckBind` for a bind. No network rule matches a path, so every Unix socket connect gets the network default deny. That is why the 2026-11 probes found Unix sockets refused (`agentsh-local-sandbox.md`, "Unix sockets are refused"), and why the `agy` policy's `unix_socket_rules` are never read. The relay's connect is denied, and every `agy` tool call would get the relay's deny. It fails closed.
+
+**The choice (the engineer, 2026-12-11): patch the fork so ptrace mode judges Unix sockets with `unix_socket_rules`.** The other ways were request and answer files in the call folder, which add polling to every tool call, and a loopback TCP port, which a static policy can't give one per call. The patch fixes what is arguably an agentsh bug: the policy format has Unix socket rules that ptrace mode ignores.
+
+**What the patch does.**
+- In ptrace mode, a `connect` to an AF_UNIX address, path or abstract, is judged by `CheckUnixSocket(path, "connect")`. A `bind` to one is judged with `"bind"`, and a `sendto` or `sendmsg` that names one with `"sendto"`. An abstract name is `@name`, as the tracer already reads it.
+- Nothing else changes: AF_INET, AF_INET6, the DNS proxy, the session proxy allow, and unnamed sockets (`socketpair`, a `sendto` with no address).
+- A policy with no `unix_socket_rules` gets `default-deny-unix` for every Unix socket operation. That is today's verdict under another rule name, so the Claude Code and pi policies refuse what they refused before.
+- The event stays `ptrace_network`, with the operation, the path in `address`, and the Unix rule's name in `rule`. SSSF's refusal count reads denial events whatever their rule, so it keeps counting them.
+- A glob in a Unix rule's `paths` matches as it does in the seccomp monitor. The fork's tests pin that `*` matches one path component, and whether it matches `.` and `..`, which the `bypass-reviewer` found it does in seccomp mode.
+
+**The bar for the fork's run.** Under a policy with a Unix rule allowing `connect` on `<dir>/*/hook.sock`:
+- a connect to `<dir>/x/hook.sock` is allowed
+- a connect to `<dir>/x/other.sock`, to `/run/agentsh/agentsh.sock` and to an abstract `@name` is denied
+- a bind and a `sendto` to `<dir>/x/hook.sock` are denied, because the rule names `connect` only
+- under a policy with no Unix rules, all of these are denied, as now, and TCP and DNS verdicts are unchanged
+
+**After the fork's run, in order.**
+1. **The agentsh session** runs the change as an SSSF chain in its repo and exports it onto the build branch. The installed build is `05b3777f` on `sssf/links-listing`. `export/3c724f0e`, bind following the network policy, touches the same handler and is built but not installed, so the new build should take it too. `docs/open.md` notes both branches lack the `ocsf` and vet fixes.
+2. **The hub session** builds the binary the recorded way, three times with the same bytes, and records the build and its sha256 in `agentsh-local-sandbox.md`.
+3. **A guard run** pins `PINNED_SHA256` to the new build. It also fixes the rule's path for the matching the fork's tests pinned, and checks the rendered `agy` policy against it.
+4. **The engineer installs** the build with the sudo step, and reinstalls the policies.
+5. **Run 3b** can then rely on the relay connecting, and its smoke test confirms it under the real `agy` policy.
 
 ## Still untested
 

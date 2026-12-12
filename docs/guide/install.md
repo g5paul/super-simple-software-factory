@@ -33,7 +33,7 @@ The last column is the version on the machine where SSSF is built and tested, a 
 | [Podman](https://podman.io), rootless, with pasta | only for the operator container and `--sandbox openshell` | `podman --version` | 4.9.3, passt 2024-02-20 |
 | [Codex CLI](https://github.com/openai/codex) | only for the [ChatGPT usage meters](watch.md#chatgpts-windows-through-codex-cli) on the dashboard | `codex --version` | 0.153.0 |
 | [NVIDIA OpenShell](https://github.com/NVIDIA/OpenShell) | only for `--sandbox openshell` | `openshell --version` | 0.1.7 |
-| [agentsh](https://github.com/canyonroad/agentsh) | only for [`local_guard: agentsh`](../concepts.md#agentsh-on-top-of-the-base-guards) | `agentsh --version` | `0.20.6-dev.fork+05b3777f`, a build of the hub's patched fork. SSSF accepts no other, and the fork's patches aren't published yet |
+| [agentsh](https://github.com/canyonroad/agentsh) | only for [`local_guard: agentsh`](../concepts.md#agentsh-on-top-of-the-base-guards) | `agentsh --version` | `0.20.6-dev.fork+f04de696`, a build of the hub's patched fork. SSSF accepts no other, and the fork's patches aren't published yet |
 
 Each kind of run last passed on these dates:
 
@@ -56,7 +56,7 @@ SSSF pins some of what it pulls in itself:
 | The Vercel Sandbox SDK | `vercel-sandbox==0.10.0` | `sandbox_vercel.py` |
 | The dashboard's packages | the versions in `bun.lock` | `apps/visualizer/` |
 | [Matt Pocock's skills](https://github.com/mattpocock/skills), for [tickets](run.md#a-feature-from-tickets) | commit `a496f55`, 2026-10-29 | the passages copied into the ticket agents' prompts name it |
-| The agentsh build | sha256 `603dbf14…f1747`, commit `05b3777f` on the fork | `PINNED_SHA256` in `agentsh_guard.py` |
+| The agentsh build | sha256 `4a47b236…c3ab00`, commit `f04de696` on the fork's `export/ae304995` | `PINNED_SHA256` in `agentsh_guard.py` |
 
 The ADWs' own Python libraries, pydantic, python-dotenv, pyyaml and rich, aren't pinned. Each time, uv takes the latest. On 2026-11-09 those were 2.14.3, 1.2.4, 6.0.3 and 15.0.0.
 

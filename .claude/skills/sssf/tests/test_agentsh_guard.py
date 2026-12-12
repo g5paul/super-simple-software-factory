@@ -4859,13 +4859,21 @@ def test_nothing_in_an_agy_call_folder_is_writable(agy):
 
 
 def unix_decision(text: str, path: str, op: str = "connect", home: str = HOME) -> tuple[str, str]:
-    """(rule name, decision) of the first unix_socket_rules rule that names the path and the op.
-    No section, or no match, is a deny for a connect, which is what `main` does today."""
+    """(rule name, decision) of the first unix_socket_rules rule that names the path and the op,
+    as build f04de696 judges it as the request describes it: a path with a `..` component or a
+    relative one is refused, any other is cleaned by components, and no matching rule is a
+    default-deny-unix for every operation."""
+    parts = path.split("/")
+    if ".." in parts:
+        return "unix-path-dotdot", "deny"
+    if not path.startswith("/"):
+        return "unix-path-relative", "deny"
+    path = "/" + "/".join(p for p in parts if p not in ("", "."))
     for rule_ in yaml.safe_load(text).get("unix_socket_rules") or []:
         if op in rule_["operations"] and any(glob_regex(p.replace("${HOME}", home)).match(path)
                                              for p in rule_["paths"]):
             return rule_["name"], rule_["decision"]
-    return "", "deny" if op == "connect" else "none"
+    return "default-deny-unix", "deny"
 
 
 def test_the_agy_hook_socket_is_the_only_connect_allowed(monkeypatch):
@@ -4880,7 +4888,7 @@ def test_the_agy_hook_socket_is_the_only_connect_allowed(monkeypatch):
         assert unix_decision(text, path) == ("sssf-unix-connect-deny", "deny"), path
     # bind on the hook socket matches no allow
     assert unix_decision(text, f"{AGY_CALL}/hook.sock", "bind")[1] != "allow"
-    assert unix_decision(text, "/tmp/x.sock", "bind") == ("", "none")
+    assert unix_decision(text, "/tmp/x.sock", "bind") == ("default-deny-unix", "deny")
 
 
 def test_the_agy_hook_socket_rule_names_the_absolute_path(monkeypatch):
@@ -4910,7 +4918,7 @@ def test_the_agy_deny_rule_names_sendto(monkeypatch):
     for path in ("/dev/log", "/run/systemd/journal/socket", "/tmp/x.sock", f"{AGY_CALL}/hook.sock"):
         assert unix_decision(text, path, "sendto") == ("sssf-unix-connect-deny", "deny"), path
     assert unix_decision(text, "/run/agentsh/agentsh.sock", "sendto") == ("sssf-no-agentsh-socket", "deny")
-    assert unix_decision(text, "/tmp/x.sock", "bind") == ("", "none")
+    assert unix_decision(text, "/tmp/x.sock", "bind") == ("default-deny-unix", "deny")
 
 
 def test_a_relative_home_refuses_the_agy_policy_only(monkeypatch):
@@ -4926,7 +4934,124 @@ def test_a_relative_home_refuses_the_agy_policy_only(monkeypatch):
 def test_the_other_two_policies_have_no_unix_socket_rules(harness):
     text = agy_text(name="n", harness=harness)
     assert "unix_socket_rules" not in yaml.safe_load(text)
-    assert unix_decision(text, f"{AGY_CALL}/hook.sock") == ("", "deny")
+    for op in ("connect", "bind", "sendto"):
+        assert unix_decision(text, f"{AGY_CALL}/hook.sock", op) == ("default-deny-unix", "deny"), op
+
+
+def _agy_rules(monkeypatch, home=HOME):
+    monkeypatch.setenv("HOME", home)
+    return yaml.safe_load(agy_text())["unix_socket_rules"]
+
+
+def test_the_agy_unix_rules_are_three_in_order(monkeypatch):
+    rules_ = _agy_rules(monkeypatch)
+    assert [(r["name"], r["decision"], r["operations"], r["paths"]) for r in rules_] == [
+        ("sssf-no-agentsh-socket", "deny", ["connect", "bind", "listen", "sendto"],
+         ["/run/agentsh", "/run/agentsh/**"]),
+        ("sssf-agy-hook-socket", "allow", ["connect"], ["/home/u/.sssf/agy-calls/*/hook.sock"]),
+        ("sssf-unix-connect-deny", "deny", ["connect", "sendto"], ["/", "/**"])]
+
+
+def test_the_agy_connect_glob_is_absolute_and_clean(monkeypatch):
+    allow = next(r for r in _agy_rules(monkeypatch) if r["name"] == "sssf-agy-hook-socket")
+    (path,) = allow["paths"]
+    assert path.startswith("/") and "${" not in path
+    assert not {"", ".", ".."} & set(path[1:].split("/"))
+
+
+@pytest.mark.parametrize("home", ["/home/u", "/home/u/", "/home//u", "/home/./u", "//home/u"])
+def test_agy_hook_socket_is_the_same_for_every_spelling_of_home(monkeypatch, home):
+    monkeypatch.setenv("HOME", home)
+    assert agentsh_guard.agy_hook_socket() == ["/home/u/.sssf/agy-calls/*/hook.sock"]
+
+
+@pytest.mark.parametrize("home", ["home/u", "/home/x/../u"])
+def test_agy_hook_socket_refuses_a_home_it_cannot_clean(monkeypatch, home):
+    monkeypatch.setenv("HOME", home)
+    with pytest.raises(agentsh_guard.AgentshRefused):
+        agentsh_guard.agy_hook_socket()
+    with pytest.raises(agentsh_guard.AgentshRefused):
+        agy_text()
+    for harness in ("claude_code", "pi"):
+        text = agy_text(name=f"sssf-repo-{agentsh_guard.SHORT[harness]}", harness=harness)
+        assert hashlib.sha256(text.encode()).hexdigest() == BASELINE_22E1AF0[("default", harness)]
+
+
+def test_a_path_the_handler_refuses_or_cleans(monkeypatch):
+    monkeypatch.setenv("HOME", HOME)
+    text = agy_text()
+    assert unix_decision(text, f"{AGY_CALL}/../sess-1/hook.sock") == ("unix-path-dotdot", "deny")
+    assert unix_decision(text, "sess-1/hook.sock") == ("unix-path-relative", "deny")
+    assert unix_decision(text, f"{HOME}//.sssf/agy-calls/./sess-1/hook.sock") == ("sssf-agy-hook-socket", "allow")
+
+
+@pytest.mark.parametrize("harness", ["claude_code", "pi"])
+def test_the_pin_is_not_in_a_policy(monkeypatch, harness):
+    texts = []
+    for pin in ("ab" * 32, "cd" * 32):
+        monkeypatch.setattr(agentsh_guard, "PINNED_SHA256", pin)
+        text = agy_text(name=f"sssf-repo-{agentsh_guard.SHORT[harness]}", harness=harness)
+        assert pin not in text
+        texts.append(text)
+    assert texts[0] == texts[1]
+
+
+def test_a_new_pin_changes_only_the_sha_on_the_config_s_pin_line(monkeypatch):
+    template = TEMPLATE.read_text()
+    monkeypatch.setattr(agentsh_guard, "PINNED_SHA256", "ab" * 32)
+    old = agentsh_guard.render_config(template, ["a"])
+    monkeypatch.setattr(agentsh_guard, "PINNED_SHA256", "cd" * 32)
+    new = agentsh_guard.render_config(template, ["a"])
+    assert old.replace("ab" * 32, "cd" * 32) == new
+    differing = [i for i, (a, b) in enumerate(zip(old.splitlines(), new.splitlines())) if a != b]
+    assert differing == [len(new.splitlines()) - 1]
+
+
+def _unix_event(eid, **fields):
+    return {"id": eid, "type": "ptrace_network",
+            "fields": {"decision": "deny", "rule": "default-deny-unix", "operation": "connect", **fields}}
+
+
+def test_a_unix_socket_denial_shows_its_socket_and_is_not_counted():
+    process = bare(None)
+    try:
+        events = [_unix_event(f"u{i}", address="/run/user/1000/bus", family="unix", unix_operation="connect")
+                  for i in range(4)]
+        process._take(events)
+        assert process.other_denials == [{"type": "ptrace_network", "path": "/run/user/1000/bus",
+                                          "rule": "default-deny-unix"}] * 4
+        assert process.counted == 0 and process.tripped is False and process.tally.total == 0
+        assert agentsh_guard.breach(process) is None
+    finally:
+        process._popen.kill()
+        process._popen.wait()
+
+
+def test_a_tcp_denial_s_row_is_unchanged():
+    process = bare(None)
+    try:
+        tcp = {"decision": "deny", "rule": "default-deny-network", "address": "10.0.0.1:443"}
+        process._take([
+            {"id": "t1", "type": "ptrace_network", "fields": {**tcp, "family": "inet"}},
+            {"id": "t2", "type": "ptrace_network", "fields": dict(tcp)},
+            {"id": "t3", "type": "ptrace_network", "fields": {**tcp, "family": "inet", "domain": "example.com"}},
+            {"id": "t4", "type": "ptrace_network", "fields": {**tcp, "family": "unix", "address": ["x"]}}])
+        assert [d["path"] for d in process.other_denials] == ["", "", "example.com", ""]
+        assert process.counted == 0 and process.tally.total == 0
+    finally:
+        process._popen.kill()
+        process._popen.wait()
+
+
+# host_only, the error names the sandbox: reaches its fake service on 127.0.0.1 or a socket, and agentsh denies it.
+@pytest.mark.host_only
+def test_a_unix_socket_denial_reaches_the_traced_event(machine, service):
+    service.events.append(_unix_event("u1", address="/run/user/1000/bus", family="unix", unix_operation="connect"))
+    events = []
+    process = _closed(machine, events)
+    assert {"type": "ptrace_network", "path": "/run/user/1000/bus", "rule": "default-deny-unix",
+            "count": 1} in events[-1]["denials"]
+    agentsh_guard.check_stopped(process, "b")
 
 
 def test_agy_runtime_state_and_workspace_are_writable(agy):

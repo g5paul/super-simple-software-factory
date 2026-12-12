@@ -44,7 +44,7 @@ CONFIG = "/etc/agentsh/sssf.yaml"
 POLICY_DIR = "/etc/agentsh/policies"
 SERVER = "unix:///run/agentsh/agentsh.sock"
 API = "http://127.0.0.1:18080"
-PINNED_SHA256 = "603dbf1495da87c28be301f607efd00c66fb250633334204a0b04c2f10df1747"   # build 05b3777f on sssf/links-listing
+PINNED_SHA256 = "4a47b236eb7b02558c081bd9222657d8a8c7bea57518198ec924ce64ccc3ab00"   # build f04de696 on export/ae304995
 ATTACH_SECONDS = 30
 PAGE = 5000
 PRUNE_STATUS = "/var/lib/sssf-agentsh-prune/status.json"
@@ -213,15 +213,29 @@ AGY_CONFIG = [f"{_AGY}/.gemini/config", f"{_AGY}/.gemini/config/**",
 # The relay (agy_hook.py) connects to its call's judge here, and to nothing else. SSSF's own
 # process binds it, outside the wrap. Any process in the wrap may connect to it too.
 # agentsh fills in ${HOME} in file and network rules only, so a socket rule needs the real path,
-# settled at render time from Path.home(). The `*` for the session folder rests on the stock
-# policy's `/var/run/**` socket rule (agentsh's source was not read); run 3b's smoke test confirms it.
+# settled at render time from Path.home().
+# From build f04de696, ptrace mode judges a Unix socket with unix_socket_rules: connect as `connect`,
+# bind as `bind`, sendto and sendmsg as `sendto`, and only an explicit allow passes. The handler
+# refuses a path with a `..` component (unix-path-dotdot) and a relative one (unix-path-relative),
+# and cleans the rest, before the engine sees it. The engine's `*` matches `.`, `..` and an empty
+# component, which is why the handler refuses and cleans first. A glob that isn't in clean form can
+# never match, so this one is rendered clean. A home with `..` is refused: cleaning `..` can name a
+# different folder than the kernel reaches through a link.
 def agy_hook_socket() -> list[str]:
-    """The glob for every call's hook.sock under the home folder. agentsh fills in ${HOME} in
-    file and network rules only, so a socket rule needs the real path."""
+    """The glob for every call's hook.sock under the home folder, in clean form (absolute, no `.`,
+    `..` or empty component). agentsh fills in ${HOME} in file and network rules only, so a socket
+    rule needs the real path. A relative home or one with a `..` component refuses."""
     home = str(Path.home())
-    if not os.path.isabs(home):
+    if not home.startswith("/"):
         raise AgentshRefused(f"the home folder {home!r} is not an absolute path, so the agy socket rule can't name it")
-    return [f"{glob_escape(os.path.join(home, AGY_CALLS))}/*/hook.sock"]
+    parts = home.split("/")
+    if ".." in parts:
+        raise AgentshRefused(
+            f"the home folder {home!r} has a `..` component, so the agy socket rule can't name it: "
+            "the folder `..` reaches through a link can differ from the one the cleaned path names. "
+            "Set HOME to the folder's real path")
+    clean = "/" + "/".join(p for p in parts if p not in ("", "."))
+    return [f"{glob_escape(os.path.join(clean, AGY_CALLS))}/*/hook.sock"]
 AGENTSH_SOCKETS = ["/run/agentsh", "/run/agentsh/**"]
 UNIX_OPS = ["connect", "bind", "listen", "sendto"]
 # The agent's own commands run in the same wrap, so they can write the runtime state too: an
@@ -483,18 +497,19 @@ def file_rules(git_dir: str, agent: str, secret_files: list[str] = (), *,
 
 def unix_socket_rules(agent: str) -> str:
     """The Unix-socket rules: "" for every agent but `agy`, so the other two policies don't move.
-    The shape is the stock policy's (name, paths, operations, decision). On `main` a connect with
-    no rule is refused. Whether ptrace mode reads these rules at all is unproven until run 3b's
-    smoke test; if it doesn't, the relay can't connect and every tool call is denied (fails closed).
-    `${HOME}` is not filled in for socket rules, so the allow names the path from Path.home(). A
-    datagram needs no `connect`, so the last rule denies `sendto` too."""
+    The shape is the stock policy's (name, paths, operations, decision). Build f04de696 reads these
+    rules in ptrace mode. A policy with no Unix rules, which is what Claude Code and pi get, denies
+    every Unix socket operation as default-deny-unix. Under `agy`, an operation no rule names is
+    denied the same way. `${HOME}` is not filled in for socket rules, so the allow names the path
+    from Path.home(). A datagram needs no `connect`, so the last rule denies `sendto` too."""
     if agent != "agy":
         return ""
     return "\n".join(["unix_socket_rules:",
                       # First, so no later rule can open the API socket.
                       rule("sssf-no-agentsh-socket", AGENTSH_SOCKETS, UNIX_OPS, "deny"),
                       rule("sssf-agy-hook-socket", agy_hook_socket(), ["connect"], "allow"),
-                      # Keeps every other connect and sendto denied if this build allows one that matches no rule.
+                      # The build denies these by default; the rule stays so the denial names an SSSF rule
+                      # and the policy text doesn't move.
                       rule("sssf-unix-connect-deny", ["/", "/**"], ["connect", "sendto"], "deny")]) + "\n"
 
 
@@ -1095,11 +1110,14 @@ class AgentshProcess:
                 self.last = (str(rule_name), str(command))
                 if self.tally.add() >= rules.MAX_REFUSALS:
                     self.tripped = True
-            else:       # file, network and unnamed exec denials: traced, never counted
+            else:       # file, network, Unix socket and unnamed exec denials: traced, never counted
+                address = fields.get("address") if fields.get("family") == "unix" else None
                 self.other_denials.append({
                     "type": str(event.get("type") or ""),
                     "path": str(event.get("path") or fields.get("path") or event.get("domain")
-                                or fields.get("domain") or command),
+                                or fields.get("domain")
+                                or (address if isinstance(address, str) else "")
+                                or command),
                     "rule": str(rule_name or "")})
 
     def _poll(self) -> None:

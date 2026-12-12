@@ -1245,6 +1245,8 @@ In ptrace mode agentsh judged a connect, bind or datagram send to a Unix socket 
 
 Not installed. The bind fix comes with it, and SSSF's policies have no bind rule, so every bind is refused once it's installed. Before the engineer installs it, a guard run pins `PINNED_SHA256` to it, decides whether any roster needs a bind rule, and checks the `agy` policy's socket rule against the handler's path rules. Then a smoke run in sssf-sandbox.
 
+Guard run 50b3b9fa pinned the build, added no bind rule (the engineer chose to let the smoke run show whether a harness or a check needs one), and rendered the `agy` socket glob in clean form. The install and the smoke run are still to do.
+
 ### Status on 2026-11-09: published, opt-in
 
 The default stays `local_guard: text`, in the template and in `config.md`, so publishing the hub changes no repo's guard. A repo turns agentsh on itself, with `local_guard: agentsh` and the engineer's sudo install. Two repos have: the hub since dd07d8f, and sssf-sandbox. Both are Python with Claude Code rosters. Projects update from the local hub, not the fork, so they're one `sssf-update` from this code either way, and still on the text guard after it.

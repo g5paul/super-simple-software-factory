@@ -238,7 +238,10 @@ def harnesses(cfg) -> set[str]:
 
 
 def tools_needed(cfg) -> list[str]:
-    """The TOOLS a roster's agents need in the VM, in TOOLS order."""
+    """The TOOLS a roster's agents need in the VM, in TOOLS order. A roster with an agy agent is
+    refused: agy runs only on the host under agentsh, so a caller that skipped check_roster stops here."""
+    from . import agy_guard
+    agy_guard.refuse_roster(cfg, "a sandbox VM")
     agents = harnesses(cfg)
     return [name for name, tool in TOOLS.items() if tool.get("for") in (None, *agents)]
 

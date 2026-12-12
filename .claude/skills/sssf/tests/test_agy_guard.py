@@ -690,3 +690,147 @@ def test_agy_guard_imports_guard_modules_only_and_agy_hook_imports_no_package_mo
             if isinstance(node, ast.ImportFrom) and node.level:
                 found = {a.name for a in node.names} if node.module is None else {node.module.split(".")[0]}
                 assert found <= names, (module.__name__, found)
+
+
+# ── Verdict.builtin and tool_problems (the driver counts refusals by them) ───
+
+def test_a_secret_read_is_a_builtin_deny(world):
+    verdict = judged(world, "read_file", {"Path": ".env"})
+    assert not verdict.allow and verdict.builtin
+
+
+def test_a_command_only_the_builtin_rule_refuses_is_a_builtin_deny(world):
+    verdict = judged(world, "run_command", {"CommandLine": "cat .env"})
+    assert not verdict.allow and verdict.builtin
+
+
+def test_a_command_a_repo_rule_refuses_is_not_builtin(world):
+    verdict = judged(world, "run_command", {"CommandLine": "rm -rf build"})
+    assert not verdict.allow and not verdict.builtin
+
+
+def test_a_command_both_rules_refuse_is_not_builtin(world):
+    verdict = judged(world, "run_command", {"CommandLine": "rm -rf build; cat .env"})
+    assert not verdict.allow and not verdict.builtin
+
+
+def test_other_denies_and_allows_are_not_builtin(world):
+    assert not judged(world, "call_mcp_tool", {}).builtin
+    assert not judged(world, "run_command", {"CommandLine": "ls"}).builtin
+
+
+def test_the_record_carries_builtin(world):
+    server = HookServer(str(world.root / "calls"), SESSION, world.rules)
+    reply = server.answer(json.dumps({"rootConversationId": SESSION, "conversationId": SESSION,
+                                      "toolCall": {"name": "read_file", "args": {"Path": ".env"}}}).encode())
+    assert json.loads(reply)["decision"] == "deny"
+    assert [r.builtin for r in server.records()] == [True]
+
+
+def test_tool_problems():
+    assert agy_guard.tool_problems(None) == []
+    assert agy_guard.tool_problems(["read", "bash", "grep", "find", "ls"]) == []
+    found = agy_guard.tool_problems(["read", "teleport"])
+    assert len(found) == 1 and "teleport" in found[0]
+
+
+def test_agy_agents_and_refuse_roster(world):
+    assert agy_guard.agy_agents(world.cfg) == []
+    agy_guard.refuse_roster(world.cfg, "--sandbox e2b")
+    world.cfg.agents[0].coding_agent = "agy"
+    assert agy_guard.agy_agents(world.cfg) == [world.cfg.agents[0].name]
+    with pytest.raises(SystemExit, match="--sandbox e2b"):
+        agy_guard.refuse_roster(world.cfg, "--sandbox e2b")
+
+
+# ── stop rules ───────────────────────────────────────────────────────────────
+
+STOP = rules.AgentRule(rule="no deploys", forbid=[r"\bdeploy\b"])
+DEPLOYS = ["deploy prod", "bash -c 'deploy prod'", "cat <<EOF | bash\ndeploy prod\nEOF"]
+
+
+def with_stop(world, stop_rules=(STOP,)) -> CallRules:
+    base = world.rules
+    return CallRules(agent=base.agent, cfg=base.cfg, root=base.root, tools=base.tools,
+                     refuse_rules=base.refuse_rules, secret_files=base.secret_files,
+                     stop_rules=list(stop_rules) if isinstance(stop_rules, (list, tuple)) else stop_rules)
+
+
+@pytest.mark.parametrize("command", DEPLOYS)
+def test_a_stop_rule_match_is_denied_and_marked(world, command):
+    verdict = judged(world, "run_command", {"CommandLine": command}, with_stop(world))
+    assert not verdict.allow and not verdict.builtin
+    assert verdict.stop == (STOP, r"\bdeploy\b")
+    assert verdict.reason.startswith(sssf_refuse.REFUSED) and "Nothing ran" in verdict.reason
+
+
+def test_a_command_no_stop_rule_matches_is_allowed_unmarked(world):
+    verdict = judged(world, "run_command", {"CommandLine": "echo hi"}, with_stop(world))
+    assert verdict.allow and verdict.stop is None
+
+
+def test_a_command_matching_a_stop_rule_and_a_refuse_rule_is_a_stop(world):
+    verdict = judged(world, "run_command", {"CommandLine": "rm -rf build; deploy"}, with_stop(world))
+    assert not verdict.allow and verdict.stop == (STOP, r"\bdeploy\b")
+
+
+def test_a_refuse_match_alone_is_unmarked_and_reads_as_before(world):
+    command = {"CommandLine": "rm -rf build"}
+    with_rule = judged(world, "run_command", command, with_stop(world))
+    without = judged(world, "run_command", command)
+    assert not with_rule.allow and with_rule.stop is None and with_rule.reason == without.reason
+
+
+def test_a_backslash_newline_split_is_read_joined(world):
+    joined = rules.AgentRule(rule="no deploy", forbid=[r"deploy\s+prod"])
+    verdict = judged(world, "run_command", {"CommandLine": "dep\\\nloy prod"}, with_stop(world, [joined]))
+    assert not verdict.allow and verdict.stop is not None
+
+
+@pytest.mark.parametrize("stop_rules", [None, ()])
+def test_a_call_rules_without_stop_rules_behaves_as_before(world, stop_rules):
+    plain = with_stop(world, [])
+    plain = CallRules(agent=plain.agent, cfg=plain.cfg, root=plain.root, tools=plain.tools,
+                      refuse_rules=plain.refuse_rules, secret_files=plain.secret_files, stop_rules=stop_rules)
+    assert judged(world, "run_command", {"CommandLine": "deploy prod"}, plain).allow
+    assert CallRules(agent=plain.agent, cfg=plain.cfg, root=plain.root, tools=plain.tools,
+                     refuse_rules=plain.refuse_rules, secret_files=plain.secret_files).stop_rules == ()
+
+
+def test_a_broken_stop_rules_list_denies_and_never_raises(world):
+    verdict = judged(world, "run_command", {"CommandLine": "deploy prod"}, with_stop(world, 5))
+    assert not verdict.allow and verdict.stop is None
+
+
+def test_permission_option_rejects_a_stop_match_and_carries_the_mark(world):
+    params = {"toolCall": {"kind": "execute", "rawInput": {"CommandLine": "deploy prod"}},
+              "options": [{"optionId": "allow_once"}, {"optionId": "reject_once"}]}
+    option, verdict = agy_guard.permission_option(params, with_stop(world))
+    assert option == agy_guard.REJECT_ONCE and verdict.stop == (STOP, r"\bdeploy\b")
+
+
+def test_the_record_carries_stop_and_the_subagents_conversation_id(world):
+    server = HookServer(str(world.root / "calls"), SESSION, with_stop(world))
+    reply = server.answer(json.dumps({"rootConversationId": SESSION, "conversationId": "sub-1",
+                                      "toolCall": {"name": "run_command",
+                                                   "args": {"CommandLine": "deploy prod"}}}).encode())
+    assert json.loads(reply)["decision"] == "deny"
+    (record,) = server.records()
+    assert record.stop == (STOP, r"\bdeploy\b") and record.conversation_id == "sub-1"
+
+
+def test_stopping_keeps_stop_rules_in_order_and_by_identity():
+    refuse = rules.AgentRule(rule="r", on_match="refuse", forbid=["x"])
+    other = rules.AgentRule(rule="o", forbid=["y"])
+    empty = rules.AgentRule(rule="e")
+    assert rules.stopping([refuse, STOP, "plain", empty, other]) == [STOP, other]
+    assert all(a is b for a, b in zip(rules.stopping([other, STOP]), [other, STOP]))
+
+
+def test_a_breach_with_one_refusal_says_1_time_and_three_say_what_they_said():
+    one = str(rules.RuleBreach("builder", STOP, "p", "deploy", refusals=1))
+    assert one.startswith("SSSF refused builder 1 time for this repo's rule: no deploys")
+    three = str(rules.RuleBreach("builder", STOP, "p", "deploy", refusals=3))
+    assert three == ("SSSF refused builder 3 times for this repo's rule: no deploys (matched 'p'; last "
+                     "`deploy`). Nothing refused ran. SSSF stopped the agent so it doesn't keep trying: "
+                     "give it another way, or do that step yourself.")

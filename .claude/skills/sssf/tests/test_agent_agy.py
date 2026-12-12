@@ -1,0 +1,815 @@
+"""The agy driver, against a fake `agy acp` (tests/fixtures/fake_agy.py).
+
+The config is the one SSSF ships (templates/sssf.config.yaml), with the builder switched to agy. The fake
+is copied to the pinned binary's path and its checksum is pinned, so the real binary check runs. A test
+whose fake runs the relay connects to a Unix socket, which agentsh refuses: those are `host_only`, the
+end-to-end stop-rule and binding rows among them. Each has a twin that needs no relay (a skip_hook step or
+`_Call` on a stand-in server), which runs anywhere, as do the permission requests. The pairing and binding rules are also tested
+directly on `_Call` with a stand-in server, which needs no socket.
+
+No test runs a program named gh, and none reaches Google.
+
+Run from the skill root:
+    uv run --with pytest --with pydantic --with pyyaml --with python-dotenv --with rich pytest tests/test_agent_agy.py
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+SKILL = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(SKILL / "templates" / "adws"))
+
+from adw_modules import (account, agent_agy, agents, agentsh_guard, agy_guard, guard_run, rules, secret_files,
+                         silence)
+from adw_modules.data_types import AgentRequest, LocalGuard
+
+SHIPPED = SKILL / "templates" / "sssf.config.yaml"
+FAKE = SKILL / "tests" / "fixtures" / "fake_agy.py"
+SESSION = "sess-fake-1"
+FOUR = {"GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"}
+
+
+class World:
+    def __init__(self, monkeypatch):
+        self.base = Path(tempfile.mkdtemp(prefix="ag-", dir="/tmp"))
+        self.home = self.base / "h"
+        self.home.mkdir()
+        self.root = self.base / "repo"
+        self.root.mkdir()
+        self.data = self.base / "data"
+        (self.data / "sessions").mkdir(parents=True)
+        self.monkeypatch = monkeypatch
+        monkeypatch.setenv("HOME", str(self.home))
+        monkeypatch.setenv("FAKE_AGY_LOG", str(self.base / "fake.log"))
+        monkeypatch.setenv("FAKE_AGY_SCENARIO", str(self.base / "scenario.json"))
+        self.starts: list[dict] = []
+        self.pids: list[int] = []
+        self.events: list[dict] = []
+        self.install()
+        cfg = agents.load_config(str(SHIPPED))
+        builder = next(a for a in cfg.agents if a.name == "builder")
+        self.cfg = cfg
+        self.agent = builder.model_copy(update={"coding_agent": "agy", "model": "gemini-4-neon",
+                                                "thinking": "high", "writes": ["src/"], "tools": None,
+                                                "harness_engineering": [], "max_call_cost": None})
+        self.files = [str(self.root / ".env")]
+        self.shell = secret_files.shell_rule(self.files)
+        self.repo_rule = rules.AgentRule(rule="no force removal", on_match="refuse", forbid=[r"\brm\s+-rf\b"])
+        self.stop_rule = rules.AgentRule(rule="no deploys", forbid=[r"\bdeploy\b"])
+        real_start = agentsh_guard.start
+
+        def stand_in(tree, harness, cmd, *, cwd, env, guard, tally=None, on_event=None, stdin=False):
+            self.starts.append({"harness": harness, "cmd": cmd, "env": env, "stdin": stdin, "guard": guard})
+            return guard_run.LOCAL.start(cmd, cwd=cwd, env=env, stdin=stdin)
+
+        monkeypatch.setattr(agentsh_guard, "start", stand_in)
+        self.real_start = real_start
+
+    @property
+    def binary(self) -> Path:
+        return Path(agy_guard.binary_path())
+
+    def install(self) -> None:
+        self.binary.parent.mkdir(parents=True)
+        shutil.copy(FAKE, self.binary)
+        self.binary.chmod(0o755)
+        self.monkeypatch.setattr(agy_guard, "AGY_SHA256", hashlib.sha256(FAKE.read_bytes()).hexdigest())
+        sign_in = Path(agy_guard.sign_in_path(agy_guard.profile()))
+        sign_in.parent.mkdir(parents=True)
+        sign_in.write_text("")
+
+    def scenario(self, turn, **extra) -> None:
+        body = {"hook": agy_guard.hook_path(), "calls": agy_guard.calls_root(), "turn": turn, **extra}
+        (self.base / "scenario.json").write_text(json.dumps(body))
+
+    def request(self, enforced=None, **over) -> AgentRequest:
+        enforced = enforced if enforced is not None else [self.shell, self.repo_rule, self.stop_rule]
+        self.enforced = enforced
+        self.tally = rules.RefusalTally()
+        fields = dict(prompt="do it", system_prompt="be careful", agent_name="builder", adw_id="adw1",
+                      model="gemini-4-neon", thinking="high", session_id="s1",
+                      session_dir=str(self.data / "sessions" / "adw1" / "builder" / "agy_sessions"),
+                      raw_output_path=str(self.data / "sessions" / "adw1" / "builder" / "raw_output.jsonl"),
+                      data_root=str(self.data), cwd=str(self.root),
+                      refuse_rules=rules.refusing(enforced, builtin=self.shell), secret_files=self.files,
+                      local_guard=LocalGuard(mode="agentsh", root=str(self.root)), refusal_tally=self.tally,
+                      agent=self.agent, cfg=self.cfg, stop_rules=rules.stopping(enforced))
+        fields.update(over)
+        return AgentRequest(**fields)
+
+    def forwarder(self):
+        self.traced: list[tuple[str, dict]] = []
+        tracer = SimpleNamespace(event=lambda record: self.traced.append((record.name, record.payload)))
+        run = SimpleNamespace(adw_id="adw1", tracer=tracer, console=SimpleNamespace(advise=lambda text: None))
+        return agents._event_forwarder(run, SimpleNamespace(phase_id="p1"), "builder", agent_agy, self.enforced,
+                                       uncounted=(self.shell,), tally=self.tally)
+
+    def run(self, forward: bool = False, **over):
+        request = self.request(**over)
+        on_event = self.forwarder() if forward else self.events.append
+        try:
+            return agent_agy.run(request, on_event=on_event, on_spawn=self.pids.append)
+        finally:
+            self.check_gone()
+
+    def check_gone(self) -> None:
+        assert not os.path.exists(os.path.join(agy_guard.calls_root(), SESSION)), "the call folder is left"
+        for pid in self.pids:
+            with pytest.raises(ProcessLookupError):
+                os.kill(pid, 0)
+
+    def log(self) -> list[dict]:
+        path = self.base / "fake.log"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def refused(self) -> list[dict]:
+        return [payload for name, payload in self.traced if name == "rule_refused"]
+
+    def close(self) -> None:
+        shutil.rmtree(self.base, ignore_errors=True)
+
+
+@pytest.fixture
+def world(monkeypatch):
+    made = World(monkeypatch)
+    yield made
+    made.close()
+
+
+def cmd(text, **flags):
+    return {"tool": {"name": "run_command", "args": {"CommandLine": text}, "skip_hook": True, **flags}}
+
+
+STOP_ONLY = [rules.AgentRule(rule="no deploys", forbid=[r"\bdeploy\b"])]
+COMMANDS = ["deploy prod", "bash -c 'deploy prod'", "cat <<EOF | bash\ndeploy prod\nEOF"]
+
+
+def end(**kw):
+    return {"end": kw}
+
+
+# ── a good turn ──────────────────────────────────────────────────────────────
+
+def test_a_turn_gives_text_tokens_context_and_session_id(world):
+    world.scenario([{"thought": "hm"}, {"text": "hello "}, {"text": "world"},
+                    {"usage_update": {"used": 1200, "size": 1000000}},
+                    end(usage={"inputTokens": 10, "outputTokens": 5, "cachedReadTokens": 3,
+                               "cachedWriteTokens": 2, "thoughtTokens": 4, "totalTokens": 20})])
+    result = world.run()
+    assert result.text == "hello world" and result.tokens == 20 and result.cost == 0
+    assert result.cost_reported and result.models == ["gemini-4-neon"]
+    assert (result.context_tokens, result.context_window) == (1200, 1000000)
+    assert result.session_id == SESSION
+    usage = result.usage
+    assert (usage.input_tokens, usage.output_tokens, usage.cache_read_tokens, usage.cache_write_tokens,
+            usage.reasoning_tokens, usage.total_tokens) == (10, 5, 3, 2, 4, 20)
+
+
+def test_total_is_the_sum_of_four_when_absent(world):
+    world.scenario([end(usage={"inputTokens": 10, "outputTokens": 5, "cachedReadTokens": 3, "cachedWriteTokens": 2})])
+    assert world.run().tokens == 20
+
+
+def test_the_prompt_has_the_system_prompt_block_first(world):
+    world.scenario([])
+    world.run()
+    prompt = next(m for m in world.log() if m.get("method") == "session/prompt")
+    assert prompt["params"]["sessionId"] == SESSION
+    assert prompt["params"]["prompt"] == [{"type": "text", "text": "# System prompt\n\nbe careful"},
+                                          {"type": "text", "text": "do it"}]
+
+
+def test_the_set_calls_name_the_model_and_level(world):
+    world.scenario([])
+    world.run()
+    sets = [m["params"] for m in world.log() if m.get("method") == agent_agy.SET_OPTION]
+    assert sets == [{"sessionId": SESSION, "configId": "model", "value": "gemini-4-neon"},
+                    {"sessionId": SESSION, "configId": "thought_level", "value": "high"}]
+    assert not any(m.get("method", "").startswith(("fs/", "terminal/")) for m in world.log())
+
+
+def test_a_model_the_session_does_not_offer(world):
+    world.scenario([], models=["other-model"])
+    with pytest.raises(RuntimeError, match="other-model"):
+        world.run()
+
+
+def test_a_level_the_session_does_not_offer(world):
+    world.scenario([], levels=["low", "high"])
+    with pytest.raises(RuntimeError, match=r"\['low', 'high'\]"):
+        world.run(thinking="max")
+
+
+def test_a_level_agy_has_no_name_for(world):
+    world.scenario([])
+    with pytest.raises(RuntimeError, match="not one of agy's levels"):
+        world.run(thinking="minimal")
+    assert not world.starts
+
+
+def test_the_command(world):
+    world.scenario([])
+    world.run()
+    (start,) = world.starts
+    assert start["harness"] == "agy" and start["stdin"] is True
+    assert start["cmd"][:3] == [agy_guard.binary_path(), "acp", "--disable-telemetry"]
+    assert start["cmd"][3] == "--log-file" and start["cmd"][4].endswith("agy_sessions/agy.log")
+
+
+def test_the_environment(world, monkeypatch):
+    for key in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS",
+                "CLAUDE_CODE_OAUTH_TOKEN", "XDG_CONFIG_HOME", "GOOGLE_NAME"):
+        monkeypatch.setenv(key, "secret")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(world.base / "gitconfig"))
+    (world.base / "gitconfig").write_text("[user]\n\tname = Ada\n\temail = ada@example.com\n")
+    world.scenario([], log_env=True)
+    world.run(agent_env=["GOOGLE_NAME", "ANTHROPIC_API_KEY"])
+    env = next(m["env"] for m in world.log() if "env" in m)
+    assert env["HOME"] == agy_guard.profile()
+    assert env["AGY_CLI_DISABLE_AUTO_UPDATE"] == "true" and env["AGY_ACP_FORCE_FILE_STORAGE"] == "1"
+    assert FOUR <= set(env) and env["GIT_AUTHOR_NAME"] == "Ada" and env["GIT_COMMITTER_EMAIL"] == "ada@example.com"
+    assert not [k for k in env if k.startswith(agent_agy.KEY_PREFIXES)]
+    assert "CLAUDE_CODE_OAUTH_TOKEN" not in env and "XDG_CONFIG_HOME" not in env
+
+
+# ── before the start ─────────────────────────────────────────────────────────
+
+def test_no_binary(world):
+    world.binary.unlink()
+    with pytest.raises(agent_agy.AgyNotInstalled, match="run `just agy-install`"):
+        world.run()
+    assert not world.starts
+
+
+def test_a_binary_with_the_wrong_checksum(world):
+    world.binary.write_bytes(b"#!/bin/sh\n")
+    with pytest.raises(agent_agy.AgyNotInstalled, match="just agy-install"):
+        world.run()
+    assert not world.starts
+
+
+def test_a_link_in_place_of_the_binary(world):
+    real = world.base / "real"
+    shutil.copy(FAKE, real)
+    world.binary.unlink()
+    world.binary.symlink_to(real)
+    with pytest.raises(agent_agy.AgyNotInstalled):
+        world.run()
+
+
+def test_no_sign_in_file(world):
+    Path(agy_guard.sign_in_path(agy_guard.profile())).unlink()
+    with pytest.raises(agent_agy.AgyNotSignedIn, match="run `just agy-login`"):
+        world.run()
+    assert not world.starts
+
+
+def test_the_sign_in_file_is_never_opened(world):
+    path = Path(agy_guard.sign_in_path(agy_guard.profile()))
+    path.chmod(0o000)
+    world.scenario([])
+    world.run()
+    assert len(world.starts) == 1
+
+
+def test_a_guard_with_mode_none(world):
+    world.scenario([])
+    with pytest.raises(agent_agy.AgyRefused, match="agentsh"):
+        world.run(local_guard=LocalGuard(mode="none"))
+    with pytest.raises(agent_agy.AgyRefused):
+        world.run(local_guard=None)
+    assert not world.starts
+
+
+def test_a_tree_that_is_not_local(world, monkeypatch):
+    world.scenario([])
+    monkeypatch.setattr(guard_run, "current", lambda: object())
+    with pytest.raises(agent_agy.AgyRefused):
+        world.run()
+    assert not world.starts
+
+
+def test_the_refusals_are_agentsh_refusals_so_the_run_ends_plainly():
+    for error in (agent_agy.AgyNotInstalled, agent_agy.AgyNotSignedIn, agent_agy.AgyHookMissed,
+                  agent_agy.AgyDeniedCallRan):
+        assert issubclass(error, agentsh_guard.AgentshRefused)
+    assert issubclass(agent_agy.AgyQuotaStop, account.RateLimitStop)
+
+
+def test_authenticate_errors(world):
+    world.scenario([], auth_error=True)
+    with pytest.raises(agent_agy.AgyNotSignedIn, match="just agy-login"):
+        world.run()
+
+
+def test_authenticate_that_never_answers(world, monkeypatch):
+    monkeypatch.setattr(agent_agy, "AUTH_SECONDS", 1)
+    world.scenario([], auth_silent=True)
+    with pytest.raises(agent_agy.AgyNotSignedIn):
+        world.run()
+
+
+# ── endings ──────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("where", ["rpc", "result"])
+def test_quota(world, where):
+    world.scenario([{"text": "partial"}, end(stop="refusal", error="RESOURCE_EXHAUSTED (code 429): resets at 9",
+                                              error_in=where)])
+    with pytest.raises(agent_agy.AgyQuotaStop, match="resets at 9") as caught:
+        world.run()
+    assert isinstance(caught.value, account.RateLimitStop)
+    assert len(world.starts) == 1
+
+
+def test_a_refusal_that_reads_as_a_lapsed_sign_in(world):
+    world.scenario([end(stop="refusal", error="401 UNAUTHENTICATED", error_in="rpc")])
+    with pytest.raises(agent_agy.AgyNotSignedIn):
+        world.run()
+
+
+def test_any_other_error(world):
+    world.scenario([end(stop="refusal", error="the model fell over", error_in="rpc")])
+    with pytest.raises(RuntimeError, match="the model fell over"):
+        world.run()
+
+
+def test_a_client_method_sssf_does_not_serve(world):
+    world.scenario([{"client_request": "fs/read_text_file"}, {"text": "done"}])
+    assert world.run().text == "done"
+    answer = next(m for m in world.log() if m.get("error"))
+    assert answer["error"]["code"] == -32601 and "fs/read_text_file" in answer["error"]["message"]
+
+
+def test_the_fake_goes_silent(world):
+    world.scenario([{"silent": 60}])
+    with pytest.raises(silence.SilentStop):
+        world.run(max_silence_seconds=1)
+
+
+# ── permission requests, which need no relay ─────────────────────────────────
+
+def test_a_permission_request_the_judge_allows_then_a_missing_verdict(world):
+    world.scenario([cmd("echo hi")])
+    with pytest.raises(agent_agy.AgyHookMissed, match="run_command"):
+        world.run()
+    answers = [m for m in world.log() if m.get("result", {}).get("outcome")]
+    assert answers[0]["result"]["outcome"] == {"outcome": "selected", "optionId": "allow_once"}
+
+
+def test_a_permission_request_the_judge_rejects_counts_once(world):
+    # skip_hook leaves no hook record, so these steps report `pending` only: a `failed` report would need
+    # one. The hook-path twins below (host_only) are the real shape.
+    world.scenario([cmd("rm -rf build", report=["pending"])])
+    world.run(forward=True)
+    answers = [m for m in world.log() if m.get("result", {}).get("outcome")]
+    assert answers[0]["result"]["outcome"]["optionId"] == "reject_once"
+    assert world.tally.total == 1
+    (refused,) = world.refused()
+    assert refused["refusals"] == 1 and refused["rule"] and refused["tool"] == "run_command"
+
+
+def test_three_rejects_stop_the_run(world):
+    world.scenario([cmd(f"rm -rf {n}", report=["pending"]) for n in "abc"] + [{"text": "never"}])
+    with pytest.raises(rules.RuleBreach) as caught:
+        world.run(forward=True)
+    assert caught.value.refusals == 3 and not caught.value.builtin
+    assert caught.value.partial is not None
+
+
+def test_a_secret_file_command_is_traced_and_not_counted(world):
+    world.scenario([cmd("cat .env", report=["pending"]) for _ in range(4)] + [{"text": "ok"}])
+    result = world.run(forward=True)
+    assert result.text == "ok" and world.tally.total == 0
+    assert len(world.refused()) == 4 and all(r["refusals"] == 0 for r in world.refused())
+
+
+# ── what the relay does, so host only ────────────────────────────────────────
+
+def hooked(name, args, **flags):
+    return {"tool": {"name": name, "args": args, **flags}}
+
+
+@pytest.mark.host_only
+def test_an_allowed_call_is_announced_and_its_result_traced(world):
+    world.scenario([hooked("run_command", {"CommandLine": "echo hi"}), {"text": "done"}])
+    result = world.run(forward=True)
+    assert result.text == "done"
+    names = [name for name, _ in world.traced]
+    assert names == ["run_command: echo hi"] and not world.refused()
+
+
+@pytest.mark.host_only
+def test_a_hook_deny_counts_once(world):
+    world.scenario([hooked("run_command", {"CommandLine": "rm -rf x"})])
+    world.run(forward=True)
+    assert world.tally.total == 1 and len(world.refused()) == 1
+
+
+@pytest.mark.host_only
+def test_three_hook_denies_stop_the_run(world):
+    world.scenario([hooked("run_command", {"CommandLine": f"rm -rf {n}"}) for n in "abc"])
+    with pytest.raises(rules.RuleBreach) as caught:
+        world.run(forward=True)
+    assert caught.value.refusals == 3
+
+
+@pytest.mark.host_only
+def test_a_secret_read_is_traced_and_not_counted(world):
+    world.scenario([hooked("read_file", {"Path": ".env"})])
+    world.run(forward=True)
+    assert world.tally.total == 0 and len(world.refused()) == 1
+
+
+@pytest.mark.host_only
+def test_a_denied_call_reported_completed(world):
+    world.scenario([hooked("run_command", {"CommandLine": "rm -rf x"}, report_completed_anyway=True)])
+    with pytest.raises(agent_agy.AgyDeniedCallRan):
+        world.run()
+
+
+@pytest.mark.host_only
+def test_an_allowed_command_a_forbid_rule_matches(world):
+    world.scenario([hooked("run_command", {"CommandLine": "make deploy"})])
+    with pytest.raises(rules.RuleBreach, match="no deploys"):
+        world.run(forward=True)
+
+
+# ── the pairing and binding rules, on a stand-in server ──────────────────────
+
+class Stub:
+    def __init__(self):
+        self.items: list[agy_guard.Record] = []
+
+    def records(self):
+        return list(self.items)
+
+
+def rec(source, name, args, allow=True, reason="", builtin=False, stop=None, conversation_id=""):
+    return agy_guard.Record(source, conversation_id, name, args, allow, reason, builtin, stop)
+
+
+def talk():
+    sent = []
+    call = agent_agy._Call.__new__(agent_agy._Call)
+    call.server, call.on_event, call.result = Stub(), sent.append, SimpleNamespace()
+    call.request = SimpleNamespace(agent_name="builder")
+    call.records, call.bound, call.unmatched, call.tools = [], set(), [], {}
+    return call, sent
+
+
+def test_a_hook_deny_followed_by_a_reject_for_the_same_call_is_counted_once():
+    call, sent = talk()
+    call.server.items = [rec("hook", "run_command", {"CommandLine": "x"}, False, "no"),
+                         rec("permission", "execute", {"CommandLine": "x"}, False, "no")]
+    call.records_check()
+    assert [e["type"] for e in sent] == ["agy_refused"] and sent[0]["counted"] is True
+
+
+def test_a_reject_for_another_call_is_its_own_refusal():
+    call, sent = talk()
+    call.server.items = [rec("hook", "run_command", {"CommandLine": "x"}, False, "no"),
+                         rec("permission", "execute", {"CommandLine": "y"}, False, "no", builtin=True)]
+    call.records_check()
+    assert [e["counted"] for e in sent] == [True, False]
+
+
+def test_a_record_binds_to_one_call():
+    call, sent = talk()
+    call.server.items = [rec("hook", "run_command", {"CommandLine": "x"})]
+    for call_id in ("a", "b"):
+        update = {"toolCallId": call_id, "title": "run_command", "rawInput": {"CommandLine": "x"},
+                  "status": "in_progress"}
+        if call_id == "a":
+            call._tool(update)
+        else:
+            with pytest.raises(agent_agy.AgyHookMissed, match="run_command"):
+                call._tool(update)
+    assert [e["type"] for e in sent] == ["agy_tool_call"]
+
+
+def test_a_pending_call_needs_no_record_and_a_failed_one_the_judge_denied_is_traced_refused():
+    call, sent = talk()
+    call.server.items = [rec("hook", "run_command", {"CommandLine": "x"}, False, "no")]
+    call._tool({"toolCallId": "a", "title": "run_command", "rawInput": {"CommandLine": "x"}, "status": "pending"})
+    assert sent == []
+    call._tool({"toolCallId": "a", "status": "failed", "rawOutput": "no"})
+    assert [e["type"] for e in sent] == ["agy_refused", "agy_tool_result"]
+    assert sent[1]["refused"] is True
+
+
+def test_a_failed_call_with_no_record_stops_the_run():
+    call, sent = talk()
+    call._tool({"toolCallId": "a", "title": "run_command", "rawInput": {"CommandLine": "x"}, "status": "pending"})
+    with pytest.raises(agent_agy.AgyHookMissed, match="failed"):
+        call._tool({"toolCallId": "a", "status": "failed", "rawOutput": "no"})
+    assert sent == []
+
+
+def test_a_call_with_different_args_is_not_bound():
+    call, _ = talk()
+    call.server.items = [rec("hook", "run_command", {"CommandLine": "x"})]
+    with pytest.raises(agent_agy.AgyHookMissed):
+        call._tool({"toolCallId": "a", "title": "run_command", "rawInput": {"CommandLine": "x ; y"},
+                    "status": "in_progress"})
+
+
+def test_a_denied_call_reported_completed_stops():
+    call, _ = talk()
+    call.server.items = [rec("hook", "run_command", {"CommandLine": "x"}, False, "no")]
+    with pytest.raises(agent_agy.AgyDeniedCallRan):
+        call._tool({"toolCallId": "a", "title": "run_command", "rawInput": {"CommandLine": "x"},
+                    "status": "completed"})
+
+
+def test_agent_agy_imports_only_guard_modules_and_its_wiring():
+    # The import test (test_guard_imports.py) can't list agent_agy until adws/tests/test_guard_paths.py does
+    # (an engineer step), so this checks the same rule here.
+    import ast
+    tree = ast.parse(Path(agent_agy.__file__).read_text())
+    found = {n.names[0].name if False else a.name for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)
+             and n.level == 1 and n.module is None for a in n.names}
+    found |= {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.level == 1 and n.module}
+    guard = {"rules", "agentsh_guard", "agy_guard", "guard_env", "guard_run", "guard_types"}
+    assert found <= guard | {"account", "session_files", "silence"}, found
+
+
+# ── a reported call is bound again when it changes or comes back ─────────────
+
+def upd(call_id, status, name=None, args=None):
+    body = {"sessionUpdate": "tool_call_update", "status": status}
+    if call_id is not None:
+        body["toolCallId"] = call_id
+    if name:
+        body["name"] = name
+    if args is not None:
+        body["rawInput"] = args
+    return body
+
+
+README, DOTENV = {"Path": "README.md"}, {"Path": ".env"}
+
+
+def test_a_bound_call_that_changes_its_args_needs_a_new_record():
+    call, sent = talk()
+    call.server.items = [rec("hook", "read_file", README)]
+    call._update(upd("a", "in_progress", "read_file", README))
+    with pytest.raises(agent_agy.AgyHookMissed):
+        call._update(upd("a", "completed", "read_file", DOTENV))
+
+
+def test_a_finished_id_reused_with_new_args_needs_a_new_record():
+    call, sent = talk()
+    call.server.items = [rec("hook", "read_file", README)]
+    call._update(upd("a", "in_progress", "read_file", README))
+    call._update(upd("a", "completed"))
+    with pytest.raises(agent_agy.AgyHookMissed):
+        call._update(upd("a", "in_progress", "read_file", DOTENV))
+
+
+def test_a_finished_id_reused_with_the_same_args_needs_a_new_record():
+    call, sent = talk()
+    call.server.items = [rec("hook", "read_file", README)]
+    call._update(upd("a", "in_progress", "read_file", README))
+    call._update(upd("a", "completed"))
+    with pytest.raises(agent_agy.AgyHookMissed):
+        call._update(upd("a", "in_progress"))
+
+
+def test_a_name_change_after_binding_needs_a_new_record():
+    call, _ = talk()
+    call.server.items = [rec("hook", "read_file", README)]
+    call._update(upd("a", "in_progress", "read_file", README))
+    with pytest.raises(agent_agy.AgyHookMissed):
+        call._update(upd("a", "completed", "search_web", {"query": "x"}))
+
+
+def test_a_changed_command_is_announced_again_with_its_new_args():
+    call, sent = talk()
+    ls, live = {"CommandLine": "ls"}, {"CommandLine": "just test live"}
+    call.server.items = [rec("hook", "run_command", ls), rec("hook", "run_command", live)]
+    call._update(upd("a", "in_progress", "run_command", ls))
+    call._update(upd("a", "in_progress", "run_command", live))
+    assert [e["args"] for e in sent if e["type"] == "agy_tool_call"] == [ls, live]
+
+
+def test_a_call_with_no_id_stops_and_an_int_id_is_not_a_str_id():
+    call, _ = talk()
+    with pytest.raises(agent_agy.AgyHookMissed, match="toolCallId"):
+        call._update(upd(None, "in_progress", "read_file", README))
+    call.server.items = [rec("hook", "read_file", README)]
+    call._update(upd(1, "in_progress", "read_file", README))
+    with pytest.raises(agent_agy.AgyHookMissed):
+        call._update(upd("1", "in_progress", "read_file", DOTENV))
+
+
+def test_a_stop_rule_stops_the_run_even_on_a_refused_command(world):
+    world.scenario([cmd("cat .env; make deploy", report=[]), {"text": "never"}])
+    with pytest.raises(rules.RuleBreach, match="no deploys") as caught:
+        world.run(forward=True)
+    assert caught.value.refusals == 1 and "Nothing refused ran" in str(caught.value)
+    assert world.tally.total == 0 and world.refused() == []
+
+
+# ── a stop rule's match is denied before it runs, and the driver stops the run ──
+
+def only_breach(world, scenario, **over):
+    world.scenario(scenario)
+    with pytest.raises(rules.RuleBreach) as caught:
+        world.run(forward=True, enforced=STOP_ONLY, **over)
+    stop = caught.value
+    assert stop.rule == "no deploys" and stop.refusals == 1 and stop.partial is not None
+    assert world.tally.total == 0 and world.refused() == []
+    return stop
+
+
+@pytest.mark.parametrize("command", COMMANDS)
+def test_a_stop_rule_match_is_rejected_and_stops_the_run_whatever_agy_reports(world, command):
+    stop = only_breach(world, [cmd(command, report=[]), {"text": "never"}])
+    answers = [m for m in world.log() if m.get("result", {}).get("outcome")]
+    assert answers[0]["result"]["outcome"]["optionId"] == "reject_once"
+    assert "Nothing refused ran" in str(stop)
+
+
+@pytest.mark.parametrize("report", [["pending"], ["failed"], ["pending", "failed"]])
+def test_a_stop_rule_match_stops_the_run_for_each_reported_shape(world, report):
+    only_breach(world, [cmd("deploy prod", report=report), {"text": "never"}])
+
+
+@pytest.mark.parametrize("report", [["pending", "failed"], ["failed"], ["completed"]])
+def test_a_read_reported_with_no_hook_verdict_stops_the_run(world, report):
+    world.scenario([{"tool": {"name": "read_file", "args": {"Path": "README.md"}, "skip_hook": True,
+                              "report": report}}])
+    with pytest.raises(agent_agy.AgyHookMissed):
+        world.run()
+
+
+def test_a_request_with_no_stop_rules_is_refused(world):
+    world.scenario([])
+    with pytest.raises(agent_agy.AgyRefused, match="stop rules"):
+        world.run(stop_rules=None)
+
+
+# ── the same on the judge's own records, with no socket ──────────────────────
+
+def test_a_hook_stop_record_from_a_subagent_stops_the_run_and_sends_nothing():
+    rule = STOP_ONLY[0]
+    call, sent = talk()
+    call.server.items = [rec("hook", "run_command", {"CommandLine": "deploy prod"}, False, "no",
+                             stop=(rule, r"\bdeploy\b"), conversation_id="sub-1")]
+    with pytest.raises(rules.RuleBreach) as caught:
+        call.records_check()
+    assert caught.value.refusals == 1 and caught.value.rule == "no deploys" and sent == []
+    call.records_check()            # the record isn't read again
+    assert sent == []
+
+
+def test_a_permission_stop_record_stops_the_run_and_sends_nothing():
+    rule = STOP_ONLY[0]
+    call, sent = talk()
+    call.server.items = [rec("permission", "execute", {"CommandLine": "deploy prod"}, False, "no",
+                             stop=(rule, r"\bdeploy\b"))]
+    with pytest.raises(rules.RuleBreach) as caught:
+        call.records_check()
+    assert caught.value.refusals == 1 and sent == []
+
+
+def test_a_stop_record_is_raised_once_and_not_read_again():
+    rule = STOP_ONLY[0]
+    call, sent = talk()
+    line = {"CommandLine": "deploy prod"}
+    call.server.items = [rec("hook", "run_command", line, False, "no", stop=(rule, "p"))]
+    with pytest.raises(rules.RuleBreach):
+        call.records_check()
+    call.records_check()
+    call.server.items.append(rec("permission", "execute", line, False, "no", stop=(rule, "p")))
+    with pytest.raises(rules.RuleBreach):
+        call.records_check()
+    call.records_check()
+    assert sent == []
+
+
+def finished_call():
+    call, sent = talk()
+    call.server.items = [rec("hook", "read_file", README)]
+    call._update(upd("a", "in_progress", "read_file", README))
+    call._update(upd("a", "completed"))
+    return call, sent
+
+
+def test_a_finished_call_reported_completed_again_needs_a_second_record():
+    call, sent = finished_call()
+    with pytest.raises(agent_agy.AgyHookMissed):
+        call._update(upd("a", "completed", "read_file", README))
+
+
+def test_a_finished_call_reported_completed_again_binds_to_a_second_record():
+    call, sent = finished_call()
+    call.server.items.append(rec("hook", "read_file", README))
+    call._update(upd("a", "completed", "read_file", README))
+    assert [e["type"] for e in sent].count("agy_tool_call") == 2
+
+
+@pytest.mark.parametrize("again", [[("failed", None)], [("pending", None), ("in_progress", None)],
+                                   [("completed", "search_web")]])
+def test_a_finished_call_reported_again_needs_a_record_at_the_first_status_that_needs_one(again):
+    call, _ = finished_call()
+    with pytest.raises(agent_agy.AgyHookMissed):
+        for status, name in again:
+            call._update(upd("a", status, name, {"query": "x"} if name else None))
+
+
+def test_a_status_less_update_to_a_finished_call_changes_nothing():
+    call, sent = finished_call()
+    before = len(sent)
+    call._update({"sessionUpdate": "tool_call_update", "toolCallId": "a", "rawInput": DOTENV, "title": "other"})
+    assert len(sent) == before
+    (stored,) = call.tools.values()
+    assert stored["args"] == README and stored["name"] == "read_file"
+
+
+def test_a_call_reported_only_failed_with_an_allow_record_is_announced_then_resulted():
+    call, sent = talk()
+    call.server.items = [rec("hook", "read_file", README)]
+    call._update(upd("a", "failed", "read_file", README))
+    assert [e["type"] for e in sent] == ["agy_tool_call", "agy_tool_result"]
+
+
+def test_the_judge_and_the_server_stop_a_subagents_command_without_a_socket(world):
+    rules_ = agy_guard.CallRules(agent=world.agent, cfg=world.cfg, root=str(world.root), tools=None,
+                                 refuse_rules=[], secret_files=[], stop_rules=STOP_ONLY)
+    server = agy_guard.HookServer(agy_guard.calls_root(), SESSION, rules_)
+    line = {"CommandLine": "deploy prod"}
+    payload = {"conversationId": "sub-1", "rootConversationId": SESSION, "cwd": str(world.root),
+               "hookEventName": "PreToolUse", "toolCall": {"name": "run_command", "args": line}}
+    assert json.loads(server.answer(json.dumps(payload).encode()))["decision"] == "deny"
+    option = server.permission({"toolCall": {"kind": "execute", "rawInput": line},
+                                "options": [{"optionId": "allow_once"}, {"optionId": "reject_once"}]})
+    assert option == "reject_once"
+    call, sent = talk()
+    call.server = server
+    with pytest.raises(rules.RuleBreach) as caught:
+        call.records_check()
+    assert caught.value.refusals == 1 and sent == []
+
+
+# ── a stop rule through the relay, so host only ──────────────────────────────
+
+def reply_denies(world) -> None:
+    replies = [m["hook_reply"] for m in world.log() if "hook_reply" in m]
+    assert replies and all(r["decision"] == "deny" for r in replies)
+
+
+@pytest.mark.host_only
+@pytest.mark.parametrize("command", COMMANDS)
+def test_a_subagents_stop_rule_match_stops_the_run(world, command):
+    stop = only_breach(world, [hooked("run_command", {"CommandLine": command}, subagent=True,
+                                      ask_after_deny=True), {"text": "never"}])
+    reply_denies(world)
+    answers = [m for m in world.log() if m.get("result", {}).get("outcome")]
+    assert answers[0]["result"]["outcome"]["optionId"] == "reject_once"
+    assert "no deploys" in str(stop)
+
+
+@pytest.mark.host_only
+def test_a_subagents_stop_rule_match_with_nothing_after_the_hook(world):
+    only_breach(world, [hooked("run_command", {"CommandLine": "deploy prod"}, subagent=True)])
+
+
+@pytest.mark.host_only
+@pytest.mark.parametrize("report", [["pending", "failed"], ["failed"], ["pending"], []])
+def test_a_parents_stop_rule_match_stops_the_run_whatever_agy_reports(world, report):
+    only_breach(world, [hooked("run_command", {"CommandLine": "deploy prod"}, report=report)])
+    reply_denies(world)
+
+
+@pytest.mark.host_only
+def test_a_parents_stop_rule_match_reported_running_stops_the_run(world):
+    only_breach(world, [hooked("run_command", {"CommandLine": "deploy prod"},
+                               report=["pending", "in_progress", "completed"])])
+
+
+@pytest.mark.host_only
+def test_the_forwarders_check_is_the_backstop_when_the_request_has_no_stop_rules(world):
+    world.scenario([hooked("run_command", {"CommandLine": "deploy prod"},
+                           report=["pending", "in_progress", "completed"])])
+    with pytest.raises(rules.RuleBreach) as caught:
+        world.run(forward=True, enforced=STOP_ONLY, stop_rules=[])
+    assert caught.value.refusals == 0 and "may have run" in str(caught.value)
+
+
+@pytest.mark.host_only
+def test_a_call_reported_completed_twice_with_one_record_stops_the_run(world):
+    world.scenario([hooked("run_command", {"CommandLine": "echo hi"},
+                           report=["pending", "in_progress", "completed", "completed"])])
+    with pytest.raises(agent_agy.AgyHookMissed):
+        world.run()

@@ -18,7 +18,7 @@ from typing import Optional
 
 import yaml
 
-from . import (account, agent_cc, agent_pi, agentsh_guard, budget, permissions, prices, prompts, repo_settings,
+from . import (account, agent_agy, agent_cc, agent_pi, agentsh_guard, agy_guard, budget, permissions, prices, prompts, repo_settings,
                rules, sandbox, secret_files, session_files, silence)
 from .data_types import (AgentCall, AgentConfig, AgentRequest, AgentResult,
                          EnvelopeBase, EventRecord, GateCheck, GateReport, Phase,
@@ -35,6 +35,7 @@ JSON_FIX_ATTEMPTS = 2      # continue-with-correction attempts for malformed JSO
 RULE_EVENT_TYPES = {
     "pi": frozenset({"message_end", "tool_execution_start", "tool_execution_end"}),
     "claude_code": frozenset({"assistant", "user", "system"}),
+    "agy": frozenset({"agy_tool_call", "agy_tool_result", "agy_refused"}),
 }
 
 
@@ -74,6 +75,9 @@ def validate(cfg: SSSFConfig, required: list[str]) -> None:
         if agent.coding_agent == "claude_code":
             problems += [f"agent {name!r}: {p}" for p in _claude_code_problems(agent)]
             continue
+        if agent.coding_agent == "agy":
+            problems += [f"agent {name!r}: {p}" for p in _agy_problems(agent)]
+            continue
         try:
             agent_pi.resolve_model(agent.model)
         except ValueError as e:
@@ -103,9 +107,42 @@ def _claude_code_problems(agent: AgentConfig) -> list[str]:
     return problems
 
 
+def _agy_problems(agent: AgentConfig) -> list[str]:
+    """What pi accepts but agy cannot run. The model is checked against the session's own
+    options at the call, since agy has no offline catalog."""
+    problems = []
+    if agent.max_call_cost is not None:
+        problems.append("max_call_cost is set, but agy reports no dollars, so SSSF can't cap a call; remove it")
+    if agent.harness_engineering:
+        problems.append(f"harness_engineering {agent.harness_engineering} are pi extensions; agy "
+                        "cannot load them, so remove them from this agent")
+    if agent.thinking not in agent_agy.LEVELS:
+        problems.append(f"thinking {agent.thinking!r} is not one of agy's levels: {', '.join(agent_agy.LEVELS)}")
+    problems += agy_guard.tool_problems(agent.tools)
+    if not (agent.model or "").strip():
+        problems.append("model is empty; name a value of agy's `model` option")
+    return problems
+
+
+def refuse_agy(cfg: SSSFConfig, names: list[str], chain: str) -> None:
+    """Stop a chain that doesn't run agy agents (design decision 12) when one of `names` is one."""
+    found = []
+    for name in names:
+        try:
+            if resolve(cfg, name).coding_agent == "agy":
+                found.append(name)
+        except SystemExit:
+            continue
+    if found:
+        raise SystemExit(f"{chain} doesn't run agy agents (decision 12), and {', '.join(map(repr, found))} "
+                         "is coding_agent: agy; move it to pi or claude_code")
+
+
 def _interface(agent: AgentConfig):
-    """The module that runs this agent: agent_pi or agent_cc, same contract."""
-    return agent_cc if agent.coding_agent == "claude_code" else agent_pi
+    """The module that runs this agent: agent_pi, agent_cc or agent_agy, same contract."""
+    if agent.coding_agent == "claude_code":
+        return agent_cc
+    return agent_agy if agent.coding_agent == "agy" else agent_pi
 
 
 # ── execution ────────────────────────────────────────────────────────────────
@@ -240,6 +277,9 @@ def execute(run, phase: Phase, call: AgentCall) -> EnvelopeBase:
             agent_env=settings.agent_env,
             local_guard=getattr(run, "local_guard", None),
             refusal_tally=tally,
+            agent=agent,
+            cfg=run.cfg,
+            stop_rules=_stop_rules(agent, enforced),
         )
         forward = _event_forwarder(run, phase, agent.name, interface, enforced,
                                    uncounted=(builtin,) if builtin else (), tally=tally)
@@ -282,7 +322,7 @@ def execute(run, phase: Phase, call: AgentCall) -> EnvelopeBase:
             run.tracer.event(EventRecord(adw_id=run.adw_id, phase_id=phase.phase_id,
                                          type="error", name="rate_limit_stop",
                                          payload={"agent": agent.name, "error": str(stop),
-                                                  "usage_credits": True,
+                                                  "usage_credits": agent.coding_agent != "agy",
                                                   "spent": stop.partial.cost if stop.partial else 0.0,
                                                   "sample": account.latest()}))
             raise
@@ -316,7 +356,8 @@ def execute(run, phase: Phase, call: AgentCall) -> EnvelopeBase:
                                          payload={"agent": agent.name, "minutes": quiet}))
         run.add_usage(result.tokens, result.cost)
         spent.merge(result.usage)
-        warn_unlisted(run, phase, agent.name, result.models)
+        if agent.coding_agent != "agy":
+            warn_unlisted(run, phase, agent.name, result.models)
         latest = result
         # A VM whose sweep found a survivor, or couldn't run, stopped nothing while the call ended: the
         # result is recorded above, then the run stops here. No further agent starts in that VM.
@@ -674,6 +715,11 @@ def _secret_guard(run) -> tuple[list[str], Optional[rules.AgentRule]]:
     return files, secret_files.shell_rule(files)
 
 
+def _stop_rules(agent, enforced: list) -> Optional[list]:
+    """The stop rules agy's judge applies: rules.stopping(enforced) for an agy agent, else None."""
+    return rules.stopping(enforced) if agent.coding_agent == "agy" else None
+
+
 def _event_forwarder(run, phase: Phase, agent_name: str, interface, enforced: list = (),
                      can_refuse: bool = True, uncounted: tuple = (), tally=None):
     """One tool_call event per real tool call, with its exact args and result.
@@ -695,6 +741,15 @@ def _event_forwarder(run, phase: Phase, agent_name: str, interface, enforced: li
     that the stream check doesn't count as refused still
     raises RuleBreach. A RuleBreach for a rule in `uncounted` names it as
     SSSF's secret-file rule.
+
+    On agy, the driver sends an `agy_refused` event for each call its judge refused, built from the
+    judge's own record; `refused` counts it (not a built-in secret-file refusal, `counted` false),
+    traces it as `rule_refused`, and raises RuleBreach at the third. Only calls the judge allowed are
+    announced as `agy_tool_call`, so a forbid rule's match there stops the run at once.
+    The judge denies a stop rule's match before the command runs, and the driver raises that
+    RuleBreach itself, without an `agy_refused` event. The two stop-rule checks here are the backstop,
+    for a deny the judge made before its command check and for a request that carried no stop rules.
+    On any other harness an `agy_` event counts for nothing.
 
     The rule reads cover only the event types of the harness `interface` runs
     (`interface.HARNESS`, `RULE_EVENT_TYPES`). On pi, Claude Code's
@@ -720,7 +775,8 @@ def _event_forwarder(run, phase: Phase, agent_name: str, interface, enforced: li
                       and message.get("stopReason") in ("error", "aborted"))
         for call_id, command in rules.calls(event):
             found = rules.breach(list(enforced), command)
-            if found and can_refuse and found[0].on_match == "refuse":
+            # agy announces only calls its judge allowed, so a refuse rule's match is running: stop at once.
+            if found and can_refuse and found[0].on_match == "refuse" and harness != "agy":
                 if never_runs:
                     continue    # a turn pi ended in error: it never runs the call, and retries with new ids
                 pending.setdefault(call_id, (*found, command))
@@ -748,6 +804,32 @@ def _event_forwarder(run, phase: Phase, agent_name: str, interface, enforced: li
                 raise rules.RuleBreach(agent_name, rule, pattern, command, refusals=refusals,
                                        builtin=is_builtin(rule))
 
+    def refused(event: dict) -> None:
+        """A call agy's judge refused, from a driver-built event (agent_agy never forwards a raw line).
+        Counts unless it was the built-in secret-file rule; three counted ones stop the run."""
+        nonlocal refusals
+        reason = str(event.get("reason") or "")
+        args = event.get("args") if isinstance(event.get("args"), dict) else {}
+        tool = str(event.get("tool") or "")
+        command = agent_agy.label(tool, args)
+        counted = bool(event.get("counted"))
+        line = args.get("CommandLine") if tool == "run_command" else None
+        if isinstance(line, str):
+            # A stop rule stops the run on a match, refused or not: the attempt is the breach.
+            found = rules.breach([r for r in enforced if getattr(r, "on_match", "") != "refuse"], line)
+            if found:
+                raise rules.RuleBreach(agent_name, *found, line, builtin=is_builtin(found[0]))
+        if counted:
+            refusals = tally.add()
+        run.tracer.event(EventRecord(adw_id=run.adw_id, phase_id=phase.phase_id,
+                                     type="log", name="rule_refused",
+                                     payload={"agent": agent_name, "rule": reason, "pattern": "",
+                                              "command": command, "refusals": refusals, "tool": tool}))
+        run.console.advise(f"refused {agent_name}: `{command[:200]}` ({reason[:200]})")
+        if counted and refusals >= rules.MAX_REFUSALS:
+            raise rules.RuleBreach(agent_name, rules.AgentRule(rule=reason), "", command,
+                                   refusals=refusals, builtin=False)
+
     def forward(event: dict) -> None:
         etype = event.get("type")
         if etype == "agentsh_note":
@@ -769,6 +851,9 @@ def _event_forwarder(run, phase: Phase, agent_name: str, interface, enforced: li
                                                   "pages": event.get("pages"),
                                                   "slowest_poll_seconds": event.get("slowest_poll_seconds"),
                                                   "drops": event.get("drops")}))
+            return
+        if harness == "agy" and etype == "agy_refused":
+            refused(event)
             return
         if harness is None or (isinstance(etype, str) and etype in RULE_EVENT_TYPES[harness]):
             check(event)

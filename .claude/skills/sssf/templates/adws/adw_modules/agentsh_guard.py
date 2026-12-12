@@ -948,6 +948,7 @@ class AgentshProcess:
     def __init__(self, popen: subprocess.Popen, policy: str, tally: rules.RefusalTally):
         self._popen = popen
         self.pid = popen.pid
+        self.stdin = popen.stdin      # None unless start() was asked for a pipe
         self.policy = policy
         self.tally = tally
         self.stdout = self._lines()
@@ -1194,8 +1195,10 @@ def guard_event(event) -> bool:
 
 
 def start(tree, harness: str, cmd: list[str], *, cwd, env, guard: Optional[LocalGuard],
-          tally: Optional[rules.RefusalTally] = None, on_event: Optional[Callable[[dict], None]] = None):
-    """Start one agent command. Three cases:
+          tally: Optional[rules.RefusalTally] = None, on_event: Optional[Callable[[dict], None]] = None,
+          stdin: bool = False):
+    """Start one agent command. `stdin=True` gives the child a pipe, exposed as `process.stdin`,
+    instead of /dev/null (agent_agy talks ACP over it). Three cases:
     * a tree that is not guard_run.LOCAL (a VM) starts through the tree, whatever the guard; but an
       agentsh guard with a local runner that is not guard_run.LOCAL refuses, since a second copy of
       the runner would start the agent unwrapped;
@@ -1208,12 +1211,12 @@ def start(tree, harness: str, cmd: list[str], *, cwd, env, guard: Optional[Local
                 f"local runner ({type(tree).__module__}.{type(tree).__qualname__}) that is not "
                 "guard_run.LOCAL, so no agent is started. A module has made its own copy of the "
                 "runner; look at sandbox.py for a second Local or LOCAL")
-        return tree.start(cmd, cwd=cwd, env=env)
+        return tree.start(cmd, cwd=cwd, env=env, **({"stdin": True} if stdin else {}))
     if guard is None:
         raise AgentshRefused("no local_guard reached the launch, so the agent is not started; "
                              "this is a bug in the caller")
     if guard.mode == "none":
-        return tree.start(cmd, cwd=cwd, env=env)
+        return tree.start(cmd, cwd=cwd, env=env, **({"stdin": True} if stdin else {}))
     notes = check_machine(guard)
     if on_event:
         for note in notes:
@@ -1255,8 +1258,8 @@ def start(tree, harness: str, cmd: list[str], *, cwd, env, guard: Optional[Local
     try:
         popen = subprocess.Popen(
             [BINARY, "wrap", "--policy", policy.name, "--root", guard.root, "--report=false", "--", *cmd],
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, errors="replace", bufsize=1, cwd=cwd, env=child)
+            stdin=subprocess.PIPE if stdin else subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, text=True, errors="replace", bufsize=1, cwd=cwd, env=child)
     except OSError as error:
         raise AgentshRefused(f"can't run {BINARY} ({error}); {FIX}") from None
     process = AgentshProcess(popen, policy.name, tally or rules.RefusalTally())

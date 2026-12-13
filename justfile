@@ -329,6 +329,65 @@ agentsh-install HUB="":
     common="$(git rev-parse --path-format=absolute --git-common-dir)"
     {{uv_run}} --directory "${hub/#\~/$HOME}" .claude/skills/sssf/scripts/agentsh_install.py --repo "$(dirname "$common")"
 
+# For `coding_agent: agy`. Downloads the pinned Antigravity binary, checks its sha256 and installs it
+# under ~/.sssf/agy-bin/ with mode 0555. The engineer's to run by hand; safe to run twice. Refuses inside a run.
+# It runs the hub's copy of the script (HUB if given, else the repo that holds SSSF_SOURCE): a script in the
+# project tree would load a planted yaml.pyc from templates/adws/.
+# install the pinned agy binary: just agy-install [HUB]
+agy-install HUB="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    [ -z "${SSSF_ADW_ID:-}" ] || { echo "Refusing: agy-install is the engineer's to run, outside an SSSF run (SSSF_ADW_ID is set)." >&2; exit 1; }
+    hub="{{HUB}}"
+    if [ -z "$hub" ]; then
+        src="${SSSF_SOURCE:-}"
+        [ -n "$src" ] || { echo "pass the hub's path, or set SSSF_SOURCE in .env to its skill folder" >&2; exit 1; }
+        src="${src/#\~/$HOME}"
+        hub="$(cd "${src%/}/../../.." && pwd)"
+    fi
+    {{uv_run}} -q --with pydantic --with pyyaml --with python-dotenv --with rich --directory "${hub/#\~/$HOME}" python -I .claude/skills/sssf/scripts/agy_install.py
+
+# Signs agy in with `agy acp --login`, outside agentsh, in your terminal (the link opens in any browser).
+# The engineer's to run by hand, while no run is going. Refuses inside a run. It runs the hub's copy
+# (HUB if given, else the repo that holds SSSF_SOURCE): a script in the project tree would load a planted
+# yaml.pyc from templates/adws/.
+# sign agy in, with the driver's own profile: just agy-login [HUB]
+agy-login HUB="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    [ -z "${SSSF_ADW_ID:-}" ] || { echo "Refusing: agy-login is the engineer's to run, outside an SSSF run (SSSF_ADW_ID is set)." >&2; exit 1; }
+    hub="{{HUB}}"
+    if [ -z "$hub" ]; then
+        src="${SSSF_SOURCE:-}"
+        [ -n "$src" ] || { echo "pass the hub's path, or set SSSF_SOURCE in .env to its skill folder" >&2; exit 1; }
+        src="${src/#\~/$HOME}"
+        hub="$(cd "${src%/}/../../.." && pwd)"
+    fi
+    common="$(git rev-parse --path-format=absolute --git-common-dir)"
+    {{uv_run}} -q --with pydantic --with pyyaml --with python-dotenv --with rich --directory "${hub/#\~/$HOME}" python -I .claude/skills/sssf/scripts/agy_login.py --repo "$(dirname "$common")"
+
+# Four real agy calls in a throwaway repo under ~/.sssf/agy-smoke/, checking the model and level, a write,
+# a command, the refuse and stop rules, the two renames, ${HOME} in the policy, two calls at once and usage.
+# It SPENDS GOOGLE QUOTA. The engineer's to run by hand. Refuses inside a run. It runs the hub's copy
+# (HUB if given, else the repo that holds SSSF_SOURCE): a script in the project tree would load a planted
+# yaml.pyc from templates/adws/.
+# smoke-test the installed agy end to end (spends Google quota): just agy-smoke [HUB] [--model m] [--thinking t]
+agy-smoke HUB="" *ARGS:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    [ -z "${SSSF_ADW_ID:-}" ] || { echo "Refusing: agy-smoke is the engineer's to run, outside an SSSF run (SSSF_ADW_ID is set)." >&2; exit 1; }
+    hub="{{HUB}}"
+    [ $# -eq 0 ] || shift
+    case "$hub" in -*) set -- "$hub" "$@"; hub="";; esac
+    if [ -z "$hub" ]; then
+        src="${SSSF_SOURCE:-}"
+        [ -n "$src" ] || { echo "pass the hub's path, or set SSSF_SOURCE in .env to its skill folder" >&2; exit 1; }
+        src="${src/#\~/$HOME}"
+        hub="$(cd "${src%/}/../../.." && pwd)"
+    fi
+    common="$(git rev-parse --path-format=absolute --git-common-dir)"
+    {{uv_run}} -q --with pydantic --with pyyaml --with python-dotenv --with rich --directory "${hub/#\~/$HOME}" python -I .claude/skills/sssf/scripts/agy_smoke.py --repo "$(dirname "$common")" "$@"
+
 # check that Claude Code agents can sign in, with the agents' own environment
 login-check:
     @{{uv_run}} -q --with pydantic --with pyyaml --with python-dotenv --with rich \

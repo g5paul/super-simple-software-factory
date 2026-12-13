@@ -56,6 +56,11 @@ class AgyGuardError(RuntimeError):
 
 AGY_VERSION = "1.5.28"
 AGY_SHA256 = "ac7c7ffdd49aad6a38cf7c71177782c29d2e8d6d7c7508951ba8674cca3dfb16"
+AGY_URL = "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.28-5974023193100288/linux-x64/cli_linux_x64.tar.gz"
+# The tarball member that is the binary, matched on its base name. UNCONFIRMED: `just agy-install` refuses
+# and lists the archive's plain files when no member, or more than one, has this base name.
+AGY_MEMBER = "antigravity"
+# A version change moves AGY_VERSION, AGY_SHA256, AGY_URL and AGY_MEMBER together, in one guard run.
 BINARY_NAME = "antigravity"
 SIGN_IN = ".gemini/antigravity-cli/antigravity-oauth-token"
 
@@ -590,7 +595,8 @@ class HookServer:
 # ── the files agy reads ──────────────────────────────────────────────────────
 
 def _replace(path: str, data: bytes, mode: int) -> None:
-    """The one way this module writes a file: a new file beside `path`, renamed into place."""
+    """A new file beside `path`, renamed into place. For folders agents can't write only: `hooks.json` in
+    `.gemini/config/` and the relay in `agy-bin/`. `settings.json` goes through `replace_settings`."""
     folder, name = os.path.split(path)
     tmp = os.path.join(folder, f".{name}.{secrets.token_hex(8)}.tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
@@ -606,6 +612,90 @@ def _replace(path: str, data: bytes, mode: int) -> None:
         except OSError:
             pass
         raise
+
+
+_DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+def _open_under(base: str, *parts: str) -> int:
+    """The fd of base/parts. `base` is opened as a folder; each part is opened with dir_fd and
+    O_DIRECTORY|O_NOFOLLOW, so a link swapped in for a folder is refused, never followed."""
+    shown = base
+    try:
+        fd = os.open(base, _DIR)
+    except OSError as error:
+        raise AgyGuardError(f"can't open {base} as a folder ({error.strerror})") from None
+    try:
+        for part in parts:
+            shown = os.path.join(shown, part)
+            try:
+                nxt = os.open(part, _DIR, dir_fd=fd)
+            except OSError as error:
+                raise AgyGuardError(f"{shown} is missing, a link or not a folder ({error.strerror})") from None
+            os.close(fd)
+            fd = nxt
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def replace_settings(profile_: str, data: bytes, mode: int = 0o600) -> None:
+    """Install <profile>/.gemini/antigravity-cli/settings.json. Agents can write that folder, so the
+    new file is made in .gemini/config/, which the policy keeps them from writing, and renamed across."""
+    shown = os.path.join(profile_, ".gemini", "antigravity-cli", "settings.json")
+    opened: list[int] = []
+    tmp = None
+    config = -1
+    try:
+        gemini = _open_under(profile_, ".gemini")
+        opened.append(gemini)
+        try:
+            config = os.open("config", _DIR, dir_fd=gemini)
+        except FileNotFoundError:
+            os.mkdir("config", 0o700, dir_fd=gemini)
+            config = os.open("config", _DIR, dir_fd=gemini)
+        except OSError as error:
+            raise AgyGuardError(f"{os.path.join(profile_, '.gemini', 'config')} is a link or a file, "
+                                f"not a folder ({error.strerror})") from None
+        opened.append(config)
+        try:
+            cli = os.open("antigravity-cli", _DIR, dir_fd=gemini)
+        except OSError as error:
+            raise AgyGuardError(f"{os.path.dirname(shown)} is missing, a link or not a folder "
+                                f"({error.strerror})") from None
+        opened.append(cli)
+        if os.fstat(config).st_dev != os.fstat(cli).st_dev:
+            raise AgyGuardError(f"{os.path.dirname(shown)} and .gemini/config are on different devices; "
+                                "the rename couldn't be atomic")
+        name = f".settings.json.{secrets.token_hex(8)}.tmp"
+        fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, mode,
+                     dir_fd=config)
+        tmp = name
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+            wrote = os.fstat(handle.fileno())
+        os.replace(name, "settings.json", src_dir_fd=config, dst_dir_fd=cli)
+        tmp = None
+        after = os.stat("settings.json", dir_fd=cli, follow_symlinks=False)
+        if (not stat.S_ISREG(after.st_mode) or after.st_nlink != 1
+                or (after.st_dev, after.st_ino) != (wrote.st_dev, wrote.st_ino)):
+            what = ("a file with %d links" % after.st_nlink if stat.S_ISREG(after.st_mode)
+                    and after.st_nlink != 1 else "a different file" if stat.S_ISREG(after.st_mode)
+                    else "not a plain file")
+            raise AgyGuardError(f"{shown} is not the file SSSF wrote: it is {what}; it was left as it is")
+    except OSError as error:
+        raise AgyGuardError(f"can't write {shown} ({error})") from None
+    finally:
+        if tmp is not None and config >= 0:
+            try:
+                os.unlink(tmp, dir_fd=config)
+            except OSError:
+                pass
+        for fd_ in opened:
+            os.close(fd_)
 
 
 def _folder(path: str, mode: int) -> None:
@@ -640,7 +730,8 @@ def _read_settings(path: str) -> dict:
 
 
 def write_profile(profile_: str, hook: str, calls: str) -> None:
-    """hooks.json whole, and settings.json merged, in agy's profile. Each is a new file renamed in."""
+    """hooks.json whole, and settings.json merged, in agy's profile. hooks.json is a new file renamed in beside
+    itself; settings.json goes through `replace_settings`, because agents can write its folder."""
     command = hook_command(hook, calls)
     gemini = os.path.join(profile_, ".gemini")
     config = os.path.join(gemini, "config")
@@ -658,7 +749,7 @@ def write_profile(profile_: str, hook: str, calls: str) -> None:
     hooks = {HOOK_NAME: {"PreToolUse": [{"matcher": "*", "hooks": [
         {"type": "command", "command": command, "timeout": agy_hook.HOOK_TIMEOUT}]}]}}
     _replace(os.path.join(config, "hooks.json"), json.dumps(hooks, indent=2).encode(), 0o600)
-    _replace(settings_path, json.dumps(settings, indent=2).encode(), 0o600)
+    replace_settings(profile_, json.dumps(settings, indent=2).encode())
 
 
 def _source() -> bytes:

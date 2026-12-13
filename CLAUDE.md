@@ -14,6 +14,8 @@ Why it stays. The engineer dropped the step on 2026-11-03 after three clean runs
 
 The review exists because a guard change once passed every test and still let `cat <<EOF | bash` past every agent rule. Two project sessions caught it after the update was sent.
 
+What a finding stops. The local guards, agentsh and the hooks, will always have holes, and some are acceptable. A bypass, a High harm, or a harm that undoes what the change was for gets a follow-up run before the merge. Any other harm, and every old hole, becomes a row in `docs/open.md`, and the change merges with the rows named in the merge commit. The engineer decided so on 2026-12-13, with the goal of getting the Google roster running soon. The bypass-reviewer still runs before every merge; this changes only which of its findings hold a merge back.
+
 The text guard's patches are frozen since 2026-11-08, because agentsh is replacing it under `sandbox: none` ([the design](docs/designs/agentsh-local-sandbox.md)). A new spelling that gets past the text checks becomes a case in `docs/designs/agentsh/corpus.sh`, not another regex.
 
 ## Public and private repos

@@ -37,6 +37,7 @@ Keep the Claude Code and pi policies, and every guard module but `agent_agy.py`,
 
 - **No test calls Google or runs the real binary.** The smoke tests use `tests/fixtures/fake_agy.py`, and a test plays the agent's links and renames by making them between calls.
 - **Never run a program named `gh`** in a test, stand-in or not.
+- **Stop a background command by the pid it printed** (`kill <pid>`). Never use `pkill -f` or `pgrep -f` with a pattern: the agent's own command line holds its prompt, this brief included, so a pattern from the brief matches the agent and kills it. That's how the first try at this run, c31e3ec3, ended.
 - **A test that checks the sign-in is never opened must catch an open through a link.** Compare the opened file's `(st_dev, st_ino)` with the sign-in's, not its path.
 
 ## The bar

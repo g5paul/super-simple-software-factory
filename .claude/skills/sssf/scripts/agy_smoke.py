@@ -18,7 +18,10 @@ stop-every-agent warning and the `sudo install` lines, and exits 1 without spend
 
 The results folder (~/.sssf/agy-smoke/<stamp>-<hex>/) holds the report, the events, `smoke.txt` (the checked
 bytes of src/smoke.txt, when it passed) and `repo-listing.txt` (an lstat-only listing of src/ and .agents/).
-The work repo is not kept: it is deleted at the end, when it is a real folder. The script reads no file an
+The work repo is not kept: it is deleted at the end, when it is a real folder. The script first gives every
+folder in it `u+rwx` through a descriptor of the folder it made, following no link; when something is still
+left it renames a top-level `.git` and `HEAD` there and prints a line that says not to run git in it and gives
+the command that deletes it. The script reads no file an
 agent could have replaced except through `_safe_read` (lstat, refuse, open without following, fstat), never
 opens the sign-in file, never works in your repo and deletes no folder but the one it made. The report's rows
 are `pass`, `fail` or `unknown`: the model is told what to do in a prompt, and a check the model didn't carry
@@ -26,10 +29,12 @@ out reads `unknown`. It refuses inside a run.
 """
 
 import argparse
+import errno
 import importlib.util
 import json
 import os
 import secrets
+import shlex
 import shutil
 import stat
 import subprocess
@@ -47,6 +52,7 @@ from adw_modules import (agent_agy, agents, agentsh_guard, agy_guard, guard_env,
 from adw_modules.guard_types import AgentRequest  # noqa: E402
 
 REPO_NAME = "smoke-repo"
+_DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 MAX_READ = 1 << 20
 SMOKE_LIMIT = 64        # src/smoke.txt holds `sssf-smoke`; a bigger file is refused by lstat, before any open
 NOT_CHECKED = ("Not checked here: see Out of scope in the spec and `docs/open.md` rows 62 to 64")
@@ -260,8 +266,8 @@ class Swapped(Exception):
 class Work:
     """The work folder and the identities `(st_dev, st_ino)` of it and of its .git, as this run made them."""
 
-    def __init__(self, path: Path, ident):
-        self.path, self.ident, self.git = path, ident, None
+    def __init__(self, path: Path, ident, fd: int | None = None):
+        self.path, self.ident, self.git, self.fd = path, ident, None, fd
 
     def check(self) -> None:
         try:
@@ -394,8 +400,9 @@ def _ident(path: Path):
 
 
 def _restore(profile: str, saved: bytes) -> None:
-    """Put `saved` back as settings.json, whatever is there: a new file made in .gemini/config/ (agents can't
-    write it) and renamed across, then checked. Raises AgyGuardError when a link is on the path."""
+    """Put `saved` back as settings.json, whatever is there: a new file made in .gemini/config/ and renamed
+    across, then checked. Agents can write only files named `.env.example` and `.env.sample` there; the temp
+    file has a random name and is made with O_EXCL, so an agent can neither make it first nor open it. Raises AgyGuardError when a link is on the path."""
     agy_guard.replace_settings(profile, saved)
 
 
@@ -500,27 +507,114 @@ def print_install(guard, smoke_root: Path) -> None:
     print("sudo systemctl restart agentsh")
 
 
+def _unlock(top: int) -> None:
+    """Give the folder behind `top`, and every real folder under it, `u+rwx`, through descriptors: no link is
+    followed, no file is chmodded, nothing is made, deleted or renamed. Never raises: an OSError or a
+    RecursionError ends the walk where it is. Every descriptor it opens is closed; `top` is not."""
+    try:
+        os.fchmod(top, stat.S_IMODE(os.fstat(top).st_mode) | 0o700)
+        names = os.listdir(top)
+    except (OSError, RecursionError):
+        return
+    for name in names:
+        fd = None
+        try:
+            try:
+                fd = os.open(name, _DIR, dir_fd=top)
+            except OSError as error:
+                if error.errno in (errno.ENOTDIR, errno.ELOOP):
+                    continue
+                if error.errno != errno.EACCES:
+                    continue
+                info = os.stat(name, dir_fd=top, follow_symlinks=False)
+                if not stat.S_ISDIR(info.st_mode):
+                    continue
+                os.chmod(name, stat.S_IMODE(info.st_mode) | 0o700, dir_fd=top, follow_symlinks=False)
+                fd = os.open(name, _DIR, dir_fd=top)
+            _unlock(fd)
+        except (OSError, NotImplementedError, RecursionError):
+            continue
+        finally:
+            if fd is not None:
+                os.close(fd)
+
+
+def _hide_git(top: int) -> str:
+    """Rename a top-level `.git` and `HEAD` inside the folder behind `top`, so git finds no repo there. Returns
+    '' when neither name is left, else why. Never raises."""
+    problems = []
+    for name in (".git", "HEAD"):
+        try:
+            os.rename(name, f"{name.lstrip('.')}-left-by-agent-{secrets.token_hex(4)}", src_dir_fd=top,
+                      dst_dir_fd=top)
+        except FileNotFoundError:
+            pass
+        except OSError as error:
+            problems.append(f"{name} could not be renamed: {error}")
+    for name in (".git", "HEAD"):
+        try:
+            os.stat(name, dir_fd=top, follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        except OSError as error:
+            problems.append(f"{name} could not be checked: {error}")
+            continue
+        problems.append(f"a {name} is still in it")
+    return "; ".join(dict.fromkeys(problems))
+
+
+def _left(work: Path, why: str, folder: bool = True) -> str:
+    """The one leftover message. The command changes only folders' modes (`find -type d`, no link followed): a
+    `chmod -R` would also change a file an agent hard-linked in from outside. `folder` False: the path holds a
+    link or another non-folder, and `rm -f` removes just the link."""
+    q = shlex.quote(str(work))
+    command = f"find {q} -type d -exec chmod u+rwx {{}} \\; && rm -rf {q}" if folder else f"rm -f {q}"
+    return (f"the work repo is still at {work}: {why}. Don't run git in it, and don't cd into it from a shell "
+            f"whose prompt runs git: an agent may have left git config there that runs a program. "
+            f"Delete it with: {command}")
+
+
 def _remove_work(repo: Work) -> bool:
-    """Delete the work repo when it is a real folder with the identity this run recorded. True when it is still
-    there and the engineer must act."""
+    """Delete the work repo when it is a real folder with the identity this run recorded. True when something is
+    still there and the engineer must act. In order: (1) lstat the path: missing is False; an error, a
+    non-folder or another identity prints `_left` and returns True, touching nothing. (2) `_unlock` the folder
+    through the descriptor `main` opened. (3) `shutil.rmtree`. (4) When that fails, `_hide_git` renames a
+    top-level `.git` and `HEAD` through the descriptor and `_left` says not to run git there. The rmtree runs
+    only on a path whose identity matched."""
     work = repo.path
     try:
         info = os.lstat(work)
     except FileNotFoundError:
         return False
     except OSError as error:
-        print(f"the work repo is still at {work}: {error}; move or delete it yourself")
+        print(_left(work, str(error)))
         return True
     if not stat.S_ISDIR(info.st_mode):
-        print(f"the work repo is still at {work}: it is not a real folder; move or delete it yourself")
+        print(_left(work, "it is not a real folder", folder=False))
         return True
     if (info.st_dev, info.st_ino) != repo.ident:
-        print(f"the work repo is still at {work}: it is not the folder this run made; move or delete it yourself")
+        print(_left(work, "it is not the folder this run made, and the script deletes only what it made"))
         return True
+    if repo.fd is not None:
+        _unlock(repo.fd)
     try:
         shutil.rmtree(work)
-    except OSError as error:
-        print(f"the work repo is still at {work}: {error}; move or delete it yourself")
+    except (OSError, RecursionError) as error:
+        why = str(error)
+        if repo.fd is not None:
+            try:
+                same = (lambda i: (i.st_dev, i.st_ino))(os.fstat(repo.fd)) == repo.ident
+            except OSError:
+                same = False
+            try:
+                now = os.lstat(work)
+                same = same and (now.st_dev, now.st_ino) == repo.ident
+            except OSError:
+                same = False
+            if same:
+                still = _hide_git(repo.fd)
+                why += "; its .git was renamed so git finds no repo there" if not still else f"; {still}"
+        print(_left(work, why))
         return True
     return False
 
@@ -611,10 +705,16 @@ def main(argv: list[str]) -> int:
         os.mkdir(work, 0o700)
     except OSError as error:
         return refuse(f"can't make {work}: {error}")
-    repo = Work(work, _ident(work))
+    try:
+        fd = os.open(work, _DIR)
+    except OSError as error:
+        return refuse(f"can't make {work}: {error}")
+    info = os.fstat(fd)
+    repo = Work(work, (info.st_dev, info.st_ino), fd)
     real = agentsh_guard.guard_for(settings, cfg, work, str(work / ".git"), refuse_script, template)
     if real.policies["agy"].name != name:
         _remove_work(repo)
+        os.close(fd)
         return refuse("the work folder's policy name differs from the installed one")
     guard = real.model_copy(update={"policies": rendered.policies, "root": str(work.resolve())})
     code = 1
@@ -622,6 +722,7 @@ def main(argv: list[str]) -> int:
         code = _run_smoke(args, cfg, agent, guard, repo, results, home, name)
     finally:
         stuck = _remove_work(repo)
+        os.close(fd)
         if not stuck:
             try:
                 os.rmdir(holder)

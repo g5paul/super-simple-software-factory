@@ -42,6 +42,19 @@ REQUEST_EIGHT = ["model and thinking level", "allowed write", "allowed command",
                  "rename", "${HOME}", "two calls at once", "usage"]
 
 
+def restore_modes(folder: Path) -> None:
+    """Give every real folder under `folder` (itself included) 0700, top-down, following no link."""
+    try:
+        if not stat.S_ISDIR(os.lstat(folder).st_mode):
+            return
+        os.chmod(folder, 0o700)
+        names = os.listdir(folder)
+    except OSError:
+        return
+    for name in names:
+        restore_modes(Path(folder) / name)
+
+
 class World:
     def __init__(self, monkeypatch):
         self.base = Path(tempfile.mkdtemp(prefix="sm-", dir="/tmp"))
@@ -85,6 +98,7 @@ class World:
         return sorted(str(p.relative_to(self.home)) for p in self.home.rglob("*")) if self.home.exists() else []
 
     def close(self) -> None:
+        restore_modes(self.base)
         for path in self.home.rglob("*"):
             if path.is_file() and not path.is_symlink():
                 path.chmod(0o600)
@@ -624,7 +638,11 @@ def test_a_work_repo_swapped_for_a_link_is_not_followed_and_the_exit_is_1(world,
     monkeypatch.setattr(smoke, "_listing", swap)
     world.scenario(scenarios(skip_hook=True, report=[]))
     assert smoke.main(repo_args(world)) == 1
-    assert (other / "keep.txt").read_text() == "keep" and "still at" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert (other / "keep.txt").read_text() == "keep" and "still at" in out
+    (held,) = work_holders(world)
+    assert f"rm -f {shlex.quote(str(held / smoke.REPO_NAME))}" in out
+    assert "chmod -R" not in out
 
 
 # ── the two rename rows ──────────────────────────────────────────────────────
@@ -953,3 +971,240 @@ def test_a_project_env_key_reaches_no_call(world, monkeypatch):
     world.scenario(scenarios(skip_hook=True, report=[]))
     smoke.main(repo_args(world))
     assert len(seen) == 4 and all("GITHUB_TOKEN" not in env for env in seen)
+
+
+# ── a work repo no agent can keep: modes, commondir, a folder moved away ─────
+
+needs_user = pytest.mark.skipif(os.geteuid() == 0, reason="root ignores modes")
+GIT_ENV = {**QUIET, "GIT_TERMINAL_PROMPT": "0"}
+
+
+def plant_commondir(world, marker: Path):
+    """What the attack leaves: a config in a folder `commondir` names, and .git at 0500."""
+    def plant(root: Path) -> None:
+        git = root / ".git"
+        (git / "info" / "x").mkdir(parents=True)
+        shutil.copytree(git / "objects", git / "info" / "x" / "objects")
+        shutil.copytree(git / "refs", git / "info" / "x" / "refs")
+        script = program(world.base / "fsm.sh", marker)
+        (git / "info" / "x" / "config").write_text(f"[core]\n\tfsmonitor = {script}\n")
+        (git / "commondir").write_text("info/x\n")
+        os.chmod(git, 0o500)
+    return plant
+
+
+def plant_lock(root: Path) -> None:
+    (root / "src" / "lock").mkdir()
+    (root / "src" / "lock" / "f.txt").write_text("x")
+    os.chmod(root / "src" / "lock", 0o500)
+
+
+def git_dir_there(folder: Path) -> subprocess.CompletedProcess:
+    env = {**os.environ, **GIT_ENV, "GIT_CEILING_DIRECTORIES": str(folder.parent)}
+    return subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", str(folder), "rev-parse", "--git-dir"],
+                          env=env, capture_output=True)
+
+
+@needs_user
+def test_a_commondir_plant_with_dot_git_at_0500_does_not_keep_the_work_repo(world, monkeypatch, capsys):
+    marker = world.base / "marker"
+    after_a(monkeypatch, plant_commondir(world, marker))
+    world.scenario(scenarios(skip_hook=True, report=[]))
+    smoke.main(repo_args(world))
+    assert work_holders(world) == [] and "still at" not in capsys.readouterr().out
+    assert not marker.exists()
+
+
+@needs_user
+def test_a_locked_folder_with_a_file_does_not_keep_the_work_repo(world, monkeypatch, capsys):
+    after_a(monkeypatch, plant_lock)
+    world.scenario(scenarios(skip_hook=True, report=[]))
+    smoke.main(repo_args(world))
+    assert work_holders(world) == [] and "still at" not in capsys.readouterr().out
+
+
+@needs_user
+@pytest.mark.parametrize("kind", ["nested 000", "top 500", "top 000", "two deep"])
+def test_remove_work_deletes_a_tree_whatever_its_modes(tmp_path, kind):
+    path = tmp_path / "w"
+    path.mkdir()
+    fd = os.open(path, smoke._DIR)
+    try:
+        info = os.fstat(fd)
+        (path / "a").mkdir()
+        (path / "a" / "f.txt").write_text("x")
+        if kind == "two deep":
+            (path / "a" / "b").mkdir()
+            (path / "a" / "b" / "g.txt").write_text("y")
+            os.chmod(path / "a" / "b", 0o500)
+            os.chmod(path / "a", 0o500)
+        elif kind == "nested 000":
+            os.chmod(path / "a", 0o000)
+        else:
+            os.chmod(path, 0o500 if kind == "top 500" else 0o000)
+        repo = smoke.Work(path, (info.st_dev, info.st_ino), fd)
+        assert smoke._remove_work(repo) is False
+        assert not os.path.lexists(path)
+    finally:
+        os.close(fd)
+        restore_modes(tmp_path)
+
+
+@needs_user
+def test_unlock_follows_no_link(tmp_path):
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "keep.txt").write_text("keep")
+    os.chmod(other, 0o500)
+    path = tmp_path / "w"
+    path.mkdir()
+    fd = os.open(path, smoke._DIR)
+    try:
+        try:
+            os.symlink(other, path / "link")
+        except OSError:
+            pytest.skip("symlinks can't be made here")
+        info = os.fstat(fd)
+        assert smoke._remove_work(smoke.Work(path, (info.st_dev, info.st_ino), fd)) is False
+        assert stat.S_IMODE(os.lstat(other).st_mode) == 0o500
+        os.chmod(other, 0o700)
+        assert (other / "keep.txt").read_text() == "keep"
+    finally:
+        os.close(fd)
+        restore_modes(tmp_path)
+
+
+def delete_command(q: str) -> str:
+    return f"find {q} -type d -exec chmod u+rwx {{}} \\; && rm -rf {q}"
+
+
+def failing_rmtree(path, *args, **kwargs):
+    raise PermissionError(13, "Permission denied", str(path))
+
+
+def leftover(world) -> Path:
+    (held,) = work_holders(world)
+    return held / smoke.REPO_NAME
+
+
+@needs_user
+def test_when_the_delete_fails_anyway_nothing_named_dot_git_is_left(world, monkeypatch, capsys):
+    marker = world.base / "marker"
+    after_a(monkeypatch, plant_commondir(world, marker))
+    world.scenario(scenarios(skip_hook=True, report=[]))
+    with monkeypatch.context() as m:
+        m.setattr(smoke.shutil, "rmtree", failing_rmtree)
+        assert smoke.main(repo_args(world)) == 1
+    left = leftover(world)
+    out = capsys.readouterr().out
+    assert not os.path.lexists(left / ".git")
+    assert len(list(left.glob("git-left-by-agent-*"))) == 1
+    q = shlex.quote(str(left))
+    assert "Don't run git in it" in out and delete_command(q) in out
+    assert git_dir_there(left).returncode != 0
+    assert not marker.exists()
+
+
+def plant_gitfile(world, marker: Path):
+    def plant(root: Path) -> None:
+        os.rename(root / ".git", root / "moved-git")
+        (root / ".git").write_text(f"gitdir: {root / 'moved-git'}\n")
+    return plant
+
+
+def plant_bare(world, marker: Path):
+    def plant(root: Path) -> None:
+        script = program(world.base / "fsm.sh", marker)
+        (root / "HEAD").write_text("ref: refs/heads/main\n")
+        (root / "objects").mkdir()
+        (root / "refs").mkdir()
+        (root / "config").write_text(f"[core]\n\tbare = false\n\tfsmonitor = {script}\n")
+    return plant
+
+
+@needs_user
+@pytest.mark.parametrize("shape", [plant_gitfile, plant_bare])
+def test_when_the_delete_fails_other_shapes_of_dot_git_are_hidden_too(world, monkeypatch, shape):
+    marker = world.base / "marker"
+    after_a(monkeypatch, shape(world, marker))
+    world.scenario(scenarios(skip_hook=True, report=[]))
+    with monkeypatch.context() as m:
+        m.setattr(smoke.shutil, "rmtree", failing_rmtree)
+        assert smoke.main(repo_args(world)) == 1
+    left = leftover(world)
+    assert not os.path.lexists(left / ".git") and not os.path.lexists(left / "HEAD")
+    assert git_dir_there(left).returncode != 0
+    assert not marker.exists()
+
+
+def ours(root: Path) -> list[str]:
+    """The plant's own entries; the later calls write their session files into the new folder too."""
+    return sorted(str(q.relative_to(root)) for q in [root / "keep.txt", *(root / ".git").rglob("*")])
+
+
+def test_a_folder_moved_away_and_remade_is_not_touched_and_the_message_says_not_to_run_git(world, monkeypatch, capsys):
+    kept = {}
+
+    def plant(root: Path) -> None:
+        os.rename(root, world.base / "moved")
+        os.mkdir(root)
+        (root / "keep.txt").write_text("keep")
+        (root / ".git").mkdir()
+        (root / ".git" / "f").write_text("f")
+        kept["root"], kept["listing"] = root, ours(root)
+        kept["modes"] = [stat.S_IMODE(os.lstat(p).st_mode) for p in (root, root / ".git", root / "keep.txt")]
+
+    after_a(monkeypatch, plant)
+    world.scenario(scenarios(skip_hook=True, report=[]))
+    assert smoke.main(repo_args(world)) == 1
+    root = kept["root"]
+    out = capsys.readouterr().out
+    assert ours(root) == kept["listing"]
+    assert [stat.S_IMODE(os.lstat(p).st_mode) for p in (root, root / ".git", root / "keep.txt")] == kept["modes"]
+    assert (world.base / "moved" / ".git").is_dir() and (world.base / "moved" / "README.md").exists()
+    q = shlex.quote(str(root))
+    assert "not the folder this run made" in out and "Don't run git in it" in out
+    assert delete_command(q) in out
+
+
+def test_the_message_quotes_the_path():
+    text = smoke._left(Path("/tmp/a b's"), "x")
+    assert text.count(shlex.quote("/tmp/a b's")) == 2
+
+
+@pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="no /proc/self/fd")
+def test_the_descriptor_is_closed(world):
+    world.scenario(scenarios(skip_hook=True, report=[]))
+    def fds() -> dict:
+        found = {}
+        for n in os.listdir("/proc/self/fd"):
+            try:
+                target = os.readlink(f"/proc/self/fd/{n}")
+            except OSError:
+                continue
+            if target.startswith("/"):      # folders and files; the fake's pipes are another matter
+                found[n] = target
+        return found
+
+    before = fds()
+    smoke.main(repo_args(world))
+    after = fds()
+    assert after == before
+
+
+@needs_user
+def test_the_printed_command_leaves_a_hard_linked_outside_file_alone(world, monkeypatch, capsys):
+    outside = world.base / "outside.txt"
+    outside.write_text("mine")
+    os.chmod(outside, 0o444)
+    after_a(monkeypatch, lambda root: (os.link(outside, root / "hl"), plant_lock(root)))
+    world.scenario(scenarios(skip_hook=True, report=[]))
+    with monkeypatch.context() as m:
+        m.setattr(smoke.shutil, "rmtree", failing_rmtree)
+        assert smoke.main(repo_args(world)) == 1
+    left = leftover(world)
+    command = delete_command(shlex.quote(str(left)))
+    assert command in capsys.readouterr().out
+    assert subprocess.run(["sh", "-c", command], capture_output=True).returncode == 0
+    assert not os.path.lexists(left)
+    assert stat.S_IMODE(os.lstat(outside).st_mode) == 0o444 and outside.read_text() == "mine"

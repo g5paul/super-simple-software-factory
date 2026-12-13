@@ -1097,6 +1097,9 @@ def test_when_the_delete_fails_anyway_nothing_named_dot_git_is_left(world, monke
         assert smoke.main(repo_args(world)) == 1
     left = leftover(world)
     out = capsys.readouterr().out
+    assert stat.S_IMODE(os.lstat(left).st_mode) == 0
+    assert git_dir_there(left).returncode != 0
+    os.chmod(left, 0o700)
     assert not os.path.lexists(left / ".git")
     assert len(list(left.glob("git-left-by-agent-*"))) == 1
     q = shlex.quote(str(left))
@@ -1132,9 +1135,152 @@ def test_when_the_delete_fails_other_shapes_of_dot_git_are_hidden_too(world, mon
         m.setattr(smoke.shutil, "rmtree", failing_rmtree)
         assert smoke.main(repo_args(world)) == 1
     left = leftover(world)
+    os.chmod(left, 0o700)
     assert not os.path.lexists(left / ".git") and not os.path.lexists(left / "HEAD")
     assert git_dir_there(left).returncode != 0
     assert not marker.exists()
+
+
+def plant_nested(world, marker: Path):
+    def plant(root: Path) -> None:
+        sub = root / "sub"
+        sub.mkdir()
+        subprocess.run(["git", "init", "-q", str(sub)], check=True, capture_output=True,
+                       env={**os.environ, **GIT_ENV})
+        script = program(world.base / "fsm.sh", marker)
+        with open(sub / ".git" / "config", "a") as f:
+            f.write(f"[core]\n\tfsmonitor = {script}\n")
+    return plant
+
+
+def status_in(folder: Path) -> subprocess.CompletedProcess:
+    env = {**os.environ, **GIT_ENV, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
+           "GIT_CEILING_DIRECTORIES": str(folder.parent.parent)}
+    return subprocess.run(["git", "-C", str(folder), "status"], env=env, capture_output=True)
+
+
+def small_tree(tmp_path: Path, locked: bool):
+    w = tmp_path / "w"
+    w.mkdir()
+    fd = os.open(w, smoke._DIR)
+    (w / ".git").mkdir()
+    (w / ".git" / "f").write_text("x")
+    (w / "a").mkdir()
+    (w / "a" / "f.txt").write_text("x")
+    if locked:
+        os.chmod(w / "a", 0o000)
+    info = os.fstat(fd)
+    return w, fd, smoke.Work(w, (info.st_dev, info.st_ino), fd)
+
+
+def one_hidden_git(w: Path) -> None:
+    os.chmod(w, 0o700)
+    assert not os.path.lexists(w / ".git")
+    assert len(list(w.glob("git-left-by-agent-*"))) == 1
+
+
+@needs_user
+def test_unlock_survives_a_chmod_that_raises_value_error(tmp_path, capsys):
+    w, fd, repo = small_tree(tmp_path, locked=True)
+    real = os.chmod
+
+    def chmod(*a, **kw):
+        if "dir_fd" in kw:
+            raise ValueError("chmod: cannot use dir_fd and follow_symlinks together")
+        return real(*a, **kw)
+
+    try:
+        with monkeypatch_context() as m:
+            m.setattr(smoke.shutil, "rmtree", failing_rmtree)
+            m.setattr(smoke.os, "chmod", chmod)
+            assert smoke._remove_work(repo) is True
+        out = capsys.readouterr().out
+        assert "still at" in out and "Don't run git in it" in out
+        one_hidden_git(w)
+    finally:
+        os.close(fd)
+        restore_modes(tmp_path)
+
+
+@needs_user
+def test_remove_work_guards_the_unlock_call(tmp_path, capsys):
+    w, fd, repo = small_tree(tmp_path, locked=False)
+
+    def boom(top):
+        raise RuntimeError("boom")
+
+    try:
+        with monkeypatch_context() as m:
+            m.setattr(smoke.shutil, "rmtree", failing_rmtree)
+            m.setattr(smoke, "_unlock", boom)
+            assert smoke._remove_work(repo) is True
+        out = capsys.readouterr().out
+        assert "still at" in out and "Don't run git in it" in out
+        one_hidden_git(w)
+    finally:
+        os.close(fd)
+        restore_modes(tmp_path)
+
+
+def monkeypatch_context():
+    return pytest.MonkeyPatch.context()
+
+
+def nested_leftover(world, monkeypatch) -> tuple[Path, Path]:
+    marker = world.base / "marker"
+    after_a(monkeypatch, plant_nested(world, marker))
+    world.scenario(scenarios(skip_hook=True, report=[]))
+    with monkeypatch.context() as m:
+        m.setattr(smoke.shutil, "rmtree", failing_rmtree)
+        assert smoke.main(repo_args(world)) == 1
+    return leftover(world), marker
+
+
+@needs_user
+def test_a_leftover_with_a_nested_repo_is_locked(world, monkeypatch, capsys):
+    left, marker = nested_leftover(world, monkeypatch)
+    out = capsys.readouterr().out
+    assert stat.S_IMODE(os.lstat(left).st_mode) == 0
+    assert status_in(left / "sub").returncode != 0
+    assert not marker.exists()
+    assert "was locked (mode 000)" in out and "Don't run git in it" in out
+    assert "finds no repo" not in out
+
+
+@needs_user
+def test_the_printed_command_deletes_the_locked_leftover(world, monkeypatch, capsys):
+    left, marker = nested_leftover(world, monkeypatch)
+    out = capsys.readouterr().out
+    command = delete_command(shlex.quote(str(left)))
+    assert command in out
+    assert stat.S_IMODE(os.lstat(left).st_mode) == 0
+    assert subprocess.run(["sh", "-c", command], capture_output=True).returncode == 0
+    assert not os.path.lexists(left)
+    assert not marker.exists()
+
+
+@needs_user
+def test_a_failed_lock_is_said_so(tmp_path, capsys):
+    w, fd, repo = small_tree(tmp_path, locked=False)
+    real = os.fchmod
+
+    def fchmod(f, mode):
+        if mode == 0:
+            raise PermissionError(1, "Operation not permitted")
+        return real(f, mode)
+
+    try:
+        with monkeypatch_context() as m:
+            m.setattr(smoke.shutil, "rmtree", failing_rmtree)
+            m.setattr(smoke.os, "fchmod", fchmod)
+            assert smoke._remove_work(repo) is True
+        out = capsys.readouterr().out
+        assert "could not be locked" in out and "Don't run git in it" in out
+        assert "was locked" not in out
+        one_hidden_git(w)
+    finally:
+        os.close(fd)
+        restore_modes(tmp_path)
 
 
 def ours(root: Path) -> list[str]:

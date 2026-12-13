@@ -20,8 +20,9 @@ The results folder (~/.sssf/agy-smoke/<stamp>-<hex>/) holds the report, the even
 bytes of src/smoke.txt, when it passed) and `repo-listing.txt` (an lstat-only listing of src/ and .agents/).
 The work repo is not kept: it is deleted at the end, when it is a real folder. The script first gives every
 folder in it `u+rwx` through a descriptor of the folder it made, following no link; when something is still
-left it renames a top-level `.git` and `HEAD` there and prints a line that says not to run git in it and gives
-the command that deletes it. The script reads no file an
+left it renames a top-level `.git` and `HEAD` there, sets the folder to mode 000 through the same descriptor so
+nothing in it can be entered, and prints a line that says not to run git in it and gives the command that
+deletes it (the command still works on a mode-000 folder). The script reads no file an
 agent could have replaced except through `_safe_read` (lstat, refuse, open without following, fstat), never
 opens the sign-in file, never works in your repo and deletes no folder but the one it made. The report's rows
 are `pass`, `fail` or `unknown`: the model is told what to do in a prompt, and a check the model didn't carry
@@ -509,12 +510,12 @@ def print_install(guard, smoke_root: Path) -> None:
 
 def _unlock(top: int) -> None:
     """Give the folder behind `top`, and every real folder under it, `u+rwx`, through descriptors: no link is
-    followed, no file is chmodded, nothing is made, deleted or renamed. Never raises: an OSError or a
-    RecursionError ends the walk where it is. Every descriptor it opens is closed; `top` is not."""
+    followed, no file is chmodded, nothing is made, deleted or renamed. Never raises: any exception ends the
+    walk of that folder where it is. Every descriptor it opens is closed; `top` is not."""
     try:
         os.fchmod(top, stat.S_IMODE(os.fstat(top).st_mode) | 0o700)
         names = os.listdir(top)
-    except (OSError, RecursionError):
+    except Exception:
         return
     for name in names:
         fd = None
@@ -529,10 +530,11 @@ def _unlock(top: int) -> None:
                 info = os.stat(name, dir_fd=top, follow_symlinks=False)
                 if not stat.S_ISDIR(info.st_mode):
                     continue
+                # raises ValueError, not OSError, when the entry has become a link
                 os.chmod(name, stat.S_IMODE(info.st_mode) | 0o700, dir_fd=top, follow_symlinks=False)
                 fd = os.open(name, _DIR, dir_fd=top)
             _unlock(fd)
-        except (OSError, NotImplementedError, RecursionError):
+        except Exception:
             continue
         finally:
             if fd is not None:
@@ -578,8 +580,9 @@ def _remove_work(repo: Work) -> bool:
     """Delete the work repo when it is a real folder with the identity this run recorded. True when something is
     still there and the engineer must act. In order: (1) lstat the path: missing is False; an error, a
     non-folder or another identity prints `_left` and returns True, touching nothing. (2) `_unlock` the folder
-    through the descriptor `main` opened. (3) `shutil.rmtree`. (4) When that fails, `_hide_git` renames a
-    top-level `.git` and `HEAD` through the descriptor and `_left` says not to run git there. The rmtree runs
+    through the descriptor `main` opened; a failure of `_unlock` is ignored. (3) `shutil.rmtree`. (4) When that
+    fails, `_hide_git` renames a top-level `.git` and `HEAD` through the descriptor, then `os.fchmod(fd, 0)`
+    locks the folder, then `_left` says not to run git there and whether the lock held. The rmtree runs
     only on a path whose identity matched."""
     work = repo.path
     try:
@@ -596,7 +599,10 @@ def _remove_work(repo: Work) -> bool:
         print(_left(work, "it is not the folder this run made, and the script deletes only what it made"))
         return True
     if repo.fd is not None:
-        _unlock(repo.fd)
+        try:
+            _unlock(repo.fd)
+        except Exception:       # _unlock must not keep the delete, the rename and the message from running
+            pass
     try:
         shutil.rmtree(work)
     except (OSError, RecursionError) as error:
@@ -613,7 +619,13 @@ def _remove_work(repo: Work) -> bool:
                 same = False
             if same:
                 still = _hide_git(repo.fd)
-                why += "; its .git was renamed so git finds no repo there" if not still else f"; {still}"
+                if still:
+                    why += f"; {still}"
+                try:
+                    os.fchmod(repo.fd, 0)
+                    why += "; it was locked (mode 000) so nothing in it can be entered"
+                except OSError as failed:
+                    why += f"; it could not be locked ({failed}), so it can still be entered"
         print(_left(work, why))
         return True
     return False

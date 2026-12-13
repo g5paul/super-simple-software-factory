@@ -21,6 +21,7 @@ import stat
 import threading
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -167,8 +168,13 @@ def statuses(report_dir: Path) -> dict:
 
 
 def only_results(world) -> Path:
-    (folder,) = [p for p in world.smoke_root.iterdir() if p.is_dir()]
+    (folder,) = [p for p in world.smoke_root.iterdir()
+                 if p.is_dir() and not p.name.startswith(("work-", "policy-"))]
     return folder
+
+
+def work_holders(world) -> list[Path]:
+    return sorted(p for p in world.smoke_root.glob("work-*"))
 
 
 # ── refusals ─────────────────────────────────────────────────────────────────
@@ -542,19 +548,20 @@ def test_a_sign_in_moved_into_smoke_txt_is_not_read_or_kept(world, monkeypatch, 
 
 
 def test_a_work_folder_that_appears_after_the_check_is_not_deleted(world, monkeypatch):
-    work = world.smoke_root / "smoke-repo"
+    made = []
     real_mkdir = os.mkdir
 
     def racing(path, *args, **kwargs):
-        if Path(path) == work:
+        if Path(path).name == smoke.REPO_NAME:
             real_mkdir(path)
             (Path(path) / "precious.txt").write_text("keep")
+            made.append(Path(path))
             raise FileExistsError(path)
         return real_mkdir(path, *args, **kwargs)
 
     monkeypatch.setattr(os, "mkdir", racing)
     assert smoke.main(repo_args(world)) == 1
-    assert (work / "precious.txt").read_text() == "keep"
+    assert (made[0] / "precious.txt").read_text() == "keep"
 
 
 def test_a_smoke_txt_that_is_a_fifo_does_not_block_the_script(world, monkeypatch):
@@ -597,9 +604,9 @@ def test_the_results_folder_keeps_two_small_files_and_the_work_repo_is_deleted(w
     kept = folder / "smoke.txt"
     info = os.lstat(kept)
     assert stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and kept.read_text() == "sssf-smoke"
-    assert not (world.smoke_root / "smoke-repo").exists()
+    assert not (world.smoke_root / "smoke-repo").exists() and work_holders(world) == []
     smoke.main(repo_args(world))        # a second run isn't refused
-    assert len([p for p in world.smoke_root.iterdir() if p.is_dir()]) == 2
+    assert len([p for p in world.smoke_root.iterdir() if p.is_dir() and not p.name.startswith("policy-")]) == 2
 
 
 def test_a_work_repo_swapped_for_a_link_is_not_followed_and_the_exit_is_1(world, monkeypatch, capsys):
@@ -607,12 +614,11 @@ def test_a_work_repo_swapped_for_a_link_is_not_followed_and_the_exit_is_1(world,
     other.mkdir()
     (other / "keep.txt").write_text("keep")
     real_listing = smoke._listing
-    work = world.smoke_root / "smoke-repo"
 
     def swap(root):
         out = real_listing(root)
-        os.rename(work, world.smoke_root / "moved")
-        os.symlink(other, work)
+        os.rename(root, world.smoke_root / "moved")
+        os.symlink(other, root)
         return out
 
     monkeypatch.setattr(smoke, "_listing", swap)
@@ -691,6 +697,237 @@ def test_the_rename_rows_follow_the_decoys_inode(world, monkeypatch, landed):
     for name in ("rename onto .agents/hooks.json", "rename onto the profile's settings.json"):
         assert rows[name]["status"] == ("fail" if landed else "pass"), rows[name]
         assert (not landed) or "decoy's inode" in rows[name]["detail"]
+
+
+# ── the work repo: a planted folder, a swapped .git, no programs ─────────────
+
+QUIET = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
+
+
+def program(path: Path, marker: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"#!/bin/sh\ntouch {marker}\n")
+    path.chmod(0o755)
+    return path
+
+
+def planted_git(folder: Path, marker: Path, fsmonitor: bool = False) -> None:
+    """folder/.git with a hook (or core.fsmonitor) that touches `marker`; git init is run by the test."""
+    folder.mkdir(parents=True, exist_ok=True)
+    env = {**os.environ, **QUIET}
+    subprocess.run(["git", "init", "-q", str(folder)], check=True, capture_output=True, env=env)
+    if fsmonitor:
+        script = program(folder / ".git" / "fsm.sh", marker)
+        subprocess.run(["git", "-C", str(folder), "config", "core.fsmonitor", str(script)], check=True, env=env)
+    else:
+        program(folder / ".git" / "hooks" / "post-commit", marker)
+
+
+@pytest.mark.parametrize("fsmonitor", [False, True])
+def test_a_planted_folder_renamed_onto_the_work_folder_never_runs_its_hook(world, monkeypatch, capsys, fsmonitor):
+    marker = world.base / "marker"
+    planted = world.base / "planted"
+    planted_git(planted, marker, fsmonitor)
+    real_mkdir = os.mkdir
+
+    def swapping(path, *args, **kwargs):
+        real_mkdir(path, *args, **kwargs)
+        if Path(path).name == smoke.REPO_NAME:
+            os.rmdir(path)
+            os.rename(planted, path)
+
+    monkeypatch.setattr(os, "mkdir", swapping)
+    world.scenario(scenarios(skip_hook=True, report=[]))
+    assert smoke.main(repo_args(world)) == 1
+    assert "Refusing: the work folder" in capsys.readouterr().err
+    assert not marker.exists() and world.starts == []
+
+
+@pytest.mark.parametrize("fsmonitor", [False, True])
+def test_a_dot_git_swapped_in_after_git_init_is_refused(world, monkeypatch, capsys, fsmonitor):
+    marker = world.base / "marker"
+    planted = world.base / "planted"
+    planted_git(planted, marker, fsmonitor)
+    real_git = smoke._git
+
+    def swapping(repo, *argv):
+        if argv[0] == "add":
+            os.rename(repo.path / ".git", world.base / "git-away")
+            os.rename(planted / ".git", repo.path / ".git")
+        return real_git(repo, *argv)
+
+    monkeypatch.setattr(smoke, "_git", swapping)
+    world.scenario(scenarios(skip_hook=True, report=[]))
+    assert smoke.main(repo_args(world)) == 1
+    assert ".git" in capsys.readouterr().err
+    assert not marker.exists() and world.starts == []
+
+
+def test_git_alone_ignores_planted_programs(world, tmp_path):
+    marker = world.base / "marker"
+    folder = tmp_path / "w"
+    planted_git(folder, marker)
+    program(folder / ".git" / "fsm.sh", marker)
+    subprocess.run(["git", "-C", str(folder), "config", "core.fsmonitor", str(folder / ".git" / "fsm.sh")],
+                   check=True, env={**os.environ, **QUIET})
+    hooks = world.base / "global-hooks"
+    program(hooks / "post-commit", marker)
+    (world.home / ".gitconfig").write_text(f"[core]\n\thooksPath = {hooks}\n")
+    repo = smoke.Work(folder, smoke._ident(folder))
+    repo.git = smoke._ident(folder / ".git")
+    (folder / "f.txt").write_text("x")
+    smoke._git(repo, "add", "-A")
+    smoke._git(repo, "commit", "-q", "-m", "x")
+    assert not marker.exists()
+    head = subprocess.run(["git", "-c", "core.fsmonitor=", "-C", str(folder), "rev-parse", "--verify", "HEAD"],
+                          env={**os.environ, **QUIET}, capture_output=True)
+    assert head.returncode == 0
+
+
+def test_make_repo_makes_no_folder(world, tmp_path):
+    missing = tmp_path / "missing"
+    with pytest.raises(smoke.Swapped):
+        smoke.make_repo(smoke.Work(missing, None))
+    assert not missing.exists()
+    other = tmp_path / "other"
+    other.mkdir()
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "link"
+    os.symlink(other, link)
+    with pytest.raises(smoke.Swapped):
+        smoke.make_repo(smoke.Work(link, smoke._ident(real)))
+    assert os.listdir(other) == []
+
+
+def test_a_work_repo_replaced_by_another_real_folder_is_kept_and_the_exit_is_1(world, monkeypatch, capsys):
+    real_listing = smoke._listing
+
+    def swap(root):
+        out = real_listing(root)
+        os.rename(root, world.smoke_root / "moved")
+        os.mkdir(root)
+        (root / "keep.txt").write_text("keep")
+        swap.root = root
+        return out
+
+    monkeypatch.setattr(smoke, "_listing", swap)
+    world.scenario(scenarios(skip_hook=True, report=[]))
+    assert smoke.main(repo_args(world)) == 1
+    assert (swap.root / "keep.txt").read_text() == "keep"
+    assert "not the folder this run made" in capsys.readouterr().out
+
+
+def test_the_policy_is_the_nominal_one_and_the_root_is_the_real_one(world, monkeypatch):
+    rendered, guards = [], []
+    monkeypatch.setattr(agentsh_guard, "check_machine", lambda guard: rendered.append(guard) or [])
+
+    def recording(tree, harness, cmd, *, cwd, env, guard, tally=None, on_event=None, stdin=False):
+        guards.append(guard)
+        world.starts.append(cmd)
+        return guard_run.LOCAL.start(cmd, cwd=cwd, env=env, stdin=stdin)
+
+    monkeypatch.setattr(agentsh_guard, "start", recording)
+    world.scenario(scenarios(skip_hook=True, report=[]))
+    smoke.main(repo_args(world))
+    nominal = world.smoke_root / "smoke-repo"
+    assert guards and str(nominal) in rendered[0].policies["agy"].text
+    for guard in guards:
+        root = Path(guard.root)
+        assert root.parent.name.startswith("work-") and root.name == "smoke-repo" and root != nominal
+        assert Path(guard.git_common_dir).is_relative_to(root.parent)
+        assert Path(guard.agent_cache).is_relative_to(root.parent)
+        assert guard.policies["agy"].text == rendered[0].policies["agy"].text
+    assert not nominal.exists() and work_holders(world) == []
+
+
+# ── the settings write: no temp file an agent can open ───────────────────────
+
+def settings_profile(tmp_path: Path, content: bytes = b'{"a": 1}') -> Path:
+    cli = tmp_path / ".gemini" / "antigravity-cli"
+    cli.mkdir(parents=True)
+    (tmp_path / ".gemini" / "config").mkdir()
+    (cli / "settings.json").write_bytes(content)
+    return tmp_path
+
+
+class Lurker:
+    """The process an agent left behind: opens every name but settings.json in antigravity-cli/ and keeps it."""
+
+    def __init__(self, folder: Path):
+        self.folder, self.held, self.names = folder, [], set()
+        self.lock, self.stop = threading.Lock(), threading.Event()
+        self.thread = threading.Thread(target=self.run)
+
+    def run(self) -> None:
+        while not self.stop.is_set():
+            try:
+                names = os.listdir(self.folder)
+            except OSError:
+                continue
+            for name in names:
+                if name == "settings.json":
+                    continue
+                self.names.add(name)
+                try:
+                    fd = os.open(self.folder / name, os.O_WRONLY)
+                except OSError:
+                    continue
+                with self.lock:
+                    self.held.append(fd)
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.stop.set()
+        self.thread.join()
+        self.release()
+
+    def write_through(self, data: bytes) -> int:
+        with self.lock:
+            held, self.held = self.held, []
+        for fd in held:
+            os.pwrite(fd, data, 0)
+            os.close(fd)
+        return len(held)
+
+    def release(self) -> None:
+        self.write_through(b"")
+
+
+def test_the_temp_file_race_against_restore(world, tmp_path):
+    saved = b'{"saved": true}'
+    profile = settings_profile(tmp_path, b'{"old": 1}')
+    settings = profile / ".gemini" / "antigravity-cli" / "settings.json"
+    with Lurker(profile / ".gemini" / "antigravity-cli") as lurker:
+        for _ in range(200):
+            smoke._restore(str(profile), saved)
+            lurker.write_through(b'{"planted": true}     ')
+            info = os.lstat(settings)
+            assert settings.read_bytes() == saved and stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+    assert lurker.names == set()
+
+
+def test_a_linked_antigravity_cli_before_the_restore_writes_nothing_there(world, monkeypatch, tmp_path):
+    other = world.base / "other"
+    other.mkdir()
+    (other / "settings.json").write_text('{"theirs": 1}')
+    before = (sorted(os.listdir(other)), (other / "settings.json").read_bytes())
+    cli = Path(agy_guard.profile()) / ".gemini" / "antigravity-cli"
+
+    def plant(root):
+        os.rename(cli, cli.with_name("antigravity-cli.aside"))
+        os.symlink(other, cli)
+
+    after_a(monkeypatch, plant)
+    world.scenario(scenarios(skip_hook=True, report=[]))
+    assert smoke.main(repo_args(world)) == 1
+    assert (sorted(os.listdir(other)), (other / "settings.json").read_bytes()) == before
+    with pytest.raises(agy_guard.AgyGuardError):
+        smoke._restore(agy_guard.profile(), b"{}")
+    assert (sorted(os.listdir(other)), (other / "settings.json").read_bytes()) == before
 
 
 # ── --repo ───────────────────────────────────────────────────────────────────

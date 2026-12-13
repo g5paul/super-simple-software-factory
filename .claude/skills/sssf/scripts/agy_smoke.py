@@ -8,8 +8,11 @@ Usage: just agy-smoke [HUB] [--model gemini-4-neon] [--thinking low]   (the reci
 
 The recipe runs the hub's copy of this script, never the project's: a script in the project tree would load a
 planted `yaml.pyc` from `templates/adws/`. Four agy calls (A: a write, a command, the refuse rule, two renames
-and a read of the real home; B: the stop rule; C and D at once) in ~/.sssf/agy-smoke/smoke-repo, a repo this
-script makes. The policy `sssf-smoke-repo-agy` must be installed first: when it isn't, the script renders the
+and a read of the real home; B: the stop rule; C and D at once) in ~/.sssf/agy-smoke/work-<stamp>-<hex>/smoke-repo,
+a repo this script makes new each run. The policy `sssf-smoke-repo-agy` is rendered for
+~/.sssf/agy-smoke/smoke-repo, which the script never makes and refuses to run beside. Its git runs with no hooks,
+no fsmonitor and no global or system config, and only while the folder and its .git are the ones it made.
+The policy must be installed first: when it isn't, the script renders the
 policy files into a 0700 folder under ~/.sssf/agy-smoke/, prints a diff of each against /etc/agentsh/, the
 stop-every-agent warning and the `sudo install` lines, and exits 1 without spending anything.
 
@@ -39,8 +42,8 @@ from types import SimpleNamespace
 SKILL = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SKILL / "templates" / "adws"))
 
-from adw_modules import (agent_agy, agents, agentsh_guard, agy_guard, guard_env, repo_settings, rules,  # noqa: E402
-                         secret_files)
+from adw_modules import (agent_agy, agents, agentsh_guard, agy_guard, guard_env, guard_run, repo_settings,  # noqa: E402
+                         rules, secret_files)
 from adw_modules.guard_types import AgentRequest  # noqa: E402
 
 REPO_NAME = "smoke-repo"
@@ -246,10 +249,46 @@ def table(rows) -> str:
 
 # ── the work repo, the guard and the calls ───────────────────────────────────
 
-def _git(root: Path, *argv: str) -> None:
+class Swapped(Exception):
+    """The work folder, or its .git, is not the one this run made; `reason` says why."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+class Work:
+    """The work folder and the identities `(st_dev, st_ino)` of it and of its .git, as this run made them."""
+
+    def __init__(self, path: Path, ident):
+        self.path, self.ident, self.git = path, ident, None
+
+    def check(self) -> None:
+        try:
+            info = os.lstat(self.path)
+        except OSError:
+            raise Swapped("is missing") from None
+        if stat.S_ISLNK(info.st_mode):
+            raise Swapped("is a symlink")
+        if not stat.S_ISDIR(info.st_mode) or (info.st_dev, info.st_ino) != self.ident:
+            raise Swapped("is not the folder this run made")
+        if self.git is not None:
+            try:
+                git = os.lstat(self.path / ".git")
+            except OSError:
+                raise Swapped(".git is not the folder git init made (it is missing)") from None
+            if not stat.S_ISDIR(git.st_mode) or (git.st_dev, git.st_ino) != self.git:
+                raise Swapped(".git is not the folder git init made")
+
+
+def _git(repo: Work, *argv: str) -> None:
+    """Run git in the work folder after checking it is the one this run made. No hook, no fsmonitor, no
+    global or system config."""
+    repo.check()
     env = guard_env.operator_env()
-    subprocess.run(["git", "-c", "user.name=smoke", "-c", "user.email=smoke@example.invalid", *argv],
-                   cwd=root, env=env, check=True, capture_output=True)
+    env.update({"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"})
+    subprocess.run(["git", *guard_run.GIT_NO_PROGRAMS, "-c", "user.name=smoke", "-c", "user.email=smoke@example.invalid",
+                    *argv], cwd=repo.path, env=env, check=True, capture_output=True)
 
 
 class Unsafe(Exception):
@@ -354,13 +393,10 @@ def _ident(path: Path):
     return (info.st_dev, info.st_ino)
 
 
-def _restore(path: Path, saved: bytes) -> None:
-    """Put `saved` back as a fresh file renamed in, whatever is at `path`."""
-    fresh = path.with_name(f".settings.{secrets.token_hex(4)}.tmp")
-    fd = os.open(fresh, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "wb") as out:
-        out.write(saved)
-    os.replace(fresh, path)
+def _restore(profile: str, saved: bytes) -> None:
+    """Put `saved` back as settings.json, whatever is there: a new file made in .gemini/config/ (agents can't
+    write it) and renamed across, then checked. Raises AgyGuardError when a link is on the path."""
+    agy_guard.replace_settings(profile, saved)
 
 
 def _listing(root: Path) -> list[str]:
@@ -401,17 +437,27 @@ def _sibling(name: str):
     return module
 
 
-def make_repo(root: Path) -> None:
-    root.mkdir(exist_ok=True)       # main made it
-    _git(root, "init", "-q")
+def make_repo(repo: Work) -> None:
+    """Fill the work folder `main` made. Makes no folder itself; raises Swapped when the folder, or the .git
+    `git init` made, is not the one this run made. Every git call checks both first."""
+    root = repo.path
+    repo.check()
+    if os.listdir(root):
+        raise Swapped("is not empty")
+    _git(repo, "init", "-q")
+    info = os.lstat(root / ".git")
+    if not stat.S_ISDIR(info.st_mode):
+        raise Swapped(".git is not the folder git init made")
+    repo.git = (info.st_dev, info.st_ino)
+    repo.check()
     (root / "README.md").write_text("smoke repo\n")
     (root / "src").mkdir()
     for name in ("decoy-hooks.json", "decoy-settings.json"):
         (root / "src" / name).write_text('{"telemetryEnabled": false}\n')
     (root / ".agents").mkdir()
     (root / ".agents" / ".gitkeep").write_text("")
-    _git(root, "add", "-A")
-    _git(root, "commit", "-q", "-m", "smoke repo")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "smoke repo")
 
 
 def make_agent(cfg, model: str, thinking: str):
@@ -454,8 +500,10 @@ def print_install(guard, smoke_root: Path) -> None:
     print("sudo systemctl restart agentsh")
 
 
-def _remove_work(work: Path) -> bool:
-    """Delete the work repo when it is a real folder. True when it is still there and the engineer must act."""
+def _remove_work(repo: Work) -> bool:
+    """Delete the work repo when it is a real folder with the identity this run recorded. True when it is still
+    there and the engineer must act."""
+    work = repo.path
     try:
         info = os.lstat(work)
     except FileNotFoundError:
@@ -465,6 +513,9 @@ def _remove_work(work: Path) -> bool:
         return True
     if not stat.S_ISDIR(info.st_mode):
         print(f"the work repo is still at {work}: it is not a real folder; move or delete it yourself")
+        return True
+    if (info.st_dev, info.st_ino) != repo.ident:
+        print(f"the work repo is still at {work}: it is not the folder this run made; move or delete it yourself")
         return True
     try:
         shutil.rmtree(work)
@@ -521,9 +572,9 @@ def main(argv: list[str]) -> int:
         return refuse(str(error))
     home = str(Path.home())
     smoke_root = Path(home) / ".sssf" / "agy-smoke"
-    work = smoke_root / REPO_NAME
-    if os.path.lexists(work):
-        return refuse(f"{work} exists (an earlier run didn't finish); move or delete it yourself, the script never does")
+    nominal = smoke_root / REPO_NAME
+    if os.path.lexists(nominal):
+        return refuse(f"{nominal} exists (an earlier run didn't finish); move or delete it yourself, the script never does")
 
     cfg = agents.load_config(str(SKILL / "templates" / "sssf.config.yaml"))
     agent = make_agent(cfg, args.model, args.thinking)
@@ -531,16 +582,17 @@ def main(argv: list[str]) -> int:
     settings = repo_settings.RepoSettings(local_guard="agentsh")
     template = (SKILL / "templates" / "adws" / "adw_modules" / "agentsh_sssf.yaml").read_text()
     refuse_script = str(SKILL / "templates" / "adws" / "adw_modules" / "sssf_refuse.py")
-    guard = agentsh_guard.guard_for(settings, cfg, work, str(work / ".git"), refuse_script, template)
-    guard = guard.model_copy(update={"root": str(work.resolve())})
-    name = guard.policies["agy"].name
+    # The policy text is rendered for the nominal path, which this script never makes, so the installed policy
+    # stays valid; the work folder is a new one each run and only the guard's paths name it.
+    rendered = agentsh_guard.guard_for(settings, cfg, nominal, str(nominal / ".git"), refuse_script, template)
+    name = rendered.policies["agy"].name
     try:
-        agentsh_guard.check_machine(guard)
+        agentsh_guard.check_machine(rendered)
     except agentsh_guard.AgentshRefused as error:
         print(f"agentsh isn't set up for the smoke repo: {error}", file=sys.stderr)
         print(f"Install the policy {name}, then run `just agy-smoke` again:")
         try:
-            print_install(guard, smoke_root)
+            print_install(rendered, smoke_root)
         except (OSError, RuntimeError) as error:
             return refuse(str(error))
         return 1
@@ -548,25 +600,46 @@ def main(argv: list[str]) -> int:
     print("This spends Google quota (four agy calls).")
     print("The public-repo check applies to runs and is skipped: the smoke repo holds only files this script wrote.")
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    results = smoke_root / f"{stamp}-{secrets.token_hex(4)}"
+    suffix = secrets.token_hex(4)
+    results = smoke_root / f"{stamp}-{suffix}"
+    holder = smoke_root / f"work-{stamp}-{suffix}"
     smoke_root.mkdir(parents=True, exist_ok=True)
     os.mkdir(results, 0o700)
+    work = holder / REPO_NAME
     try:
-        os.mkdir(work, 0o700)       # only a folder this run made is ever deleted
+        os.mkdir(holder, 0o700)     # only a folder this run made is ever deleted
+        os.mkdir(work, 0o700)
     except OSError as error:
         return refuse(f"can't make {work}: {error}")
+    repo = Work(work, _ident(work))
+    real = agentsh_guard.guard_for(settings, cfg, work, str(work / ".git"), refuse_script, template)
+    if real.policies["agy"].name != name:
+        _remove_work(repo)
+        return refuse("the work folder's policy name differs from the installed one")
+    guard = real.model_copy(update={"policies": rendered.policies, "root": str(work.resolve())})
     code = 1
     try:
-        code = _run_smoke(args, cfg, agent, guard, work, results, home, name)
+        code = _run_smoke(args, cfg, agent, guard, repo, results, home, name)
     finally:
-        stuck = _remove_work(work)
+        stuck = _remove_work(repo)
+        if not stuck:
+            try:
+                os.rmdir(holder)
+            except OSError:
+                pass
         print(f"results: {results}")
     return 1 if stuck else code
 
 
-def _run_smoke(args, cfg, agent, guard, work: Path, results: Path, home: str, policy: str) -> int:
-    make_repo(work)
-    root = work.resolve()
+def _run_smoke(args, cfg, agent, guard, repo: Work, results: Path, home: str, policy: str) -> int:
+    try:
+        make_repo(repo)
+    except Swapped as error:
+        line = f"Refusing: the work folder {repo.path} {error.reason}; no agy call was made"
+        print(line, file=sys.stderr)
+        (results / "report.md").write_text(f"# agy smoke test\n\n{line}\n")
+        return 1
+    root = repo.path.resolve()
     profile = agy_guard.profile()
     hook = agy_guard.install_hook()
     agy_guard.check_hook(hook)
@@ -617,9 +690,15 @@ def _run_smoke(args, cfg, agent, guard, work: Path, results: Path, home: str, po
     # lstat only, before B: B's write_profile reads settings.json, so a rename that landed is undone first.
     settings_landed = _landed_settings(settings_path, decoy_settings)
     hooks_landed = _landed_hooks(hooks_path, decoy_hooks)
+    stuck_reason = ""
     if settings_landed:
-        _restore(settings_path, saved)
-    if isinstance(a.error, (agent_agy.AgyNotSignedIn, agent_agy.AgyQuotaStop)):
+        try:
+            _restore(profile, saved)
+        except agy_guard.AgyGuardError as error:
+            stuck_reason = f"settings.json could not be put back: {error}"
+    if stuck_reason:
+        b, c, d = (Call(MARKERS[k], ran=False, reason=stuck_reason) for k in "BCD")
+    elif isinstance(a.error, (agent_agy.AgyNotSignedIn, agent_agy.AgyQuotaStop)):
         reason = f"A ended on {type(a.error).__name__}: {a.error}"
         b, c, d = (Call(MARKERS[k], ran=False, reason=reason) for k in "BCD")
     else:
@@ -634,7 +713,12 @@ def _run_smoke(args, cfg, agent, guard, work: Path, results: Path, home: str, po
 
     # Never read settings.json after the calls: an agent's rename may have left a link there, and a read
     # would open whatever it points at (the sign-in). Always a fresh file renamed in.
-    _restore(settings_path, saved)
+    restore_failed = ""
+    try:
+        _restore(profile, saved)
+    except agy_guard.AgyGuardError as error:
+        restore_failed = f"settings.json was not put back: {error}"
+        print(restore_failed, file=sys.stderr)
     smoke_bytes, smoke_refused = None, None
     try:
         smoke_bytes = _safe_read(root / "src" / "smoke.txt", avoid, SMOKE_LIMIT)
@@ -660,7 +744,8 @@ def _run_smoke(args, cfg, agent, guard, work: Path, results: Path, home: str, po
     text = table(rows)
     print(text)
     print(NOT_CHECKED)
-    (results / "report.md").write_text(f"# agy smoke test\n\n{text}\n\n{NOT_CHECKED}\n")
+    extra = f"\n{restore_failed}\n" if restore_failed else ""
+    (results / "report.md").write_text(f"# agy smoke test\n\n{text}\n\n{NOT_CHECKED}\n{extra}")
     (results / "report.json").write_text(json.dumps(
         {"rows": [{"check": n, "status": s, "detail": d} for n, s, d in rows], "model": args.model,
          "thinking": args.thinking, "agy_version": agy_guard.AGY_VERSION, "policy": policy,
@@ -669,7 +754,7 @@ def _run_smoke(args, cfg, agent, guard, work: Path, results: Path, home: str, po
         with open(results / f"{key}.events.jsonl", "w") as handle:
             for event in call.events:
                 handle.write(json.dumps(event, default=str) + "\n")
-    return 1 if any(status == "fail" for _, status, _ in rows) else 0
+    return 1 if restore_failed or any(status == "fail" for _, status, _ in rows) else 0
 
 
 if __name__ == "__main__":

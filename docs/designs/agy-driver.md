@@ -39,7 +39,7 @@ SSSF run (adw_*.py)
 ## Decisions
 
 1. **Public repos only, enforced in code.** Google's terms let it use prompts and code to improve its models unless telemetry is off, and they ask users not to send confidential code even with it off. SSSF refuses to start an `agy` agent unless `gh repo view` reports the repo PUBLIC. A run that can't read the visibility stops. An unlisted public repo is fine. Private projects stay on Claude Code or pi.
-2. **Host runs under agentsh only, at first.** An `agy` agent runs only with `sandbox: none` and `local_guard: agentsh`. The text guard alone and every `--sandbox` (OpenShell, Vercel, E2B) refuse it. No tested way exists yet to get a sign-in into a VM, and without agentsh or a VM, a planted hook's code would run with nothing around it.
+2. **Host runs under agentsh only, at first.** An `agy` agent runs only with `sandbox: none` and `local_guard: agentsh`. The text guard alone and every `--sandbox` (OpenShell, Vercel, E2B) refuse it. No tested way exists yet to get a sign-in into a VM, and without agentsh or a VM, a planted hook's code would run with nothing around it. The engineer's projects all default to `sandbox: openshell`, and most refuse host agent runs (decision 15 in [openshell-sandbox.md](openshell-sandbox.md#decided-by-the-engineer)). The hub is the only repo set up for agentsh. So this first version runs only on the hub, and agy in a project needs [agy in OpenShell](#agy-in-openshell) (2026-12-13).
 3. **A third coding agent, chosen per agent.** `coding_agent: agy`, set roster-wide or per agent like `pi` and `claude_code`, with its own driver `agent_agy.py` holding the same contract as `agent_pi.run()`. A roster can mix the three.
 4. **The run-owned hook decides, and the client backs it up.** SSSF's refuse rules and secret-file rule run in a `PreToolUse` hook SSSF writes for each call. It denies with SSSF's refusal text. `agy`'s settings deny rules aren't used.
 5. **`.agents/` is protected in every repo, for every coding agent.** It goes into SSSF's fixed factory files (`permissions.FACTORY_FILES`), which a roster can't drop, so no agent can write it and the engineer still can. Before each `agy` call, the driver checks `.agents/` against the run's snapshot, and the `agy` agentsh policy denies writes to it. Protection that applied only to repos with an `agy` roster would leave a gap whenever the roster changed between runs. The cost: agents can't edit skills a project keeps in `.agents/skills/`.
@@ -107,11 +107,14 @@ Each step is a guard-change run with the bypass review before its merge.
 
 ## Still untested
 
-None of these blocks the first version, which runs on the host under agentsh:
+None of these blocks the first version, which runs on the hub's host under agentsh:
 
 - how long a sign-in lasts
 - the quota error's wording (decision 9 pins it after the first one)
 - two `agy` processes sharing one sign-in (decision 26)
 - whether a system prompt sent as a message holds as well as a real one (decision 25)
-- getting a sign-in into a VM, which VM runs need
 - `session/load`, which resuming needs
+
+## agy in OpenShell
+
+The engineer's projects run agents in OpenShell, so agy is usable there only once it runs in a VM. This is the step that makes the roster usable outside the hub, after 3b2, the sign-in exposure fix and a first real run on the hub. It needs the agy binary in the image or uploaded per run, a way to get the sign-in into the VM, agy's Google hosts in the VM's network policy, and a place for the hook and its judge. Research: [agy-openshell.md](../research/agy-openshell.md). A design grill follows, and it will change decision 2.

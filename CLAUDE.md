@@ -18,6 +18,14 @@ What a finding stops. The local guards, agentsh and the hooks, will always have 
 
 The text guard's patches are frozen since 2026-11-08, because agentsh is replacing it under `sandbox: none` ([the design](docs/designs/agentsh-local-sandbox.md)). A new spelling that gets past the text checks becomes a case in `docs/designs/agentsh/corpus.sh`, not another regex.
 
+## Where runs go
+
+The engineer's repos run agents in an OpenShell microVM by default ([decision 15](docs/designs/openshell-sandbox.md#decided-by-the-engineer), 2026-11-18), and most also refuse host agent runs (`host_agents: false`). The hub is the exception: its `repo.yaml` keeps `sandbox: none` with `local_guard: agentsh` (agentsh rollout step 3), and `repo_settings` refuses `local_guard: agentsh` with any other sandbox. Leave the hub's `sandbox` as it is.
+
+- **Hub SDLC runs pass `--sandbox openshell`.**
+- **The guard-change chain has no `--sandbox` flag yet,** so guard runs go on the host under agentsh ([open.md](docs/open.md)).
+- **A design that runs agents only on the host can't run in the engineer's projects.** agy's first version is one ([agy-driver.md](docs/designs/agy-driver.md), decision 2), so agy in a project needs agy in OpenShell first. Check a plan, and any first run you propose, against each repo's `repo.yaml`.
+
 ## Public and private repos
 
 This repo is public. Some of the repos SSSF is installed in are private or unlisted, and nothing about them belongs here. Keep the two apart:

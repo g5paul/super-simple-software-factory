@@ -22,6 +22,9 @@ max_worktree_runs: 1
 # `--sandbox none` keeps one run here, and `--sandbox <provider>` picks
 # another for one run.
 # docs/designs/remote-sandboxes.md in the SSSF repo says what each one needs.
+# The hub keeps none: `local_guard: agentsh` below needs it (agentsh rollout
+# step 3). The engineer's projects default to openshell (decision 15); the
+# hub's SDLC runs pass --sandbox openshell. CLAUDE.md, "Where runs go".
 sandbox: none
 
 # The Python a VM run's checks get, apart from the Python uv picks for SSSF's own scripts. Unset: what uv picks here.

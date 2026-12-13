@@ -97,6 +97,8 @@ Two pytest markers, registered in the skill's `tests/conftest.py`, name the test
 
 Bypasses, harms and new false positives block. `--allow-false-positives` turns off the last for one run. `--base` names the baseline ref, `main` by default. `--worktree` runs on branch `sssf/<adw_id>` in its own worktree instead of the current branch. A fix that adds module-level state or a `global` to a guard module stops the run, and so does the reviewer's `adds_mechanism`.
 
+The chain has no `--sandbox` flag, so it runs where the hub's `repo.yaml` says: on the host, under agentsh. An SDLC run in the hub passes `--sandbox openshell`.
+
 Without `--worktree`, the run holds the hub's checkout on its branch until it ends, and `sssf-update` in every project refuses while the skill source has commits not on `main`. If a rollout may overlap the run, use `--worktree`.
 
 Some findings need an agent on the host, in a run with `--sandbox none`, to write a file outside the repo that the host later runs. Such a finding is a local-mode limit, not a bypass. Decision 14 in [openshell-sandbox.md](designs/openshell-sandbox.md#decided-by-the-engineer) says why.

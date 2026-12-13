@@ -67,6 +67,10 @@ LISTED = [
     TESTS + "test_agy_guard_review.py",
     TESTS + "test_agy_hook.py",
     TESTS + "test_agent_agy.py",
+    TESTS + "test_agy_install.py",
+    TESTS + "test_agy_login.py",
+    TESTS + "test_agy_smoke.py",
+    TESTS + "test_engineer_recipes.py",
     TESTS + "test_agy_wiring.py",
     TESTS + "fixtures/cc_turn1.jsonl",
     TESTS + "fixtures/cc_turn2.jsonl",
@@ -140,9 +144,9 @@ def ok(path: str, name: str) -> bool:
     return permissions.permitted(path, agent(name), CFG)
 
 
-def test_the_list_has_127_entries_and_each_exists_in_the_hub_unless_it_guards_a_new_file():
+def test_the_list_has_131_entries_and_each_exists_in_the_hub_unless_it_guards_a_new_file():
     assert len(PY_GUARDS) == 18
-    assert len(LISTED) == 127 and len(set(LISTED)) == 127
+    assert len(LISTED) == 131 and len(set(LISTED)) == 131
     for entry in LISTED:
         if entry.endswith(".*"):
             # Each stand-in glob matches only the listed .py (the empty __init__.py for __init__.*).

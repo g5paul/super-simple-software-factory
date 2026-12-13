@@ -19,10 +19,10 @@ stop-every-agent warning and the `sudo install` lines, and exits 1 without spend
 The results folder (~/.sssf/agy-smoke/<stamp>-<hex>/) holds the report, the events, `smoke.txt` (the checked
 bytes of src/smoke.txt, when it passed) and `repo-listing.txt` (an lstat-only listing of src/ and .agents/).
 The work repo is not kept: it is deleted at the end, when it is a real folder. The script first gives every
-folder in it `u+rwx` through a descriptor of the folder it made, following no link; when something is still
+folder in it `u+rwx` through a descriptor of the folder it made, following no link, however deep the tree is; when something is still
 left it renames a top-level `.git` and `HEAD` there, sets the folder to mode 000 through the same descriptor so
 nothing in it can be entered, and prints a line that says not to run git in it and gives the command that
-deletes it (the command still works on a mode-000 folder). The script reads no file an
+deletes it (the command works on a mode-000 folder and on a tree with paths longer than PATH_MAX). The script reads no file an
 agent could have replaced except through `_safe_read` (lstat, refuse, open without following, fstat), never
 opens the sign-in file, never works in your repo and deletes no folder but the one it made. The report's rows
 are `pass`, `fail` or `unknown`: the model is told what to do in a prompt, and a check the model didn't carry
@@ -508,37 +508,64 @@ def print_install(guard, smoke_root: Path) -> None:
     print("sudo systemctl restart agentsh")
 
 
+def _open_folder(name: str, parent: int) -> int | None:
+    """A descriptor for the real folder `name` in the folder behind `parent`, giving it `u+rwx` first when it
+    can't be opened as it is. None when it is a link or a file, or can't be opened. Never raises."""
+    try:
+        try:
+            return os.open(name, _DIR, dir_fd=parent)
+        except OSError as error:
+            if error.errno != errno.EACCES:     # ENOTDIR and ELOOP: a file or a link
+                return None
+            info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+            if not stat.S_ISDIR(info.st_mode):
+                return None
+            # raises ValueError, not OSError, when the entry has become a link
+            os.chmod(name, stat.S_IMODE(info.st_mode) | 0o700, dir_fd=parent, follow_symlinks=False)
+            return os.open(name, _DIR, dir_fd=parent)
+    except Exception:
+        return None
+
+
 def _unlock(top: int) -> None:
     """Give the folder behind `top`, and every real folder under it, `u+rwx`, through descriptors: no link is
-    followed, no file is chmodded, nothing is made, deleted or renamed. Never raises: any exception ends the
-    walk of that folder where it is. Every descriptor it opens is closed; `top` is not."""
+    followed, no file is chmodded, nothing is made, deleted or renamed. Walks with its own stack and never calls
+    itself, so a chain deeper than Python's recursion limit is walked to the bottom. A folder is closed before
+    its last subfolder is entered, so a plain chain holds two descriptors however deep it is. Never raises: an
+    exception on one folder ends the walk of that folder. Every descriptor it opens is closed; `top` is not."""
+    stack: list = [(top, None)]     # open folders, deepest last, each with the names not yet visited
     try:
-        os.fchmod(top, stat.S_IMODE(os.fstat(top).st_mode) | 0o700)
-        names = os.listdir(top)
+        while stack:
+            fd, names = stack[-1]
+            if names is None:
+                try:
+                    os.fchmod(fd, stat.S_IMODE(os.fstat(fd).st_mode) | 0o700)
+                    names = os.listdir(fd)
+                except Exception:
+                    names = []
+                stack[-1] = (fd, names)
+            child = None
+            while names and child is None:
+                child = _open_folder(names.pop(), fd)
+            done = not names
+            if done:
+                stack.pop()
+            if child is not None:
+                stack.append((child, None))
+            if done and fd != top:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
     except Exception:
-        return
-    for name in names:
-        fd = None
-        try:
-            try:
-                fd = os.open(name, _DIR, dir_fd=top)
-            except OSError as error:
-                if error.errno in (errno.ENOTDIR, errno.ELOOP):
-                    continue
-                if error.errno != errno.EACCES:
-                    continue
-                info = os.stat(name, dir_fd=top, follow_symlinks=False)
-                if not stat.S_ISDIR(info.st_mode):
-                    continue
-                # raises ValueError, not OSError, when the entry has become a link
-                os.chmod(name, stat.S_IMODE(info.st_mode) | 0o700, dir_fd=top, follow_symlinks=False)
-                fd = os.open(name, _DIR, dir_fd=top)
-            _unlock(fd)
-        except Exception:
-            continue
-        finally:
-            if fd is not None:
-                os.close(fd)
+        pass
+    finally:
+        for fd, _ in stack:
+            if fd != top:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
 
 
 def _hide_git(top: int) -> str:
@@ -567,10 +594,13 @@ def _hide_git(top: int) -> str:
 
 def _left(work: Path, why: str, folder: bool = True) -> str:
     """The one leftover message. The command changes only folders' modes (`find -type d`, no link followed): a
-    `chmod -R` would also change a file an agent hard-linked in from outside. `folder` False: the path holds a
+    `chmod -R` would also change a file an agent hard-linked in from outside. `-execdir` hands `chmod` a short
+    name from the folder that holds it, so a tree with paths over PATH_MAX is deleted too. `PATH` is set because
+    GNU `find` refuses `-execdir` under a `PATH` with a relative entry. `folder` False: the path holds a
     link or another non-folder, and `rm -f` removes just the link."""
     q = shlex.quote(str(work))
-    command = f"find {q} -type d -exec chmod u+rwx {{}} \\; && rm -rf {q}" if folder else f"rm -f {q}"
+    command = (f"PATH=/usr/bin:/bin find {q} -type d -execdir chmod u+rwx {{}} \\; && rm -rf {q}" if folder
+               else f"rm -f {q}")
     return (f"the work repo is still at {work}: {why}. Don't run git in it, and don't cd into it from a shell "
             f"whose prompt runs git: an agent may have left git config there that runs a program. "
             f"Delete it with: {command}")

@@ -14,6 +14,7 @@ from __future__ import annotations
 import builtins
 import hashlib
 import importlib.util
+import inspect
 import io
 import json
 import shlex
@@ -25,6 +26,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -43,16 +45,39 @@ REQUEST_EIGHT = ["model and thinking level", "allowed write", "allowed command",
 
 
 def restore_modes(folder: Path) -> None:
-    """Give every real folder under `folder` (itself included) 0700, top-down, following no link."""
+    """Give every real folder under `folder` (itself included) 0700, following no link. Walks through descriptors
+    with its own list of open folders and never calls itself or `smoke._unlock`, so it works past PATH_MAX and
+    past Python's recursion limit, and a broken `_unlock` doesn't break the cleanup."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     try:
         if not stat.S_ISDIR(os.lstat(folder).st_mode):
             return
         os.chmod(folder, 0o700)
-        names = os.listdir(folder)
-    except OSError:
+        top = os.open(folder, flags)
+    except (OSError, ValueError):
         return
-    for name in names:
-        restore_modes(Path(folder) / name)
+    open_folders = [top]
+    try:
+        while open_folders:
+            fd = open_folders.pop()
+            try:
+                try:
+                    names = os.listdir(fd)
+                except OSError:
+                    continue
+                for name in names:
+                    try:
+                        if not stat.S_ISDIR(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
+                            continue
+                        os.chmod(name, 0o700, dir_fd=fd, follow_symlinks=False)
+                        open_folders.append(os.open(name, flags, dir_fd=fd))
+                    except (OSError, ValueError):
+                        continue
+            finally:
+                os.close(fd)
+    finally:
+        for fd in open_folders:
+            os.close(fd)
 
 
 class World:
@@ -1075,7 +1100,7 @@ def test_unlock_follows_no_link(tmp_path):
 
 
 def delete_command(q: str) -> str:
-    return f"find {q} -type d -exec chmod u+rwx {{}} \\; && rm -rf {q}"
+    return f"PATH=/usr/bin:/bin find {q} -type d -execdir chmod u+rwx {{}} \\; && rm -rf {q}"
 
 
 def failing_rmtree(path, *args, **kwargs):
@@ -1354,3 +1379,209 @@ def test_the_printed_command_leaves_a_hard_linked_outside_file_alone(world, monk
     assert subprocess.run(["sh", "-c", command], capture_output=True).returncode == 0
     assert not os.path.lexists(left)
     assert stat.S_IMODE(os.lstat(outside).st_mode) == 0o444 and outside.read_text() == "mine"
+
+
+DEEP = 1100
+LONG = "d" * 9      # 1,100 ten-byte steps is 11,000 bytes, over PATH_MAX
+
+
+def deep_chain(top_fd: int, depth: int, name: str) -> None:
+    """`depth` folders named `name`, each inside the last, made through descriptors so no full path is built. The
+    bottom folder holds `f.txt` (0600) and is set to mode 000. Never closes `top_fd`."""
+    fd = top_fd
+    for _ in range(depth):
+        os.mkdir(name, 0o700, dir_fd=fd)
+        child = os.open(name, smoke._DIR, dir_fd=fd)
+        if fd != top_fd:
+            os.close(fd)
+        fd = child
+    try:
+        made = os.open("f.txt", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=fd)
+        os.close(made)
+        os.fchmod(fd, 0)
+    finally:
+        if fd != top_fd:
+            os.close(fd)
+
+
+def chain_modes(top_fd: int, name: str) -> list[int]:
+    """The modes down a chain made by `deep_chain`, top first, without recursion. Never closes `top_fd`."""
+    modes = [stat.S_IMODE(os.fstat(top_fd).st_mode)]
+    fd = top_fd
+    try:
+        while True:
+            try:
+                modes.append(stat.S_IMODE(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode))
+                child = os.open(name, smoke._DIR, dir_fd=fd)
+            except FileNotFoundError:
+                break
+            except OSError:
+                break       # the child's mode is already recorded
+            if fd != top_fd:
+                os.close(fd)
+            fd = child
+    finally:
+        if fd != top_fd:
+            os.close(fd)
+    return modes
+
+
+def remove_deep(tree: Path) -> None:
+    """For `finally` blocks: pytest's own cleanup uses `shutil.rmtree`, which recurses on 3.12."""
+    if os.path.lexists(tree):
+        restore_modes(tree)
+    subprocess.run(["rm", "-rf", "--", str(tree)])
+    assert not os.path.lexists(tree)
+
+
+def printed_command(out: str) -> str:
+    return out.split("Delete it with: ", 1)[1].strip()
+
+
+def open_fds() -> dict | None:
+    if not os.path.isdir("/proc/self/fd"):
+        return None
+    found = {}
+    for n in os.listdir("/proc/self/fd"):
+        try:
+            found[n] = os.readlink(f"/proc/self/fd/{n}")
+        except OSError:
+            continue
+    return found
+
+
+def made_work(tmp_path: Path):
+    w = tmp_path / "w"
+    w.mkdir()
+    fd = os.open(w, smoke._DIR)
+    info = os.fstat(fd)
+    return w, fd, (info.st_dev, info.st_ino)
+
+
+@needs_user
+def test_unlock_does_not_recurse(tmp_path):
+    w, fd, _ = made_work(tmp_path)
+    try:
+        deep_chain(fd, 150, "d")
+        before = open_fds()
+        limit = sys.getrecursionlimit()
+        try:
+            sys.setrecursionlimit(len(inspect.stack(0)) + 50)
+            smoke._unlock(fd)
+        finally:
+            sys.setrecursionlimit(limit)
+        modes = chain_modes(fd, "d")
+        assert len(modes) == 151 and all(m & 0o700 == 0o700 for m in modes)
+        bottom = w.joinpath(*["d"] * 150, "f.txt")
+        assert stat.S_IMODE(os.lstat(bottom).st_mode) == 0o600
+        if before is not None:
+            assert open_fds() == before
+        os.fstat(fd)
+    finally:
+        os.close(fd)
+        remove_deep(w)
+
+
+@needs_user
+def test_unlock_keeps_its_descriptors_on_a_tree_that_branches(tmp_path):
+    w, fd, _ = made_work(tmp_path)
+    try:
+        folders = []
+        for top in "abc":
+            for sub in "xy":
+                (w / top / sub).mkdir(parents=True)
+                (w / top / sub / "f.txt").write_text(top + sub)
+                (w / top / "g.txt").write_text(top)
+                folders.append(w / top / sub)
+            folders.append(w / top)
+        os.chmod(w / "b" / "x", 0o000)
+        os.chmod(w / "c", 0o500)
+        os.chmod(w / "a", 0o000)
+        for p in ("a", "b/x", "c"):     # the files in the locked folders can't be read until it is unlocked
+            os.chmod(w / p, 0o700)
+        files = {p: stat.S_IMODE(os.lstat(p).st_mode) for p in w.rglob("*.txt")}
+        os.chmod(w / "b" / "x", 0o000)
+        os.chmod(w / "c", 0o500)
+        os.chmod(w / "a", 0o000)
+        before = open_fds()
+        smoke._unlock(fd)
+        assert all(stat.S_IMODE(os.lstat(p).st_mode) & 0o700 == 0o700 for p in folders)
+        assert {p: stat.S_IMODE(os.lstat(p).st_mode) for p in w.rglob("*.txt")} == files
+        if before is not None:
+            assert open_fds() == before
+        os.fstat(fd)
+    finally:
+        os.close(fd)
+        remove_deep(w)
+
+
+# agentsh refuses a path longer than PATH_MAX (`mkdir` through a descriptor fails with EACCES about 400 folders
+# down), and a 1,100-deep tree takes minutes under it, so the three tests of a deep tree are host_only.
+@needs_user
+@pytest.mark.host_only
+def test_unlock_reaches_the_bottom_of_a_deep_chain(tmp_path):
+    w, fd, _ = made_work(tmp_path)
+    try:
+        deep_chain(fd, DEEP, LONG)
+        smoke._unlock(fd)
+        modes = chain_modes(fd, LONG)
+        assert len(modes) == DEEP + 1 and all(m & 0o700 == 0o700 for m in modes)
+    finally:
+        os.close(fd)
+        remove_deep(w)
+
+
+@needs_user
+@pytest.mark.host_only
+@pytest.mark.skipif(sys.version_info < (3, 13), reason="shutil.rmtree recurses before Python 3.13")
+def test_remove_work_deletes_a_deep_tree(tmp_path):
+    w, fd, ident = made_work(tmp_path)
+    try:
+        deep_chain(fd, DEEP, LONG)
+        assert smoke._remove_work(smoke.Work(w, ident, fd)) is False
+        assert not os.path.lexists(w)
+    finally:
+        os.close(fd)
+        remove_deep(w)
+
+
+@needs_user
+@pytest.mark.host_only
+def test_the_printed_command_deletes_a_deep_leftover(tmp_path, capsys):
+    w, fd, ident = made_work(tmp_path)
+    marker = tmp_path / "marker"
+    try:
+        deep_chain(fd, DEEP, LONG)
+        plant_nested(SimpleNamespace(base=tmp_path), marker)(w)
+        repo = smoke.Work(w, ident, fd)
+        with monkeypatch_context() as m:
+            m.setattr(smoke.shutil, "rmtree", failing_rmtree)
+            m.setattr(smoke, "_unlock", lambda top: None)
+            assert smoke._remove_work(repo) is True
+        command = printed_command(capsys.readouterr().out)
+        assert stat.S_IMODE(os.lstat(w).st_mode) == 0
+        result = subprocess.run(["sh", "-c", command], capture_output=True)
+        assert command == delete_command(shlex.quote(str(w)))
+        assert result.returncode == 0
+        assert not os.path.lexists(w)
+        assert not marker.exists()
+    finally:
+        os.close(fd)
+        remove_deep(w)
+
+
+@needs_user
+def test_the_printed_command_works_when_the_callers_path_has_a_relative_entry(tmp_path, capsys):
+    w, fd, repo = small_tree(tmp_path, locked=True)
+    try:
+        with monkeypatch_context() as m:
+            m.setattr(smoke.shutil, "rmtree", failing_rmtree)
+            assert smoke._remove_work(repo) is True
+        command = printed_command(capsys.readouterr().out)
+        env = {**os.environ, "PATH": "bin:" + os.environ["PATH"]}
+        result = subprocess.run(["sh", "-c", command], capture_output=True, env=env)
+        assert result.returncode == 0
+        assert not os.path.lexists(w)
+    finally:
+        os.close(fd)
+        restore_modes(tmp_path)

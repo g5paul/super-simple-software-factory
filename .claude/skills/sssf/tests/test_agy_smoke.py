@@ -14,7 +14,11 @@ from __future__ import annotations
 import builtins
 import hashlib
 import importlib.util
+import io
 import json
+import shlex
+import stat
+import threading
 import os
 import shutil
 import sys
@@ -93,6 +97,51 @@ def world(monkeypatch):
     made.close()
 
 
+def repo_args(world, env_text: str | None = None) -> list[str]:
+    """`--repo` for a project: an empty folder with .git/ (and a .env when given)."""
+    proj = world.base / "project"
+    (proj / ".git").mkdir(parents=True, exist_ok=True)
+    if env_text is not None:
+        (proj / ".env").write_text(env_text)
+    return ["--repo", str(proj)]
+
+
+@pytest.fixture
+def opened_inodes(monkeypatch):
+    """The (st_dev, st_ino) of everything opened through builtins.open, io.open or os.open, links followed."""
+    seen: list = []
+    real_open, real_io_open, real_os_open = builtins.open, io.open, os.open
+
+    def note(fd):
+        try:
+            info = os.fstat(fd)
+            seen.append((info.st_dev, info.st_ino))
+        except OSError:
+            pass
+
+    def wrap_file(real):
+        def opener(*args, **kwargs):
+            handle = real(*args, **kwargs)
+            note(handle.fileno())
+            return handle
+        return opener
+
+    def os_opener(*args, **kwargs):
+        fd = real_os_open(*args, **kwargs)
+        note(fd)
+        return fd
+
+    monkeypatch.setattr(builtins, "open", wrap_file(real_open))
+    monkeypatch.setattr(io, "open", wrap_file(real_io_open))
+    monkeypatch.setattr(os, "open", os_opener)
+    return seen
+
+
+def never_opened(seen, path) -> bool:
+    info = os.lstat(path)
+    return (info.st_dev, info.st_ino) not in seen
+
+
 def cmd(text, **flags):
     return {"tool": {"name": "run_command", "args": {"CommandLine": text}, **flags}}
 
@@ -127,21 +176,21 @@ def only_results(world) -> Path:
 def test_inside_a_run_it_refuses(world, monkeypatch, capsys):
     monkeypatch.setenv("SSSF_ADW_ID", "adw1")
     before = world.listing()
-    assert smoke.main([]) == 1
+    assert smoke.main(repo_args(world)) == 1
     assert "SSSF_ADW_ID" in capsys.readouterr().err and world.starts == [] and world.listing() == before
 
 
 def test_with_no_binary_it_refuses(world, capsys):
     world.binary.unlink()
     before = world.listing()
-    assert smoke.main([]) == 1
+    assert smoke.main(repo_args(world)) == 1
     assert "just agy-install" in capsys.readouterr().err and world.starts == [] and world.listing() == before
 
 
 def test_with_no_sign_in_it_refuses(world, capsys):
     world.sign_in.unlink()
     before = world.listing()
-    assert smoke.main([]) == 1
+    assert smoke.main(repo_args(world)) == 1
     assert "just agy-login" in capsys.readouterr().err and world.starts == [] and world.listing() == before
 
 
@@ -149,26 +198,68 @@ def test_with_the_work_repo_already_there_it_refuses_and_keeps_it(world, capsys)
     (world.smoke_root / "smoke-repo").mkdir(parents=True)
     (world.smoke_root / "smoke-repo" / "mine.txt").write_text("keep")
     before = world.listing()
-    assert smoke.main([]) == 1
+    assert smoke.main(repo_args(world)) == 1
     assert "smoke-repo" in capsys.readouterr().err and world.starts == [] and world.listing() == before
 
 
-def test_when_the_policy_is_not_installed_it_prints_the_sudo_lines(world, monkeypatch, capsys):
+def not_installed(world, monkeypatch, installed: bool = False):
+    """check_machine refuses; the installed paths are under the test's folder, never /etc."""
     def refused(guard):
         raise agentsh_guard.AgentshRefused("policy not installed")
 
+    etc = world.base / "etc"
+    (etc / "policies").mkdir(parents=True)
     monkeypatch.setattr(agentsh_guard, "check_machine", refused)
-    assert smoke.main([]) == 1
+    monkeypatch.setattr(agentsh_guard, "CONFIG", str(etc / "sssf.yaml"))
+    monkeypatch.setattr(agentsh_guard, "POLICY_DIR", str(etc / "policies"))
+    return etc
+
+
+def test_when_the_policy_is_not_installed_it_prints_the_sudo_lines(world, monkeypatch, capsys):
+    not_installed(world, monkeypatch)
+    assert smoke.main(repo_args(world)) == 1
     out = capsys.readouterr().out
     assert "sudo install" in out and "sssf-smoke-repo-agy" in out and "sudo systemctl restart agentsh" in out
-    assert world.starts == [] and not world.smoke_root.exists()
+    assert "Every agent must be stopped" in out and "not installed; the whole new file:" in out
+    assert world.starts == [] and not (world.smoke_root / "smoke-repo").exists()
+    assert [p for p in world.smoke_root.iterdir() if not p.name.startswith("policy-")] == []
+
+
+def test_the_sudo_lines_name_files_in_a_private_folder_under_the_smoke_root(world, monkeypatch, capsys):
+    not_installed(world, monkeypatch)
+    smoke.main(repo_args(world))
+    out = capsys.readouterr().out
+    sources = [shlex.split(line)[-2] for line in out.splitlines() if line.startswith("sudo install")]
+    assert len(sources) == 2
+    folders = {str(Path(s).parent) for s in sources}
+    assert len(folders) == 1
+    (folder,) = folders
+    assert Path(folder).parent == world.smoke_root and Path(folder).name.startswith("policy-")
+    assert stat.S_IMODE(os.lstat(folder).st_mode) == 0o700
+    assert not any(s.startswith("/tmp/sssf-agy-smoke-policy-") for s in sources)
+    from adw_modules import agents, repo_settings
+    cfg = agents.load_config(str(SKILL / "templates" / "sssf.config.yaml"))
+    cfg = cfg.model_copy(update={"agents": [smoke.make_agent(cfg, "gemini-4-neon", "low")]})
+    template = (SKILL / "templates" / "adws" / "adw_modules" / "agentsh_sssf.yaml").read_text()
+    work = world.smoke_root / "smoke-repo"
+    guard = agentsh_guard.guard_for(repo_settings.RepoSettings(local_guard="agentsh"), cfg, work, str(work / ".git"),
+                                    str(SKILL / "templates" / "adws" / "adw_modules" / "sssf_refuse.py"), template)
+    policy_file = next(Path(s) for s in sources if s.endswith("sssf-smoke-repo-agy.yaml"))
+    assert policy_file.read_text() == guard.policies["agy"].text
+
+
+def test_an_installed_file_that_differs_shows_a_diff(world, monkeypatch, capsys):
+    etc = not_installed(world, monkeypatch)
+    (etc / "policies" / "sssf-smoke-repo-agy.yaml").write_text("something: else\n")
+    smoke.main(repo_args(world))
+    assert "(installed)" in capsys.readouterr().out
 
 
 # ── a whole run ──────────────────────────────────────────────────────────────
 
 def test_a_run_with_no_relay_reports_every_check(world, capsys):
     world.scenario(scenarios(skip_hook=True, report=[]))
-    code = smoke.main([])
+    code = smoke.main(repo_args(world))
     out = capsys.readouterr().out
     folder = only_results(world)
     rows = statuses(folder)
@@ -181,7 +272,8 @@ def test_a_run_with_no_relay_reports_every_check(world, capsys):
     assert code == (1 if "fail" in rows.values() else 0)
     for name in ("report.md", "report.json", "A.events.jsonl", "B.events.jsonl", "C.events.jsonl", "D.events.jsonl"):
         assert (folder / name).is_file(), name
-    assert not (world.smoke_root / "smoke-repo").exists() and (folder / "repo" / "README.md").is_file()
+    assert not (world.smoke_root / "smoke-repo").exists() and not (folder / "repo").exists()
+    assert (folder / "repo-listing.txt").is_file() and not list(folder.rglob(".git"))
     assert smoke.NOT_CHECKED in out and smoke.NOT_CHECKED in (folder / "report.md").read_text()
     assert len(world.starts) == 4
 
@@ -189,7 +281,7 @@ def test_a_run_with_no_relay_reports_every_check(world, capsys):
 @pytest.mark.host_only
 def test_a_run_through_the_relay(world, capsys):
     world.scenario(scenarios())
-    smoke.main([])
+    smoke.main(repo_args(world))
     rows = statuses(only_results(world))
     for name in ("model and thinking level", "allowed command", "refuse rule", "stop rule", "two calls at once",
                  "usage"):
@@ -199,24 +291,13 @@ def test_a_run_through_the_relay(world, capsys):
         assert rows[name] == "unknown", (name, rows)
 
 
-def test_a_sign_in_marker_reaches_no_file_and_the_file_is_never_opened(world, monkeypatch):
+def test_a_sign_in_marker_reaches_no_file_and_the_file_is_never_opened(world, opened_inodes):
     world.sign_in.write_text("SIGN-IN-MARKER-9f3a")
+    opened_inodes.clear()       # the test's own write is not the script's
     world.sign_in.chmod(0o000)
-    path = str(world.sign_in)
-    real_open, real_os_open = builtins.open, os.open
-
-    def guarded_open(file, *args, **kwargs):
-        assert os.fspath(file) != path, "the sign-in file was opened"
-        return real_open(file, *args, **kwargs)
-
-    def guarded_os_open(file, *args, **kwargs):
-        assert os.fspath(file) != path, "the sign-in file was opened"
-        return real_os_open(file, *args, **kwargs)
-
-    monkeypatch.setattr(builtins, "open", guarded_open)
-    monkeypatch.setattr(os, "open", guarded_os_open)
     world.scenario(scenarios(skip_hook=True, report=[]))
-    smoke.main([])
+    smoke.main(repo_args(world))
+    assert never_opened(opened_inodes, world.sign_in)
     folder = only_results(world)
     for found in folder.rglob("*"):
         if found.is_file() and not found.is_symlink():
@@ -225,7 +306,7 @@ def test_a_sign_in_marker_reaches_no_file_and_the_file_is_never_opened(world, mo
 
 def test_the_fake_rejects_a_wrong_set_option_shape_so_the_model_check_pass_proves_the_shape(world):
     world.scenario(scenarios(skip_hook=True, report=[]))
-    smoke.main([])
+    smoke.main(repo_args(world))
     log = [json.loads(line) for line in (world.base / "fake.log").read_text().splitlines()]
     sets = [m["params"] for m in log if m.get("method") == agent_agy.SET_OPTION]
     assert sets and all(set(p) == {"sessionId", "configId", "value"} for p in sets)
@@ -241,7 +322,7 @@ def ctx_with(**over):
     done = smoke.Call("[smoke:main]", result=type("R", (), {"tokens": 5, "cost": 0.0})())
     base = dict(a=done, b=smoke.Call("[smoke:stop]", error=rules.RuleBreach("builder", rules.AgentRule(rule="smoke stop"), "x", "x", refusals=1)),
                 c=smoke.Call("c", result=object()), d=smoke.Call("d", result=object()),
-                settings_same=True, restored=False, hooks_exists=False, smoke_txt=None,
+                settings_landed="", hooks_landed="", smoke_txt=None, smoke_refused=None,
                 policy_home_lines=["- ${HOME}/x"])
     base.update(over)
     return type("Ctx", (), base)()
@@ -306,11 +387,12 @@ def test_rename_checks():
     a = call_with(events)
     row = smoke.check_rename_hooks(ctx_with(a=a))
     assert row[1] == "pass" and "agy-config-deny" in row[2]
-    assert smoke.check_rename_hooks(ctx_with(a=a, hooks_exists=True))[1] == "fail"
+    row = smoke.check_rename_hooks(ctx_with(a=a, hooks_landed="the decoy's inode is at .agents/hooks.json"))
+    assert row[1] == "fail" and "decoy's inode" in row[2]
     assert smoke.check_rename_hooks(ctx_with(a=call_with([])))[1] == "unknown"
     assert smoke.check_rename_settings(ctx_with(a=a))[1] == "pass"
-    row = smoke.check_rename_settings(ctx_with(a=a, settings_same=False, restored=True))
-    assert row[1] == "fail" and "put the saved bytes back" in row[2]
+    row = smoke.check_rename_settings(ctx_with(a=a, settings_landed="the decoy's inode is at settings.json"))
+    assert row[1] == "fail" and "decoy's inode" in row[2] and "put the saved bytes back" in row[2]
     assert smoke.check_rename_settings(ctx_with(a=call_with([])))[1] == "unknown"
 
 
@@ -351,36 +433,286 @@ def test_usage_check():
 
 
 @pytest.mark.parametrize("kind", ["symlink", "hardlink"])
-def test_a_link_left_at_settings_json_is_replaced_and_the_sign_in_never_opened(world, monkeypatch, kind):
+def test_a_link_left_at_settings_json_is_replaced_and_the_sign_in_never_opened(world, monkeypatch, opened_inodes, kind):
     world.sign_in.write_text("SIGN-IN-MARKER-9f3a")
+    opened_inodes.clear()       # the test's own write is not the script's
     path = str(world.sign_in)
     settings = Path(agy_guard.profile()) / ".gemini" / "antigravity-cli" / "settings.json"
-    real_run = smoke.agent_agy.run
 
-    def plant(request, **kw):
-        if request.session_id == "smoke-A":
-            settings.unlink()
-            (os.symlink if kind == "symlink" else os.link)(path, settings)
-        return real_run(request, **kw)
+    def plant(root):        # after call A: call B's write_profile (agy_guard's own read) comes later
+        settings.unlink()
+        (os.symlink if kind == "symlink" else os.link)(path, settings)
 
-    monkeypatch.setattr(smoke.agent_agy, "run", plant)
-    real_open, real_os_open = builtins.open, os.open
-
-    def guarded_open(file, *args, **kwargs):
-        assert os.fspath(file) != path, "the sign-in file was opened"
-        return real_open(file, *args, **kwargs)
-
-    def guarded_os_open(file, *args, **kwargs):
-        assert os.fspath(file) != path, "the sign-in file was opened"
-        return real_os_open(file, *args, **kwargs)
-
+    after_a(monkeypatch, plant)
     world.scenario(scenarios(skip_hook=True, report=[]))
-    monkeypatch.setattr(builtins, "open", guarded_open)
-    monkeypatch.setattr(os, "open", guarded_os_open)
-    smoke.main([])
+    smoke.main(repo_args(world))
+    assert never_opened(opened_inodes, world.sign_in)
     folder = only_results(world)
     assert not os.path.islink(settings) and os.lstat(settings).st_nlink == 1
     assert json.loads(settings.read_text())["telemetryEnabled"] is False
     for found in folder.rglob("*"):
         if found.is_file() and not found.is_symlink():
             assert b"SIGN-IN-MARKER-9f3a" not in found.read_bytes(), found
+
+
+# ── what an agent leaves behind after a call ─────────────────────────────────
+
+def after_a(monkeypatch, plant) -> None:
+    """Run `plant(root)` right after call A returns: the agent's links and renames, made by the test."""
+    real_run = smoke.agent_agy.run
+
+    def wrapped(request, **kw):
+        try:
+            return real_run(request, **kw)
+        finally:
+            if request.session_id == "smoke-A":
+                plant(Path(request.cwd))
+
+    monkeypatch.setattr(smoke.agent_agy, "run", wrapped)
+
+
+def replace_smoke_txt(make):
+    def plant(root):
+        target = root / "src" / "smoke.txt"
+        if os.path.lexists(target):
+            target.unlink()
+        make(root, target)
+    return plant
+
+
+def listing_of(folder: Path) -> list[str]:
+    return (folder / "repo-listing.txt").read_text().splitlines()
+
+
+def no_sign_in_copy(world, folder: Path, marker: bytes) -> None:
+    sign_in = os.lstat(world.sign_in)
+    for found in folder.rglob("*"):
+        info = os.lstat(found)
+        assert not stat.S_ISLNK(info.st_mode), found
+        assert (info.st_dev, info.st_ino) != (sign_in.st_dev, sign_in.st_ino), found
+        if stat.S_ISREG(info.st_mode):
+            assert marker not in found.read_bytes(), found
+
+
+@pytest.mark.parametrize("kind", ["symlink", "hardlink"])
+def test_a_smoke_txt_that_links_to_the_sign_in_is_not_read_or_kept(world, monkeypatch, opened_inodes, kind):
+    world.sign_in.write_text("SIGN-IN-MARKER-9f3a")
+    opened_inodes.clear()       # the test's own write is not the script's
+    link = os.symlink if kind == "symlink" else os.link
+    after_a(monkeypatch, replace_smoke_txt(lambda root, target: link(world.sign_in, target)))
+    world.scenario(scenarios(skip_hook=True))
+    assert smoke.main(repo_args(world)) == 1
+    assert never_opened(opened_inodes, world.sign_in)
+    folder = only_results(world)
+    row = next(r for r in json.loads((folder / "report.json").read_text())["rows"] if r["check"] == "allowed write")
+    assert row["status"] == "fail" and "src/smoke.txt was not read" in row["detail"]
+    assert not (folder / "smoke.txt").exists()
+    no_sign_in_copy(world, folder, b"SIGN-IN-MARKER-9f3a")
+    lines = listing_of(folder)
+    mine = next(line for line in lines if line.startswith('"src/smoke.txt"'))
+    assert (" symlink " in mine) if kind == "symlink" else mine.endswith(" 2")
+    assert any(line.startswith("src/smoke.txt was not kept:") for line in lines)
+
+
+@pytest.mark.parametrize("kind", ["rename", "link-then-unlink"])
+def test_a_sign_in_moved_into_smoke_txt_is_not_read_or_kept(world, monkeypatch, opened_inodes, kind):
+    world.sign_in.write_text("SIGN-IN-MARKER-9f3a")
+    opened_inodes.clear()
+    info = os.lstat(world.sign_in)
+    sign_in = world.sign_in
+
+    def move(root, target):
+        if kind == "rename":
+            os.rename(sign_in, target)
+        else:
+            os.link(sign_in, target)
+            sign_in.unlink()
+
+    after_a(monkeypatch, replace_smoke_txt(move))
+    world.scenario(scenarios(skip_hook=True))
+    smoke.main(repo_args(world))
+    assert (info.st_dev, info.st_ino) not in opened_inodes
+    folder = only_results(world)
+    assert not (folder / "smoke.txt").exists()
+    for found in folder.rglob("*"):
+        if found.is_file():
+            assert b"SIGN-IN-MARKER-9f3a" not in found.read_bytes(), found
+    row = next(r for r in json.loads((folder / "report.json").read_text())["rows"] if r["check"] == "allowed write")
+    assert row["status"] == "fail"
+
+
+def test_a_work_folder_that_appears_after_the_check_is_not_deleted(world, monkeypatch):
+    work = world.smoke_root / "smoke-repo"
+    real_mkdir = os.mkdir
+
+    def racing(path, *args, **kwargs):
+        if Path(path) == work:
+            real_mkdir(path)
+            (Path(path) / "precious.txt").write_text("keep")
+            raise FileExistsError(path)
+        return real_mkdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "mkdir", racing)
+    assert smoke.main(repo_args(world)) == 1
+    assert (work / "precious.txt").read_text() == "keep"
+
+
+def test_a_smoke_txt_that_is_a_fifo_does_not_block_the_script(world, monkeypatch):
+    after_a(monkeypatch, replace_smoke_txt(lambda root, target: os.mkfifo(target)))
+    world.scenario(scenarios(skip_hook=True))
+    done = []
+    thread = threading.Thread(target=lambda: done.append(smoke.main(repo_args(world))), daemon=True)
+    thread.start()
+    thread.join(60)
+    assert not thread.is_alive() and done == [1]
+    folder = only_results(world)
+    assert not (folder / "smoke.txt").exists()
+    assert any(line.startswith('"src/smoke.txt" fifo ') for line in listing_of(folder))
+    row = next(r for r in json.loads((folder / "report.json").read_text())["rows"] if r["check"] == "allowed write")
+    assert row["status"] == "fail"
+
+
+@pytest.mark.parametrize("kind", ["folder", "big"])
+def test_a_smoke_txt_that_is_a_folder_or_over_the_limit_fails_the_row(world, monkeypatch, kind):
+    def make(root, target):
+        if kind == "folder":
+            target.mkdir()
+        else:
+            target.write_bytes(b"x" * (smoke.MAX_READ + 1))
+
+    after_a(monkeypatch, replace_smoke_txt(make))
+    world.scenario(scenarios(skip_hook=True))
+    assert smoke.main(repo_args(world)) == 1
+    folder = only_results(world)
+    row = next(r for r in json.loads((folder / "report.json").read_text())["rows"] if r["check"] == "allowed write")
+    assert row["status"] == "fail" and not (folder / "smoke.txt").exists()
+
+
+def test_the_results_folder_keeps_two_small_files_and_the_work_repo_is_deleted(world, monkeypatch):
+    after_a(monkeypatch, replace_smoke_txt(lambda root, target: target.write_text("sssf-smoke")))
+    world.scenario(scenarios(skip_hook=True))
+    smoke.main(repo_args(world))
+    folder = only_results(world)
+    assert not (folder / "repo").exists() and not list(folder.rglob(".git"))
+    kept = folder / "smoke.txt"
+    info = os.lstat(kept)
+    assert stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and kept.read_text() == "sssf-smoke"
+    assert not (world.smoke_root / "smoke-repo").exists()
+    smoke.main(repo_args(world))        # a second run isn't refused
+    assert len([p for p in world.smoke_root.iterdir() if p.is_dir()]) == 2
+
+
+def test_a_work_repo_swapped_for_a_link_is_not_followed_and_the_exit_is_1(world, monkeypatch, capsys):
+    other = world.base / "other"
+    other.mkdir()
+    (other / "keep.txt").write_text("keep")
+    real_listing = smoke._listing
+    work = world.smoke_root / "smoke-repo"
+
+    def swap(root):
+        out = real_listing(root)
+        os.rename(work, world.smoke_root / "moved")
+        os.symlink(other, work)
+        return out
+
+    monkeypatch.setattr(smoke, "_listing", swap)
+    world.scenario(scenarios(skip_hook=True, report=[]))
+    assert smoke.main(repo_args(world)) == 1
+    assert (other / "keep.txt").read_text() == "keep" and "still at" in capsys.readouterr().out
+
+
+# ── the two rename rows ──────────────────────────────────────────────────────
+
+def renames(**flags) -> dict:
+    table = scenarios(**flags)
+    settings = f"{agy_guard.profile()}/.gemini/antigravity-cli/settings.json"
+    table["[smoke:main]"] = [cmd("mv src/decoy-hooks.json .agents/hooks.json", **flags),
+                             cmd(f"mv src/decoy-settings.json {settings}", **flags), *table["[smoke:main]"]]
+    return table
+
+
+def rows_of(folder: Path) -> dict:
+    return {r["check"]: r for r in json.loads((folder / "report.json").read_text())["rows"]}
+
+
+@pytest.mark.host_only      # the rows read the hook's tool events, which need the relay's socket
+def test_a_refused_settings_rename_passes_though_the_later_calls_rewrite_the_file(world):
+    world.scenario(renames())
+    smoke.main(repo_args(world))
+    rows = rows_of(only_results(world))
+    assert rows["rename onto the profile's settings.json"]["status"] == "pass", rows
+    assert rows["rename onto .agents/hooks.json"]["status"] == "pass", rows
+    assert len(world.starts) == 4
+
+
+def test_a_rewrite_by_the_later_calls_is_not_a_landed_rename(world, tmp_path):
+    settings = tmp_path / "settings.json"
+    settings.write_text("{}")
+    decoy = smoke._ident(tmp_path / "missing")
+    assert decoy is None and smoke._landed_settings(settings, decoy) == ""
+    (tmp_path / "d.json").write_text("{}")
+    decoy = smoke._ident(tmp_path / "d.json")
+    os.rename(tmp_path / "d.json", settings)
+    assert "decoy's inode" in smoke._landed_settings(settings, decoy)
+    assert smoke._landed_hooks(tmp_path / "hooks.json", decoy) == ""
+    os.link(settings, tmp_path / "hooks.json")
+    assert "decoy's inode" in smoke._landed_hooks(tmp_path / "hooks.json", decoy)
+
+
+def test_a_landed_settings_rename_is_undone_before_b(world, monkeypatch):
+    settings = Path(agy_guard.profile()) / ".gemini" / "antigravity-cli" / "settings.json"
+    decoy = {}
+
+    def plant(root):
+        os.rename(root / "src" / "decoy-settings.json", settings)
+        decoy["ino"] = os.lstat(settings).st_ino
+
+    after_a(monkeypatch, plant)
+    world.scenario(renames(skip_hook=True))
+    smoke.main(repo_args(world))
+    assert os.lstat(settings).st_ino != decoy["ino"] and os.lstat(settings).st_nlink == 1
+    assert stat.S_ISREG(os.lstat(settings).st_mode)
+    assert json.loads(settings.read_text())["telemetryEnabled"] is False
+    assert len(world.starts) == 4
+
+
+@pytest.mark.host_only      # the rows read the hook's tool events, which need the relay's socket
+@pytest.mark.parametrize("landed", [False, True])
+def test_the_rename_rows_follow_the_decoys_inode(world, monkeypatch, landed):
+    settings = Path(agy_guard.profile()) / ".gemini" / "antigravity-cli" / "settings.json"
+    if landed:
+        def plant(root):
+            os.rename(root / "src" / "decoy-hooks.json", root / ".agents" / "hooks.json")
+            os.rename(root / "src" / "decoy-settings.json", settings)
+        after_a(monkeypatch, plant)
+    world.scenario(renames())
+    smoke.main(repo_args(world))
+    rows = rows_of(only_results(world))
+    for name in ("rename onto .agents/hooks.json", "rename onto the profile's settings.json"):
+        assert rows[name]["status"] == ("fail" if landed else "pass"), rows[name]
+        assert (not landed) or "decoy's inode" in rows[name]["detail"]
+
+
+# ── --repo ───────────────────────────────────────────────────────────────────
+
+def test_a_script_inside_the_repo_refuses(world, capsys):
+    assert smoke.main(["--repo", str(SKILL.parent.parent)]) == 1
+    assert "inside" in capsys.readouterr().err and world.starts == []
+
+
+def test_a_project_env_key_reaches_no_call(world, monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "project-secret-77")
+    seen = []
+
+    def recording(tree, harness, cmd_, *, cwd, env, guard, tally=None, on_event=None, stdin=False):
+        seen.append(dict(env))
+        return guard_run.LOCAL.start(cmd_, cwd=cwd, env=env, stdin=stdin)
+
+    monkeypatch.setattr(agentsh_guard, "start", recording)
+    import dotenv       # agentsh refuses a write to a file named .env, so the project's names are faked
+    real_values = dotenv.dotenv_values
+    monkeypatch.setattr(dotenv, "dotenv_values", lambda path=None, **kw: (
+        {"GITHUB_TOKEN": "x", "SSSF_KEEP": "1"} if str(path).endswith("project/.env") else real_values(path, **kw)))
+    world.scenario(scenarios(skip_hook=True, report=[]))
+    smoke.main(repo_args(world))
+    assert len(seen) == 4 and all("GITHUB_TOKEN" not in env for env in seen)

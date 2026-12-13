@@ -895,6 +895,39 @@ def test_a_stop_record_added_before_the_server_closes_stops_the_run(world, monke
     with pytest.raises(rules.RuleBreach) as caught:
         world.run(forward=True, enforced=STOP_ONLY)
     assert caught.value.rule == "no deploys" and caught.value.partial is not None
+    assert "This stop replaced" not in str(caught.value)
+
+
+def test_a_late_stop_names_the_hook_miss_it_replaced(world, monkeypatch):
+    keep_servers(world, monkeypatch, lambda server: server.answer(subagent_payload(world, "deploy prod")))
+    world.scenario([{"tool": {"name": "run_command", "args": {"CommandLine": "echo hi"}, "skip_hook": True}}])
+    with pytest.raises(rules.RuleBreach) as caught:
+        world.run(forward=True, enforced=STOP_ONLY)
+    assert isinstance(caught.value.__cause__, agent_agy.AgyHookMissed)
+    assert "This stop replaced AgyHookMissed" in str(caught.value) and caught.value.rule == "no deploys"
+
+
+def test_a_stop_held_when_output_ends_names_the_failure_it_replaced(world, monkeypatch):
+    import threading
+    import time
+    kept = keep_servers(world, monkeypatch)
+    world.scenario([{"silent": 1}, {"die": True}])
+
+    def add_late():
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            if kept and any(m.get("method") == "session/prompt" for m in world.log()):
+                kept[0].answer(subagent_payload(world, "deploy prod"))
+                return
+            time.sleep(0.02)
+
+    thread = threading.Thread(target=add_late, daemon=True)
+    thread.start()
+    with pytest.raises(rules.RuleBreach) as caught:
+        world.run(forward=True, enforced=STOP_ONLY)
+    thread.join(5)
+    assert "This stop replaced RuntimeError" in str(caught.value)
+    assert isinstance(caught.value.__cause__, RuntimeError)
 
 
 def test_a_refuse_record_read_late_is_sent_and_counted(world, monkeypatch):

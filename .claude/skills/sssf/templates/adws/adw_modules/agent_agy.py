@@ -8,7 +8,8 @@ made. A call with no record stops the run (AgyHookMissed): the relay failed, and
 when it does. A hook record binds to one tool run: a finished call reported again needs a record of its
 own. A record a stop rule made (Verdict.stop) ends the run with a rules.RuleBreach, raised in
 records_check before any agy_refused is sent. The records are also read when agy's output ends and once
-after the server closes, so a stop record read late still stops the run (it wins over an ordinary error).
+after the server closes, so a stop record read late still stops the run (it wins over an ordinary error;
+the RuleBreach's message names the error it replaced, which otherwise survives only as __cause__).
 
 What it trusts: the HookServer's records, which live in SSSF's memory. Never a line from agy's stdout
 for a verdict, a refusal count or a trace of a refusal. Events handed to `on_event` are built here from
@@ -221,15 +222,20 @@ def child_env(request: AgentRequest, profile: str) -> dict[str, str]:
     """pi's base environment without pi's provider keys, and without any key agy could bill an API with.
     HOME is agy's profile, so it keeps its files there."""
     operator = guard_env.operator_env()
-    env = profile_env(guard_env.mark_agent(guard_env.agent_env(operator, request.agent_env),
-                                           request.agent_name, request.adw_id), profile)
+    env = agy_env(operator, profile, allowed=request.agent_env, agent_name=request.agent_name,
+                  adw_id=request.adw_id)
     env.update(_git_identity(request.cwd, operator))
     return env
 
 
+def agy_env(operator: dict, profile: str, *, allowed=(), agent_name: str = "", adw_id: str = "") -> dict:
+    """What agy gets: agent_env's cut of `operator`, the run's marks, then profile_env. The driver and
+    `just agy-login` both call it, so they can't drift."""
+    return profile_env(guard_env.mark_agent(guard_env.agent_env(operator, allowed), agent_name, adw_id), profile)
+
+
 def profile_env(env: dict, profile: str) -> dict:
-    """`env` without any key agy could bill an API with, and with agy's four settings. The driver and
-    `just agy-login` both use it, so they can't drift."""
+    """`env` without any key agy could bill an API with, and with agy's four settings. `agy_env` calls it."""
     env = dict(env)
     for key in list(env):
         if (key.startswith(KEY_PREFIXES) or key == "CLAUDE_CODE_OAUTH_TOKEN" or key in _PROVIDER_KEYS
@@ -590,6 +596,13 @@ def _end_error(sources: list[str], text: str, result: AgentResult) -> Exception:
     return stop
 
 
+def _replacing(stop: rules.RuleBreach, first: Optional[BaseException]) -> rules.RuleBreach:
+    """Name in `stop`'s message the error it replaces, which otherwise survives only as __cause__."""
+    if first is not None:
+        stop.args = (f"{stop.args[0]} This stop replaced {type(first).__name__}: {_clip(str(first), 300)}",)
+    return stop
+
+
 def _converse(call: _Call, process, result: AgentResult) -> None:
     request = call.request
     answer = call.request_("initialize", {"protocolVersion": 1, "clientCapabilities": {},
@@ -719,10 +732,14 @@ def run(request: AgentRequest, on_event: Optional[Callable[[dict], None]] = None
                     except _Eof:
                         if not dog.hung:
                             process.stop_tree()
-                            call.records_check()     # a stop record the server holds ends the run first
                             tail = _stderr_tail(process)
-                            raise _end_error([tail or "agy's output ended before its answer to the prompt"],
-                                             call.text, result) from None
+                            ended = _end_error([tail or "agy's output ended before its answer to the prompt"],
+                                               call.text, result)
+                            try:
+                                call.records_check()     # a stop record the server holds ends the run first
+                            except rules.RuleBreach as stop:
+                                raise _replacing(stop, ended) from ended
+                            raise ended from None
             except BaseException as error:
                 left_by = error
                 process.stop_tree()
@@ -767,7 +784,7 @@ def run(request: AgentRequest, on_event: Optional[Callable[[dict], None]] = None
                     late = stop
         if late is not None and (left_by is None or (isinstance(left_by, Exception)
                                                      and not isinstance(left_by, rules.RuleBreach))):
-            raise late from (left_by or closing)
+            raise _replacing(late, left_by or closing) from (left_by or closing)
         if closing is not None and left_by is None:
             raise closing
         if isinstance(left_by, Exception) and not isinstance(left_by, rules.RuleBreach):

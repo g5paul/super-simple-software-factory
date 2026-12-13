@@ -13,6 +13,7 @@ from __future__ import annotations
 import builtins
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import sys
@@ -84,21 +85,33 @@ def setup(tmp_path, monkeypatch):
     return Setup(tmp_path, monkeypatch)
 
 
+def repo_args(setup) -> list[str]:
+    """`--repo` for a project: an empty folder with .git/."""
+    proj = setup.tmp / "project"
+    (proj / ".git").mkdir(parents=True, exist_ok=True)
+    return ["--repo", str(proj)]
+
+
+def fake_project_env(monkeypatch, names: dict) -> None:
+    """The project's .env, faked: agentsh refuses a write to a file named .env."""
+    monkeypatch.setattr(agy_login, "dotenv_values", lambda path: dict(names))
+
+
 def test_inside_a_run_it_refuses_and_the_binary_does_not_start(setup, monkeypatch, capsys):
     setup.install()
     monkeypatch.setenv("SSSF_ADW_ID", "adw1")
-    assert agy_login.main([]) == 1
+    assert agy_login.main(repo_args(setup)) == 1
     assert "SSSF_ADW_ID" in capsys.readouterr().err and setup.runs() == []
 
 
 def test_with_no_binary_it_refuses(setup, capsys):
-    assert agy_login.main([]) == 1
+    assert agy_login.main(repo_args(setup)) == 1
     assert "just agy-install" in capsys.readouterr().err and setup.runs() == []
 
 
 def test_with_a_wrong_checksum_it_refuses(setup, capsys):
     setup.install(pin=False)
-    assert agy_login.main([]) == 1
+    assert agy_login.main(repo_args(setup)) == 1
     assert "just agy-install" in capsys.readouterr().err and setup.runs() == []
 
 
@@ -107,7 +120,7 @@ def test_the_binary_gets_the_drivers_argv_folder_and_environment(setup, monkeypa
     for key in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_NAME", "CLAUDE_CODE_OAUTH_TOKEN"):
         monkeypatch.setenv(key, "secret")
     monkeypatch.setenv("STANDIN_SIGN_IN", "1")
-    assert agy_login.main([]) == 0
+    assert agy_login.main(repo_args(setup)) == 0
     (ran,) = setup.runs()
     profile = agy_guard.profile()
     assert ran["argv"] == [agy_guard.binary_path(), "acp", "--login"]
@@ -122,7 +135,7 @@ def test_the_binary_gets_the_drivers_argv_folder_and_environment(setup, monkeypa
 def test_the_settings_are_written_before_the_binary_starts(setup, monkeypatch):
     setup.install()
     monkeypatch.setenv("STANDIN_SIGN_IN", "1")
-    assert agy_login.main([]) == 0
+    assert agy_login.main(repo_args(setup)) == 0
     (ran,) = setup.runs()
     assert json.loads(ran["settings"])["telemetryEnabled"] is False
 
@@ -130,7 +143,7 @@ def test_the_settings_are_written_before_the_binary_starts(setup, monkeypatch):
 def test_a_signed_in_profile_returns_0_and_prints_the_path_even_at_mode_000(setup, capsys):
     setup.install()
     setup.make_sign_in(0o000)
-    assert agy_login.main([]) == 0
+    assert agy_login.main(repo_args(setup)) == 0
     assert str(setup.sign_in) in capsys.readouterr().out
     setup.sign_in.chmod(0o600)
 
@@ -138,25 +151,36 @@ def test_a_signed_in_profile_returns_0_and_prints_the_path_even_at_mode_000(setu
 def test_the_sign_in_file_is_never_opened(setup, monkeypatch):
     setup.install()
     setup.make_sign_in(0o000)
-    path = str(setup.sign_in)
-    real_open, real_os_open = builtins.open, os.open
+    info = os.lstat(setup.sign_in)
+    seen = []
+    real_open, real_io_open, real_os_open = builtins.open, io.open, os.open
 
-    def guarded_open(file, *args, **kwargs):
-        assert os.fspath(file) != path, "the sign-in file was opened"
-        return real_open(file, *args, **kwargs)
+    def note(fd):
+        got = os.fstat(fd)
+        seen.append((got.st_dev, got.st_ino))
 
-    def guarded_os_open(file, *args, **kwargs):
-        assert os.fspath(file) != path, "the sign-in file was opened"
-        return real_os_open(file, *args, **kwargs)
+    def wrap_file(real):
+        def opener(*args, **kwargs):
+            handle = real(*args, **kwargs)
+            note(handle.fileno())
+            return handle
+        return opener
 
-    monkeypatch.setattr(builtins, "open", guarded_open)
-    monkeypatch.setattr(os, "open", guarded_os_open)
-    assert agy_login.main([]) == 0
+    def os_opener(*args, **kwargs):
+        fd = real_os_open(*args, **kwargs)
+        note(fd)
+        return fd
+
+    monkeypatch.setattr(builtins, "open", wrap_file(real_open))
+    monkeypatch.setattr(io, "open", wrap_file(real_io_open))
+    monkeypatch.setattr(os, "open", os_opener)
+    assert agy_login.main(repo_args(setup)) == 0
+    assert (info.st_dev, info.st_ino) not in seen
 
 
 def test_no_sign_in_after_the_binary_ends_returns_1(setup, capsys):
     setup.install()
-    assert agy_login.main([]) == 1
+    assert agy_login.main(repo_args(setup)) == 1
     assert "just agy-login" in capsys.readouterr().err
 
 
@@ -164,8 +188,70 @@ def test_a_binary_that_exits_1_returns_1(setup, monkeypatch, capsys):
     setup.install()
     monkeypatch.setenv("STANDIN_EXIT", "1")
     monkeypatch.setenv("STANDIN_SIGN_IN", "1")
-    assert agy_login.main([]) == 1
+    assert agy_login.main(repo_args(setup)) == 1
     assert "exited 1" in capsys.readouterr().err
+
+
+def test_a_hub_env_key_does_not_reach_the_binary(setup, monkeypatch):
+    setup.install()
+    monkeypatch.setattr(agent_agy.guard_env, "DOTENV_KEYS", frozenset({"GITHUB_TOKEN", "E2B_API_KEY"}))
+    monkeypatch.setenv("GITHUB_TOKEN", "hub-secret")
+    monkeypatch.setenv("E2B_API_KEY", "hub-secret")
+    monkeypatch.setenv("STANDIN_SIGN_IN", "1")
+    assert agy_login.main(repo_args(setup)) == 0
+    (ran,) = setup.runs()
+    assert "GITHUB_TOKEN" not in ran["env"] and "E2B_API_KEY" not in ran["env"]
+
+
+def test_a_project_env_key_does_not_reach_the_binary(setup, monkeypatch):
+    setup.install()
+    fake_project_env(monkeypatch, {"GITHUB_TOKEN": "x", "E2B_API_KEY": "x", "SSSF_KEEP": "1"})
+    monkeypatch.setenv("GITHUB_TOKEN", "project-secret")
+    monkeypatch.setenv("E2B_API_KEY", "project-secret")
+    monkeypatch.setenv("SSSF_KEEP", "1")
+    monkeypatch.setenv("STANDIN_SIGN_IN", "1")
+    assert agy_login.main(repo_args(setup)) == 0
+    (ran,) = setup.runs()
+    assert "GITHUB_TOKEN" not in ran["env"] and "E2B_API_KEY" not in ran["env"]
+    assert ran["env"]["SSSF_KEEP"] == "1"
+
+
+def test_an_unreadable_project_env_refuses(setup, monkeypatch, capsys):
+    setup.install()
+
+    def unreadable(path):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(agy_login, "dotenv_values", unreadable)
+    assert agy_login.main(repo_args(setup)) == 1
+    assert ".env" in capsys.readouterr().err and setup.runs() == []
+
+
+def test_the_binary_gets_exactly_the_drivers_environment(setup, monkeypatch):
+    from adw_modules import guard_env
+    from adw_modules.guard_types import AgentRequest
+    setup.install()
+    monkeypatch.setenv("STANDIN_SIGN_IN", "1")
+    assert agy_login.main(repo_args(setup)) == 0
+    (ran,) = setup.runs()
+    profile = agy_guard.profile()
+    expected = agent_agy.agy_env(guard_env.operator_env(), profile)
+    extra = {k for k in ran["env"] if k not in expected and not k.startswith("STANDIN_")}
+    assert extra <= {"LC_CTYPE"}, extra
+    request = AgentRequest(prompt="p", system_prompt="s", agent_name="builder", adw_id="adw1", model="m",
+                           thinking="low", session_id="s", session_dir=str(setup.tmp), raw_output_path=str(setup.tmp / "r"),
+                           data_root=str(setup.tmp), cwd=str(setup.tmp))
+    child = agent_agy.child_env(request, profile)
+    marked = agent_agy.agy_env(guard_env.operator_env(), profile, agent_name="builder", adw_id="adw1")
+    assert {k: v for k, v in child.items() if k in marked} == marked
+    assert set(child) - set(marked) <= {k for k in child if k.startswith(("GIT_", "SSSF_"))} | set(
+        agent_agy._git_identity(str(setup.tmp), guard_env.operator_env()))
+
+
+def test_a_script_inside_the_repo_refuses_and_the_binary_does_not_start(setup, capsys):
+    setup.install()
+    assert agy_login.main(["--repo", str(SKILL.parent.parent)]) == 1
+    assert "inside" in capsys.readouterr().err and setup.runs() == []
 
 
 def test_profile_env_and_child_env_agree_on_the_four_values(setup, monkeypatch):

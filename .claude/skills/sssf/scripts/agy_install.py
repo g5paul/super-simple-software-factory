@@ -4,7 +4,7 @@
 # ///
 """Installs the pinned Antigravity binary (`agy`) under ~/.sssf/agy-bin/<version>/.
 
-Usage: just agy-install
+Usage: just agy-install [HUB]   (the recipe runs the hub's copy of this script)
 
 It downloads agy_guard.AGY_URL (no flag or variable changes the URL), checks every member of the tarball,
 copies the one member named agy_guard.AGY_MEMBER into a file it creates itself (never extract or

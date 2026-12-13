@@ -71,8 +71,12 @@ defaults:
     - .claude/skills/sssf/templates/adws/adw_modules/agentsh_guard.py
     - .claude/skills/sssf/templates/adws/adw_modules/agy_guard.py
     - .claude/skills/sssf/templates/adws/adw_modules/agy_hook.py
+    - .claude/skills/sssf/templates/adws/adw_modules/agent_agy.py
     - .claude/skills/sssf/templates/adws/adw_modules/agentsh_sssf.yaml
     - .claude/skills/sssf/scripts/agentsh_install.py
+    - .claude/skills/sssf/scripts/agy_install.py
+    - .claude/skills/sssf/scripts/agy_login.py
+    - .claude/skills/sssf/scripts/agy_smoke.py
     - .claude/skills/sssf/tests/test_rules.py
     - .claude/skills/sssf/tests/test_rules_continuation.py
     - .claude/skills/sssf/tests/test_rules_heredoc.py
@@ -94,6 +98,10 @@ defaults:
     - .claude/skills/sssf/tests/test_agy_guard_review.py
     - .claude/skills/sssf/tests/test_agy_hook.py
     - .claude/skills/sssf/tests/test_agent_agy.py
+    - .claude/skills/sssf/tests/test_agy_install.py
+    - .claude/skills/sssf/tests/test_agy_login.py
+    - .claude/skills/sssf/tests/test_agy_smoke.py
+    - .claude/skills/sssf/tests/test_engineer_recipes.py
     - .claude/skills/sssf/tests/test_agy_wiring.py
     - .claude/skills/sssf/tests/fixtures/cc_turn1.jsonl
     - .claude/skills/sssf/tests/fixtures/cc_turn2.jsonl
@@ -170,6 +178,9 @@ defaults:
     - .claude/skills/sssf/templates/adws/adw_modules/agy_hook
     - .claude/skills/sssf/templates/adws/adw_modules/agy_hook/
     - .claude/skills/sssf/templates/adws/adw_modules/agy_hook.*
+    - .claude/skills/sssf/templates/adws/adw_modules/agent_agy
+    - .claude/skills/sssf/templates/adws/adw_modules/agent_agy/
+    - .claude/skills/sssf/templates/adws/adw_modules/agent_agy.*
     - .claude/skills/sssf/templates/adws/adw_modules/checkout
     - .claude/skills/sssf/templates/adws/adw_modules/checkout/
     - .claude/skills/sssf/templates/adws/adw_modules/checkout.*
@@ -378,8 +389,12 @@ agents:
       - .claude/skills/sssf/templates/adws/adw_modules/agentsh_guard.py
       - .claude/skills/sssf/templates/adws/adw_modules/agy_guard.py
       - .claude/skills/sssf/templates/adws/adw_modules/agy_hook.py
+      - .claude/skills/sssf/templates/adws/adw_modules/agent_agy.py
       - .claude/skills/sssf/templates/adws/adw_modules/agentsh_sssf.yaml
       - .claude/skills/sssf/scripts/agentsh_install.py
+      - .claude/skills/sssf/scripts/agy_install.py
+      - .claude/skills/sssf/scripts/agy_login.py
+      - .claude/skills/sssf/scripts/agy_smoke.py
       - .claude/skills/sssf/tests/test_rules.py
       - .claude/skills/sssf/tests/test_rules_continuation.py
       - .claude/skills/sssf/tests/test_rules_heredoc.py
@@ -401,6 +416,10 @@ agents:
       - .claude/skills/sssf/tests/test_agy_guard_review.py
       - .claude/skills/sssf/tests/test_agy_hook.py
       - .claude/skills/sssf/tests/test_agent_agy.py
+      - .claude/skills/sssf/tests/test_agy_install.py
+      - .claude/skills/sssf/tests/test_agy_login.py
+      - .claude/skills/sssf/tests/test_agy_smoke.py
+      - .claude/skills/sssf/tests/test_engineer_recipes.py
       - .claude/skills/sssf/tests/test_agy_wiring.py
       - .claude/skills/sssf/tests/fixtures/cc_turn1.jsonl
       - .claude/skills/sssf/tests/fixtures/cc_turn2.jsonl
@@ -463,6 +482,9 @@ agents:
       - .claude/skills/sssf/templates/adws/adw_modules/agy_hook
       - .claude/skills/sssf/templates/adws/adw_modules/agy_hook/
       - .claude/skills/sssf/templates/adws/adw_modules/agy_hook.*
+      - .claude/skills/sssf/templates/adws/adw_modules/agent_agy
+      - .claude/skills/sssf/templates/adws/adw_modules/agent_agy/
+      - .claude/skills/sssf/templates/adws/adw_modules/agent_agy.*
       - .claude/skills/sssf/templates/adws/adw_modules/checkout
       - .claude/skills/sssf/templates/adws/adw_modules/checkout/
       - .claude/skills/sssf/templates/adws/adw_modules/checkout.*

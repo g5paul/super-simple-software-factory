@@ -9,7 +9,12 @@ root), log_env, turn (a list of steps). A step is one of:
   {"text": ...}  {"thought": ...}  {"usage_update": {"used": n, "size": n}}
   {"tool": {"name", "args", "skip_hook", "report_completed_anyway", "report", "subagent", "ask_after_deny"}}
   {"client_request": "<method>"}  {"silent": seconds}
-  {"end": {"stop", "usage", "error", "error_in": "rpc" | "result"}}
+  {"end": {"stop", "usage", "error", "error_in": "rpc" | "result", "after": [steps]}}
+  {"die": true}  exit at once with no output, the prompt's answer never sent
+"after" in an end step: steps run after the prompt's answer is sent (silent and tool are enough).
+Scenario keys also: by_prompt ({marker: [steps]}: the turn is the first entry whose marker occurs in
+the prompt's text, else `turn`), session_per_process (the session id is sess-fake-<pid>, so two fakes
+at once get two call folders).
 
 A tool step runs the relay as agy does (`/usr/bin/python3 -I <hook> <calls>`, the hook input on stdin).
 On a deny it reports the call failed with the reason. On an allow of a command, write or edit it asks
@@ -34,7 +39,7 @@ import time
 
 SCENARIO = json.load(open(os.environ["FAKE_AGY_SCENARIO"]))
 LOG = os.environ["FAKE_AGY_LOG"]
-SESSION = SCENARIO.get("session_id", "sess-fake-1")
+SESSION = f"sess-fake-{os.getpid()}" if SCENARIO.get("session_per_process") else SCENARIO.get("session_id", "sess-fake-1")
 KINDS = {"run_command": "execute", "write_file": "edit", "edit_file": "edit", "read_file": "read"}
 _ids = [1000]
 
@@ -127,9 +132,21 @@ def options(option_id, values):
             "options": [{"value": v, "name": v} for v in values]}
 
 
-def turn(prompt_id):
+def turn(prompt_id, prompt_text=""):
+    steps = SCENARIO.get("turn", [])
+    for marker, marked in (SCENARIO.get("by_prompt") or {}).items():
+        if marker in prompt_text:
+            steps = marked
+            break
+    if run_steps(steps, prompt_id):
+        return
+    send({"id": prompt_id, "result": {"stopReason": "end_turn", "usage": {}}})
+
+
+def run_steps(steps, prompt_id):
+    """Run the steps; True once the prompt's answer has been sent."""
     count = 0
-    for step in SCENARIO.get("turn", []):
+    for step in steps:
         if "text" in step:
             update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": step["text"]}})
         elif "thought" in step:
@@ -143,6 +160,8 @@ def turn(prompt_id):
             ask_client(step["client_request"], {"sessionId": SESSION})
         elif "silent" in step:
             time.sleep(step["silent"])
+        elif step.get("die"):
+            sys.exit(0)
         elif "end" in step:
             end = step["end"]
             if end.get("error") and end.get("error_in", "rpc") == "rpc":
@@ -152,8 +171,9 @@ def turn(prompt_id):
                 if end.get("error"):
                     result["message"] = end["error"]
                 send({"id": prompt_id, "result": result})
-            return
-    send({"id": prompt_id, "result": {"stopReason": "end_turn", "usage": {}}})
+            run_steps(end.get("after", []), prompt_id)
+            return True
+    return False
 
 
 def main():
@@ -187,7 +207,8 @@ def main():
             else:
                 send({"id": mid, "result": {"configOptions": []}})
         elif method == "session/prompt":
-            turn(mid)
+            texts = [part.get("text", "") for part in params.get("prompt", []) if isinstance(part, dict)]
+            turn(mid, "\n".join(texts))
         elif mid is not None and "method" in message:
             send({"id": mid, "error": {"code": -32601, "message": "no such method"}})
 

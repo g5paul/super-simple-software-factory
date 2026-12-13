@@ -74,6 +74,55 @@ def shown(line: str) -> str:
     return "".join(out)
 
 
+def installed_allowed() -> list[str]:
+    """The policy names the installed server config allows, read at call time; none when unreadable."""
+    try:
+        installed = yaml.safe_load(Path(agentsh_guard.CONFIG).read_text()) or {}
+        return [a for a in (installed.get("policies") or {}).get("allowed") or [] if isinstance(a, str)]
+    except (OSError, ValueError, AttributeError, TypeError, yaml.YAMLError):
+        return []
+
+
+def stage(items) -> list[tuple[str, str]]:
+    """Write each `(new_text, target, temp)` to `temp`; print `unchanged: <target>` or the diff against the
+    installed file (the whole file when none is installed). Returns `(target, sudo line)` for each file that differs."""
+    steps = []
+    for new_text, target, temp in items:
+        temp.write_text(new_text, encoding="utf-8", newline="")
+        try:
+            old_bytes = Path(target).read_bytes()
+        except OSError:
+            old_bytes = None
+        if old_bytes == new_text.encode():
+            print(f"unchanged: {target}")
+            continue
+        old = None
+        if old_bytes is not None:
+            try:
+                old = old_bytes.decode("utf-8")
+            except UnicodeDecodeError:
+                print(f"{target}: installed file is not UTF-8; the whole new file:")
+        else:
+            print(f"{target}: not installed; the whole new file:")
+        if old is None:
+            lines = new_text.split("\n")
+        else:
+            lines = difflib.unified_diff(old.split("\n"), new_text.split("\n"),
+                                         f"{target} (installed)", f"{temp} (new)", lineterm="")
+        for line in lines:
+            print(shown(line))
+        flags = ["-D"] if target == PRUNE_SCRIPT else []
+        steps.append((target, shlex.join(["sudo", "install", *flags, "-o", "root", "-g", "root", "-m", "0644",
+                                          str(temp), target])))
+    return steps
+
+
+def stop_agents_warning() -> str:
+    return ("Every agent must be stopped before you run these lines. `sudo install` follows a link, so an agent "
+            "running during the install could swap a temp file for a link to a root-only file and get it copied "
+            f"to {agentsh_guard.CONFIG} at mode 0644.")
+
+
 def refuse(message: str) -> int:
     print(message, file=sys.stderr)
     return 1
@@ -130,12 +179,7 @@ def main(argv: list[str]) -> int:
     refuse_script = str((root / "adws/adw_modules/agentsh_guard.py").resolve().with_name("sssf_refuse.py"))
     guard = agentsh_guard.guard_for(settings, cfg, root, str(git_dir), refuse_script, template)
 
-    try:
-        installed = yaml.safe_load(Path(agentsh_guard.CONFIG).read_text()) or {}
-        listed = [a for a in (installed.get("policies") or {}).get("allowed") or [] if isinstance(a, str)]
-    except (OSError, ValueError, AttributeError, TypeError, yaml.YAMLError):
-        listed = []
-    allowed = list(dict.fromkeys([*listed, *(p.name for p in guard.policies.values())]))
+    allowed = list(dict.fromkeys([*installed_allowed(), *(p.name for p in guard.policies.values())]))
 
     out = Path(tempfile.mkdtemp(prefix="sssf-agentsh-"))
     items = [(agentsh_guard.render_config(guard.config_template, allowed), agentsh_guard.CONFIG, out / "sssf.yaml")]
@@ -173,42 +217,13 @@ WantedBy=timers.target
 """, PRUNE_TIMER, out / "sssf-agentsh-prune.timer"))
     prune_targets = {PRUNE_SCRIPT, PRUNE_SERVICE, PRUNE_TIMER}
 
-    steps = []
-    prune_step = False
-    for new_text, target, temp in items:
-        temp.write_text(new_text, encoding="utf-8", newline="")
-        try:
-            old_bytes = Path(target).read_bytes()
-        except OSError:
-            old_bytes = None
-        if old_bytes == new_text.encode():
-            print(f"unchanged: {target}")
-            continue
-        old = None
-        if old_bytes is not None:
-            try:
-                old = old_bytes.decode("utf-8")
-            except UnicodeDecodeError:
-                print(f"{target}: installed file is not UTF-8; the whole new file:")
-        else:
-            print(f"{target}: not installed; the whole new file:")
-        if old is None:
-            lines = new_text.split("\n")
-        else:
-            lines = difflib.unified_diff(old.split("\n"), new_text.split("\n"),
-                                         f"{target} (installed)", f"{temp} (new)", lineterm="")
-        for line in lines:
-            print(shown(line))
-        flags = ["-D"] if target == PRUNE_SCRIPT else []
-        steps.append(shlex.join(["sudo", "install", *flags, "-o", "root", "-g", "root", "-m", "0644",
-                                 str(temp), target]))
-        prune_step = prune_step or target in prune_targets
+    staged = stage(items)
+    steps = [line for _, line in staged]
+    prune_step = any(target in prune_targets for target, _ in staged)
 
     print(f"Rendered from hub skill {hub_sha[:12]}, {root / repo_settings.PATH} and {config_path}.")
     if steps:
-        print("Every agent must be stopped before you run these lines. `sudo install` follows a link, so an agent "
-              "running during the install could swap a temp file for a link to a root-only file and get it copied "
-              f"to {agentsh_guard.CONFIG} at mode 0644.\n")
+        print(stop_agents_warning() + "\n")
         print("Run these, then start the chain again:\n")
         print("\n".join(steps))
         if prune_step:

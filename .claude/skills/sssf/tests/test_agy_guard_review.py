@@ -15,6 +15,7 @@ import os
 import shlex
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -236,6 +237,8 @@ def test_a_slow_client_gets_a_deny_or_a_close_within_the_deadline(review, tmp_pa
         far.recv(65536)
     except socket.timeout:
         pytest.fail("no deny and no close within the deadline")
+    except ConnectionResetError:
+        pass        # the server closed with a dripped byte unread: the kernel sends a reset, which is a close
     finally:
         took = time.monotonic() - started
         stop.set()
@@ -291,3 +294,92 @@ def test_ask_holds_edit_file_and_the_profile_writes_it(tmp_path):
     agy_guard.write_profile(str(tmp_path), hook, calls)
     settings = json.loads((tmp_path / ".gemini/antigravity-cli/settings.json").read_text())
     assert settings["permissions"]["ask"] == agy_guard.ASK
+
+
+# ── settings.json: no temp file an agent can open (run d569cef8) ─────────────
+
+HOOK, CALLS = "/home/u/.sssf/agy-bin/hook/agy_hook.py", "/home/u/.sssf/agy-calls"
+
+
+def test_the_temp_file_race_against_write_profile(tmp_path):
+    from test_agy_smoke import Lurker
+    cli = tmp_path / ".gemini" / "antigravity-cli"
+    cli.mkdir(parents=True)
+    wins = 0
+    with Lurker(cli) as lurker:
+        for _ in range(200):
+            agy_guard.write_profile(str(tmp_path), HOOK, CALLS)
+            lurker.write_through(b'{"planted": true}                    ')
+            data = (cli / "settings.json").read_text()
+            settings = json.loads(data)
+            if "planted" in settings or settings.get("telemetryEnabled") is not False:
+                wins += 1
+    assert wins == 0 and lurker.names == set()
+
+
+def test_the_temp_file_is_made_in_the_config_folder(tmp_path, monkeypatch):
+    made = []
+    real_open = os.open
+
+    def recording(path, flags, mode=0o777, *, dir_fd=None):
+        if flags & os.O_CREAT:
+            made.append((str(path), dir_fd, os.fstat(dir_fd).st_ino if dir_fd is not None else None))
+        return real_open(path, flags, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "open", recording)
+    agy_guard.write_profile(str(tmp_path), HOOK, CALLS)
+    config = tmp_path / ".gemini" / "config"
+    cli = tmp_path / ".gemini" / "antigravity-cli"
+    settings_tmp = [m for m in made if ".settings.json." in m[0]]
+    assert len(settings_tmp) == 1 and settings_tmp[0][2] == os.stat(config).st_ino
+    assert all(m[2] != os.stat(cli).st_ino and not m[0].startswith(str(cli)) for m in made)
+
+
+def test_a_hard_link_or_another_file_after_the_rename_is_refused(tmp_path, monkeypatch):
+    cli = tmp_path / ".gemini" / "antigravity-cli"
+    real_replace = os.replace
+
+    def linking(*args, **kwargs):
+        real_replace(*args, **kwargs)
+        if "dst_dir_fd" not in kwargs:      # hooks.json goes through the plain rename
+            return
+        os.link(cli / "settings.json", tmp_path / "extra-link")
+
+    monkeypatch.setattr(os, "replace", linking)
+    with pytest.raises(agy_guard.AgyGuardError, match="not the file SSSF wrote"):
+        agy_guard.write_profile(str(tmp_path), HOOK, CALLS)
+
+    def swapping(*args, **kwargs):
+        real_replace(*args, **kwargs)
+        if "dst_dir_fd" not in kwargs:
+            return
+        (cli / "other").write_text("{}")
+        real_replace(cli / "other", cli / "settings.json")
+
+    (tmp_path / "extra-link").unlink()
+    monkeypatch.setattr(os, "replace", swapping)
+    with pytest.raises(agy_guard.AgyGuardError, match="not the file SSSF wrote"):
+        agy_guard.write_profile(str(tmp_path), HOOK, CALLS)
+
+
+@pytest.mark.parametrize("which", ["antigravity-cli", "config"])
+def test_a_link_on_the_settings_path_is_refused(tmp_path, which):
+    other = tmp_path / "other"
+    other.mkdir()
+    gemini = tmp_path / "p" / ".gemini"
+    (gemini / "antigravity-cli").mkdir(parents=True)
+    (gemini / "config").mkdir()
+    (gemini / which).rmdir()
+    os.symlink(other, gemini / which)
+    with pytest.raises(agy_guard.AgyGuardError):
+        agy_guard.replace_settings(str(tmp_path / "p"), b"{}")
+    assert os.listdir(other) == []
+
+
+def test_a_missing_config_folder_is_made_0700_and_the_write_works(tmp_path):
+    cli = tmp_path / ".gemini" / "antigravity-cli"
+    cli.mkdir(parents=True)
+    agy_guard.replace_settings(str(tmp_path), b'{"x": 1}')
+    config = tmp_path / ".gemini" / "config"
+    assert (cli / "settings.json").read_bytes() == b'{"x": 1}'
+    assert stat.S_IMODE(os.stat(config).st_mode) == 0o700 and os.listdir(config) == []

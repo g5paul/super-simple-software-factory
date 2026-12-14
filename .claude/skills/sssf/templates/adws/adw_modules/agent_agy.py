@@ -626,7 +626,11 @@ def _converse(call: _Call, process, result: AgentResult) -> None:
     finally:
         timer.cancel()
     if "error" in answer:
-        raise AgyNotSignedIn(f"agy refused its sign-in ({json.dumps(answer['error'])[:300]}): run `just agy-login`")
+        said = json.dumps(answer["error"])
+        if _AUTH_FAILED.search(said):
+            raise AgyNotSignedIn(f"agy refused its sign-in ({said[:300]}): run `just agy-login`")
+        raise RuntimeError(f"agy failed at authenticate: {said[:800]} (if agentsh denied agy its own "
+                           "files, the call's `agentsh_denials` record names them)")
     answer = call.request_("session/new", {"cwd": request.cwd, "mcpServers": []})
     made = answer.get("result") if isinstance(answer.get("result"), dict) else {}
     session_id = made.get("sessionId")

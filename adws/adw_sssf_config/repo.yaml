@@ -78,7 +78,7 @@ export_checks: []
 #     - rule: Never run `just deploy`. It spends real money outside SSSF's caps.
 #       forbid: ['\bjust\s+deploy\b']
 #     - rule: Never run `git push`. Commit locally only.
-#       forbid: ['\bgit\b(\s+-[cC]\s+\S+|\s+--?[\w-]+(=\S+)?)*\s+push\b']
+#       forbid: ['\bgit\b(?:\s+(?:-[cC]\s+(?!-[\w-]+(?:=\S+)?\s)\S+|-[\w-]+(?:=\S+)?))*\s+push\b']
 #       on_match: refuse
 # The hub's push rules: the engineer runs every push, and nothing goes to
 # disler. Same patterns as the other projects' refuse rule.
@@ -86,7 +86,7 @@ agent_rules:
   - rule: Never run `git push`, `gh pr create`, or any other command that writes to GitHub. Commit locally only.
     on_match: refuse
     forbid:
-      - '\bgit\b(\s+-[cC]\s+\S+|\s+--?[\w-]+(=\S+)?)*\s+push\b'
+      - '\bgit\b(?:\s+(?:-[cC]\s+(?!-[\w-]+(?:=\S+)?\s)\S+|-[\w-]+(?:=\S+)?))*\s+push\b'
       - '\bgh\s+(pr\s+(create|merge|close|edit|comment|review|reopen|ready)|issue\s+(create|close|edit|comment|delete|reopen|transfer)|release\s+(create|edit|delete|upload)|repo\s+(create|delete|edit|fork|rename|sync|archive)|gist\s+create|workflow\s+run|secret\s+set|variable\s+set|api)\b'
 # Rollout step 3 of docs/designs/agentsh-local-sandbox.md: the hub's own agents run
 # under the agentsh service. The install comes from the separate clone ~/github/sssf-install:

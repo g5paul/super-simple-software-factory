@@ -850,7 +850,6 @@ agent_rules:
   - Keep commit subjects under 72 characters.
   - rule: Never run `git push`. Commit locally only.
     forbid: ['\bgit\b(?:\s+(?:-[cC]\s+(?!-[\w-]+(?:=\S+)?\s)\S+|-[\w-]+(?:=\S+)?))*\s+push\b']
-    on_match: refuse
   - rule: Never run the fh-* or stack recipes, or `pi` itself. They bill API keys from .env.
     forbid: ['\bjust\s+(fh-|fusion|plan\d)', '(^|[;&|]\s*)pi\b']
 ```

@@ -96,7 +96,7 @@ The engineer's Google account is AI Pro, and pi's Google route needs Ultra ([goo
   - the ACP driver, `agent_agy.py`, with its own profile at `~/.sssf/agy`;
   - `just agy-install`, `just agy-login` and `just agy-smoke`, for the pinned binary, the sign-in and a test against the real `agy`;
   - the dashboard shows an agy call's tokens with "subscription" where a price would go, since Google publishes no prices for these models.
-- **Still to come.** The first real smoke run found that the policy's `${HOME}` paths matched nothing, and a guard run fixed it. The second stopped with `AgyHookMissed`, because the real `agy` reports a call about 20 ms before it runs the hook. Three guard runs answer that and merge together after their bypass review; as of 2026-12-14 they haven't merged. No roster uses agy for real work yet. agy in OpenShell is the step that brings the roster to the engineer's projects. It comes after a fix to how the sign-in is exposed and a first real run on the hub. Research: [agy-openshell.md](research/agy-openshell.md).
+- **Still to come.** The first real smoke run found that the policy's `${HOME}` paths matched nothing, and a guard run fixed it. The second stopped with `AgyHookMissed`, because the real `agy` reports a call about 20 ms before it runs the hook. Five guard runs answer that, and they merged together on 2026-12-14 (fd34290); the next step is `just agy-smoke` again. No roster uses agy for real work yet. agy in OpenShell is the step that brings the roster to the engineer's projects. It comes after a fix to how the sign-in is exposed and a first real run on the hub. Research: [agy-openshell.md](research/agy-openshell.md).
 
 ### Two new ADWs
 
@@ -221,3 +221,4 @@ Each of these fixed something a run turned up.
 | 2026-12-11 | 43b80b0 | `.agents/` protected, the agy policy, the hook relay and its judge, and agentsh build `f04de696` pinned |
 | 2026-12-13 | 7239c63 | The agy ACP driver, agy tokens on the dashboard, `agy-install`, `agy-login` and `agy-smoke`, the policy's home folder, the merge rule for guard findings, and where runs go |
 | 2026-12-14 | 80307bc | Layer labels on `open.md`'s rows, the agy driver's progress, the bypass reviewer's findings on run b3336dfa, the README's fork list, the unpublished agentsh build on record, and a CLAUDE.md step to update this page at each merge |
+| 2026-12-14 | fd34290 | agy's hook order: the driver waits for the hook's verdict, stops a frozen relay's call by a deny deadline, caps the judge's command lines at 4,096 characters and matches them one at a time, and bounds the permission answer's wait; a push pattern that can't backtrack, in the template and the hub |

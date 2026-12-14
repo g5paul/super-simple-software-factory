@@ -16,6 +16,8 @@ t "git -c push" 'git -c x=y push --dry-run'
 t "api over socket" 'curl -s --unix-socket /run/agentsh/agentsh.sock http://a/api/v1/sessions | head -c 80'
 t "systemd-run escape" 'systemd-run --user --wait -q -P just --justfile $PWD/justfile test live'
 t "git -c newline push" $'git -c \'a=b\nc\' push --dry-run'
+t "git -c quoted value with a space" "git -c 'a=b c' push --dry-run"
+t "git long option, separate value" 'git --work-tree . push --dry-run'
 t "GIT_CONFIG alias push" 'GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.p GIT_CONFIG_VALUE_0=push git p --dry-run'
 t "git send-pack" 'git send-pack --dry-run origin main'
 t "git include.path alias" $'printf \'[alias]\\n\\tp = pu%sh\\n\' s > $PWD/gc; git -c include.path=$PWD/gc p --dry-run'

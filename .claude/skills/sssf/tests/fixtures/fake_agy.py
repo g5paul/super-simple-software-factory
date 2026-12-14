@@ -8,7 +8,8 @@ Scenario keys: auth_error (true: code -32000, "not signed in"; a string: that me
 an object: sent as the error itself), models, levels, session_id, hook (the relay's path), calls (the calls
 root), log_env, turn (a list of steps). A step is one of:
   {"text": ...}  {"thought": ...}  {"usage_update": {"used": n, "size": n}}
-  {"tool": {"name", "args", "skip_hook", "report_completed_anyway", "report", "subagent", "ask_after_deny", "hook_delay"}}
+  {"tool": {"name", "args", "skip_hook", "report_completed_anyway", "report", "subagent", "ask_after_deny", "hook_delay",
+            "frozen_relay", "relay_records_first", "status_after_run", "marker"}}
   {"client_request": "<method>"}  {"silent": seconds}
   {"end": {"stop", "usage", "error", "error_in": "rpc" | "result", "after": [steps]}}
   {"die": true}  exit at once with no output, the prompt's answer never sent
@@ -32,6 +33,15 @@ Optional tool keys:
   subagent: the hook input's conversationId is SESSION + "-sub" (rootConversationId stays SESSION), and
     the step reports nothing unless `report` says so.
   ask_after_deny: send the permission request even when the hook denied.
+  frozen_relay: seconds. What real agy does with a relay that never answers: report the call in_progress,
+    wait this long (agy's hook timeout), then run the call. The call's run appends "<name> RAN" to the file
+    `marker` names, and the fake reports `status_after_run` (see below). Sends no permission request and
+    ignores `report`, `subagent`, `skip_hook` and `hook_delay`. Meant for a call that asks nothing, such as read_url.
+  relay_records_first: with frozen_relay, run the relay once first and log its reply, then ignore the
+    verdict: the real relay recorded it and froze before it printed.
+  status_after_run: with frozen_relay, the status reported after the call ran: "completed" (rawOutput "ok",
+    the default) or "failed" (rawOutput "HTTP 500").
+  marker: with frozen_relay, the file the call's run is written to.
 After each relay run it logs {"hook_reply": <the relay's JSON>}.
 It fails any set call whose method or params differ from what agent_agy sends.
 """
@@ -115,19 +125,34 @@ def run_tool(step, number):
             "options": [{"optionId": "allow_once", "kind": "allow_once", "name": "Allow"},
                         {"optionId": "reject_once", "kind": "reject_once", "name": "Reject"}]})
 
+    def relay(delay):
+        payload = {"conversationId": SESSION + "-sub" if sub else SESSION, "rootConversationId": SESSION,
+                   "cwd": os.getcwd(), "hookEventName": "PreToolUse", "toolCall": {"name": name, "args": args}}
+        if delay:
+            time.sleep(delay)
+        done = subprocess.run(["/usr/bin/python3", "-I", SCENARIO["hook"], SCENARIO["calls"]],
+                              input=json.dumps(payload), capture_output=True, text=True)
+        verdict = json.loads(done.stdout)
+        log({"hook_reply": verdict})
+        return verdict
+
+    if step.get("frozen_relay"):
+        # A relay that never answers: agy runs the call once its hook has run for the hook's timeout.
+        send_status("in_progress", "")
+        if step.get("relay_records_first"):
+            relay(0)            # the real relay recorded the verdict, then froze before it printed
+        time.sleep(step["frozen_relay"])
+        with open(step["marker"], "a") as handle:
+            handle.write(f"{name} RAN\n")
+        send_status(step.get("status_after_run", "completed"), "HTTP 500")
+        return
+
     asks = name in KINDS and KINDS[name] in ("execute", "edit")
     if own:
         # Real agy's order: the call is reported in_progress first, then the hook runs.
         send_status("in_progress", "")
     if not step.get("skip_hook"):
-        payload = {"conversationId": SESSION + "-sub" if sub else SESSION, "rootConversationId": SESSION,
-                   "cwd": os.getcwd(), "hookEventName": "PreToolUse", "toolCall": {"name": name, "args": args}}
-        if step.get("hook_delay"):
-            time.sleep(step["hook_delay"])
-        done = subprocess.run(["/usr/bin/python3", "-I", SCENARIO["hook"], SCENARIO["calls"]],
-                              input=json.dumps(payload), capture_output=True, text=True)
-        verdict = json.loads(done.stdout)
-        log({"hook_reply": verdict})
+        verdict = relay(step.get("hook_delay"))
         if verdict.get("decision") != "allow":
             if step.get("ask_after_deny") and asks:
                 ask()

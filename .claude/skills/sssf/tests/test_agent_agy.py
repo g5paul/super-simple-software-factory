@@ -12,7 +12,11 @@ tests through the relay are `host_only`, four twins add the record by calling th
 and run anywhere.
 
 The fake reports a call in_progress before it runs the relay, as real agy does, so the driver waits for the
-hook's verdict (agent_agy.VERDICT_WAIT). The tests that expect a miss patch the wait down to MISS_WAIT.
+hook's verdict (agent_agy.VERDICT_WAIT, six seconds' worth: agy_hook.GIVE_UP_SECONDS + 1, under the hook's
+timeout). The tests that expect a miss patch the wait down to MISS_WAIT. A call bound to a deny has a
+deadline too: it must be reported failed within the wait, or the driver stops agy (AgyDeniedCallNotEnded).
+The frozen-relay tests (the fake's `frozen_relay`) patch the three constants down together (short_clock);
+one B1 test runs at the real ones.
 
 No test runs a program named gh, and none reaches Google.
 
@@ -23,6 +27,7 @@ Run from the skill root:
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import os
 import shutil
@@ -38,14 +43,15 @@ import pytest
 SKILL = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SKILL / "templates" / "adws"))
 
-from adw_modules import (account, agent_agy, agents, agentsh_guard, agy_guard, guard_run, rules, secret_files,
-                         silence)
+from adw_modules import (account, agent_agy, agents, agentsh_guard, agy_guard, agy_hook, guard_run, rules,
+                         secret_files, silence)
 from adw_modules.data_types import AgentRequest, LocalGuard
 
 SHIPPED = SKILL / "templates" / "sssf.config.yaml"
 FAKE = SKILL / "tests" / "fixtures" / "fake_agy.py"
 SESSION = "sess-fake-1"
 MISS_WAIT = 0.2
+REAL_WAIT = agent_agy.VERDICT_WAIT      # read at import, before the autouse fixture patches it
 FOUR = {"GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"}
 
 
@@ -151,7 +157,7 @@ class World:
 
 @pytest.fixture(autouse=True)
 def short_verdict_wait(request, monkeypatch):
-    """Tests that expect no verdict wait MISS_WAIT, not twelve seconds. A host_only test's fake runs the
+    """Tests that expect no verdict wait MISS_WAIT, not six seconds. A host_only test's fake runs the
     real relay, so it keeps the real wait unless it patches its own."""
     if request.node.get_closest_marker("host_only") is None:
         monkeypatch.setattr(agent_agy, "VERDICT_WAIT", MISS_WAIT)
@@ -319,7 +325,7 @@ def test_a_tree_that_is_not_local(world, monkeypatch):
 
 def test_the_refusals_are_agentsh_refusals_so_the_run_ends_plainly():
     for error in (agent_agy.AgyNotInstalled, agent_agy.AgyNotSignedIn, agent_agy.AgyHookMissed,
-                  agent_agy.AgyDeniedCallRan):
+                  agent_agy.AgyDeniedCallRan, agent_agy.AgyDeniedCallNotEnded):
         assert issubclass(error, agentsh_guard.AgentshRefused)
     assert issubclass(agent_agy.AgyQuotaStop, account.RateLimitStop)
 
@@ -493,6 +499,12 @@ def talk():
     call.server, call.on_event, call.result = Stub(), sent.append, SimpleNamespace()
     call.request = SimpleNamespace(agent_name="builder")
     call.records, call.bound, call.unmatched, call.tools = [], set(), [], {}
+    call.read_at = time.monotonic()
+    call.lock = threading.Lock()
+    call.deadlines = {}
+    call.deny_expired = None
+    call.stopped = stopped = []
+    call.process = SimpleNamespace(stop_tree=lambda: stopped.append(1))
     return call, sent
 
 
@@ -1054,7 +1066,7 @@ def test_a_denied_record_that_arrives_late_still_stops_a_completed_call(monkeypa
 def test_a_miss_is_raised_after_the_wait_not_before(monkeypatch, status):
     monkeypatch.setattr(agent_agy, "VERDICT_WAIT", 0.3)
     call, _ = talk()
-    start = time.monotonic()
+    start = call.read_at = time.monotonic()
     with pytest.raises(agent_agy.AgyHookMissed):
         call._tool(upd("a", status, "run_command", run_command("x")))
     assert 0.3 <= time.monotonic() - start < 3
@@ -1078,7 +1090,7 @@ def test_a_record_with_other_args_does_not_end_the_wait(monkeypatch):
     monkeypatch.setattr(agent_agy, "VERDICT_WAIT", 0.3)
     call, _ = talk()
     timer = later(0.1, lambda: call.server.items.append(rec("hook", "run_command", run_command("other"))))
-    start = time.monotonic()
+    start = call.read_at = time.monotonic()
     with pytest.raises(agent_agy.AgyHookMissed):
         call._tool(upd("a", "in_progress", "run_command", run_command("x")))
     timer.join()
@@ -1169,3 +1181,224 @@ def test_a_denied_call_reported_in_progress_first_is_refused_once(world):
     assert world.tally.total == 1
     assert len(world.refused()) == 1
     assert [status for _, status in statuses(world)] == ["in_progress", "failed"]
+
+
+# ── a frozen relay: stop agy before it gives up on the hook ──────────────────
+# agy runs a call once its hook has run for agy_hook.HOOK_TIMEOUT. The fake's `frozen_relay` plays that.
+
+URL = {"Url": "https://example.com/"}
+
+
+def url_payload(world):
+    """The hook input for read_url, which the judge always denies."""
+    return json.dumps({"conversationId": SESSION, "rootConversationId": SESSION, "cwd": str(world.root),
+                       "hookEventName": "PreToolUse", "toolCall": {"name": "read_url", "args": URL}}).encode()
+
+
+def frozen(world, seconds, **flags):
+    return {"tool": {"name": "read_url", "args": URL, "frozen_relay": seconds,
+                     "marker": str(world.base / "ran.txt"), **flags}}
+
+
+def ran(world) -> str:
+    path = world.base / "ran.txt"
+    return path.read_text() if path.exists() else ""
+
+
+@pytest.fixture
+def short_clock(monkeypatch):
+    """The three constants patched down together, in order: GIVE_UP < VERDICT_WAIT < HOOK_TIMEOUT."""
+    monkeypatch.setattr(agy_hook, "GIVE_UP_SECONDS", 0.3)
+    monkeypatch.setattr(agent_agy, "VERDICT_WAIT", 0.5)
+    monkeypatch.setattr(agy_hook, "HOOK_TIMEOUT", 3)
+    return 3
+
+
+def test_b1_a_relay_frozen_before_the_judge_stops_before_agy_gives_up(world, monkeypatch):
+    monkeypatch.setattr(agent_agy, "VERDICT_WAIT", REAL_WAIT)
+    assert REAL_WAIT == agy_hook.GIVE_UP_SECONDS + 1 < agy_hook.HOOK_TIMEOUT
+    world.scenario([frozen(world, agy_hook.HOOK_TIMEOUT), {"text": "never"}])
+    start = time.monotonic()
+    with pytest.raises(agent_agy.AgyHookMissed):
+        world.run()
+    assert time.monotonic() - start < agy_hook.HOOK_TIMEOUT
+    assert ran(world) == ""
+
+
+def test_b2_a_deny_recorded_then_a_frozen_relay_stops_the_run(world, monkeypatch, short_clock):
+    answer_later(world, monkeypatch, url_payload(world), 0)
+    world.scenario([frozen(world, 3), {"text": "never"}])
+    start = time.monotonic()
+    with pytest.raises(agent_agy.AgyDeniedCallNotEnded, match="read_url") as caught:
+        world.run()
+    assert "may run" in str(caught.value)
+    assert time.monotonic() - start < 3
+    assert ran(world) == ""
+
+
+def test_b2_the_same_reported_failed_stops_the_run(world, monkeypatch, short_clock):
+    answer_later(world, monkeypatch, url_payload(world), 0)
+    world.scenario([frozen(world, 3, status_after_run="failed"), {"text": "never"}])
+    start = time.monotonic()
+    with pytest.raises(agent_agy.AgyDeniedCallNotEnded, match="read_url") as caught:
+        world.run()
+    assert "may run" in str(caught.value)
+    assert time.monotonic() - start < 3
+    assert ran(world) == ""
+
+
+@pytest.mark.host_only
+@pytest.mark.parametrize("after", ["completed", "failed"])
+def test_b2_through_the_relay_a_frozen_relay_stops_the_run(world, short_clock, after):
+    world.scenario([frozen(world, 3, relay_records_first=True, status_after_run=after), {"text": "never"}])
+    start = time.monotonic()
+    with pytest.raises(agent_agy.AgyRefused):
+        world.run()
+    assert time.monotonic() - start < 3
+    assert ran(world) == ""
+    replies = [m["hook_reply"] for m in world.log() if "hook_reply" in m]
+    assert len(replies) == 1 and replies[0]["decision"] == "deny"
+
+
+def test_a_call_queued_behind_a_slow_verdict_is_timed_from_its_arrival(world, monkeypatch):
+    monkeypatch.setattr(agent_agy, "VERDICT_WAIT", 1.0)
+    first = json.dumps({"conversationId": SESSION, "rootConversationId": SESSION, "cwd": str(world.root),
+                        "hookEventName": "PreToolUse",
+                        "toolCall": {"name": "read_file", "args": {"Path": "README.md"}}}).encode()
+    answer_later(world, monkeypatch, first, 0.8)
+    # read_file asks for nothing, so the fake goes on to the next step while the driver waits for the record.
+    world.scenario([{"tool": {"name": "read_file", "args": {"Path": "README.md"}, "skip_hook": True,
+                              "report": ["in_progress"]}},
+                    frozen(world, 1.6), {"text": "never"}])
+    with pytest.raises(agent_agy.AgyHookMissed, match="read_url"):
+        world.run()
+    assert ran(world) == ""
+
+
+def test_a_wait_counts_from_the_lines_arrival(monkeypatch):
+    monkeypatch.setattr(agent_agy, "VERDICT_WAIT", 0.3)
+    call, _ = talk()
+    call.read_at = time.monotonic() - 10
+    start = time.monotonic()
+    with pytest.raises(agent_agy.AgyHookMissed):
+        call._tool(upd("a", "in_progress", "run_command", run_command("x")))
+    assert time.monotonic() - start < 0.2
+    call, _ = talk()
+    call.read_at = time.monotonic() - 10
+    call.server.items = [rec("hook", "run_command", run_command("x"), False, "no")]
+    call._tool(upd("a", "in_progress", "run_command", run_command("x")))
+    deadline = time.monotonic() + 0.5
+    while not call.stopped and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert call.stopped == [1]
+    call.cancel_deadlines()
+
+
+def denied(call, name="x"):
+    call.server.items.append(rec("hook", "run_command", run_command(name), False, "no"))
+
+
+def test_a_denied_call_left_in_progress_stops_the_tree(monkeypatch):
+    monkeypatch.setattr(agent_agy, "VERDICT_WAIT", 0.3)
+    call, _ = talk()
+    denied(call)
+    call._tool(upd("a", "in_progress", "run_command", run_command("x")))
+    time.sleep(1)
+    assert call.stopped == [1]
+    assert call.deny_expired[0] == "run_command"
+    error = call.deny_error()
+    assert isinstance(error, agent_agy.AgyRefused)
+    assert all(text in str(error) for text in ("run_command", "CommandLine", "denied", "may run"))
+    call.cancel_deadlines()
+
+
+def test_a_denied_call_reported_failed_in_time_cancels_the_deadline(monkeypatch):
+    monkeypatch.setattr(agent_agy, "VERDICT_WAIT", 0.3)
+    call, sent = talk()
+    denied(call)
+    call._tool(upd("a", "in_progress", "run_command", run_command("x")))
+    call._tool(upd("a", "failed"))
+    time.sleep(0.7)
+    assert call.stopped == [] and call.deadlines == {}
+    assert [e["type"] for e in sent] == ["agy_refused", "agy_tool_result"] and sent[1]["refused"] is True
+    call.cancel_deadlines()
+
+
+def test_cancel_deadlines_stops_every_pending_one(monkeypatch):
+    monkeypatch.setattr(agent_agy, "VERDICT_WAIT", 0.3)
+    call, _ = talk()
+    denied(call, "x")
+    denied(call, "y")
+    call._tool(upd("a", "in_progress", "run_command", run_command("x")))
+    call._tool(upd("b", "in_progress", "run_command", run_command("y")))
+    assert len(call.deadlines) == 2
+    call.cancel_deadlines()
+    time.sleep(0.7)
+    assert call.stopped == [] and call.deadlines == {}
+
+
+def test_a_denied_call_that_changes_its_args_keeps_its_deadline(monkeypatch):
+    monkeypatch.setattr(agent_agy, "VERDICT_WAIT", 0.3)
+    call, _ = talk()
+    denied(call, "x")
+    call.server.items.append(rec("hook", "run_command", run_command("y")))
+    call._tool(upd("a", "in_progress", "run_command", run_command("x")))
+    call._tool(upd("a", "in_progress", "run_command", run_command("y")))
+    call._tool(upd("a", "failed"))
+    time.sleep(1)
+    assert call.stopped == [1]
+    call.cancel_deadlines()
+
+
+def test_an_allowed_call_has_no_deadline(monkeypatch):
+    monkeypatch.setattr(agent_agy, "VERDICT_WAIT", 0.3)
+    call, _ = talk()
+    call.server.items = [rec("hook", "run_command", run_command("x"))]
+    call._tool(upd("a", "in_progress", "run_command", run_command("x")))
+    assert call.deadlines == {}
+
+
+def test_the_message_cuts_the_arguments_to_200_characters():
+    call, _ = talk()
+    call.deny_expired = ("run_command", {"CommandLine": "x" * 1000}, "no" * 500)
+    assert len(str(call.deny_error())) < 700
+
+
+def test_a_denied_call_reported_completed_still_raises_denied_call_ran(monkeypatch):
+    monkeypatch.setattr(agent_agy, "VERDICT_WAIT", 0.3)
+    call, _ = talk()
+    denied(call)
+    call._tool(upd("a", "in_progress", "run_command", run_command("x")))
+    with pytest.raises(agent_agy.AgyDeniedCallRan):
+        call._tool(upd("a", "completed"))
+    call.cancel_deadlines()
+
+
+def test_an_ordinary_deny_reported_failed_does_not_trip_the_deadline(world, monkeypatch):
+    monkeypatch.setattr(agent_agy, "VERDICT_WAIT", 0.3)
+    answer_later(world, monkeypatch, url_payload(world), 0)
+    world.scenario([{"tool": {"name": "read_url", "args": URL, "skip_hook": True,
+                              "report": ["in_progress", "failed"]}},
+                    {"silent": 0.8}, {"text": "done"}])
+    assert world.run().text == "done"
+    assert len([e for e in world.events if e["type"] == "agy_refused"]) == 1
+    results = [e for e in world.events if e["type"] == "agy_tool_result"]
+    assert len(results) == 1 and results[0]["refused"] is True
+
+
+def test_a_denied_call_still_open_when_the_turn_ends_stops_the_run(world, monkeypatch, short_clock):
+    answer_later(world, monkeypatch, url_payload(world), 0)
+    world.scenario([{"tool": {"name": "read_url", "args": URL, "skip_hook": True, "report": ["in_progress"]}},
+                    end(after=[{"silent": 2}])])
+    start = time.monotonic()
+    with pytest.raises(agent_agy.AgyDeniedCallNotEnded):
+        world.run()
+    assert time.monotonic() - start < 2
+
+
+def test_the_module_refuses_to_load_when_the_wait_is_not_under_the_hooks_timeout(monkeypatch):
+    monkeypatch.setattr(agy_hook, "HOOK_TIMEOUT", agy_hook.GIVE_UP_SECONDS + 1)
+    spec = importlib.util.spec_from_file_location("adw_modules.agent_agy_check", agent_agy.__file__)
+    module = importlib.util.module_from_spec(spec)
+    with pytest.raises(ImportError, match="VERDICT_WAIT"):
+        spec.loader.exec_module(module)

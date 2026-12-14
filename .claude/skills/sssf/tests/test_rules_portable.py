@@ -27,7 +27,7 @@ sys.path.insert(0, str(SKILL / "templates" / "adws"))
 
 from adw_modules import agent_pi, repo_settings, rules, secret_files
 
-PUSH_PATTERN = r"\bgit\b(\s+-[cC]\s+\S+|\s+--?[\w-]+(=\S+)?)*\s+push\b"
+PUSH_PATTERN = r"\bgit\b(?:\s+(?:-[cC]\s+(?!-[\w-]+(?:=\S+)?\s)\S+|-[\w-]+(?:=\S+)?))*\s+push\b"
 
 # (label, pattern, command Python matches, snippet of the message's construct, min Python)
 CASES = [

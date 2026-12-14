@@ -130,6 +130,14 @@ class World:
         shutil.rmtree(self.base, ignore_errors=True)
 
 
+@pytest.fixture(autouse=True)
+def short_verdict_wait(request, monkeypatch):
+    """Tests that expect no verdict wait 0.2 s, not six. A host_only test's fake runs the real relay,
+    so it keeps the real wait."""
+    if request.node.get_closest_marker("host_only") is None:
+        monkeypatch.setattr(agent_agy, "VERDICT_WAIT", 0.2)
+
+
 @pytest.fixture
 def world(monkeypatch):
     made = World(monkeypatch)

@@ -16,6 +16,7 @@ Two shapes are assumed, because the spike recorded neither:
 grep, find and ls map to no agy tool, so an agy agent searches through run_command.
 
 A command is judged whole, because nothing in an `agy` command line is SSSF's wrapper (_command_refusal).
+A command line over MAX_COMMAND characters is denied before any rule's regex runs: a match holds the GIL, and a slow one would stop the driver's timers while agy's hook timeout runs.
 A path at or under /proc or /dev, or through a symlink to there, is denied as an unknown shape: it can
 name a different file in SSSF's process than in the agent's. A symlink swapped after the verdict is
 not caught here.
@@ -23,7 +24,8 @@ not caught here.
 Any process in the wrap can connect to a call's socket and ask the judge, so a record is not proof
 that agy made the call. The server serves at most MAX_CONNECTIONS at once, each for at most the
 relay's give-up time, and denies past that. A relay that fails makes agy go on without it; commands,
-writes and edits then still meet the permission-request judge (permission_option).
+writes and edits then still meet the permission-request judge (permission_option). That judge runs on the driver's main thread, so it waits
+at most PERMISSION_WAIT for the matcher's lock and answers Reject when a flood keeps it.
 
 agent_agy.py is the caller: it starts `agy acp`, serves each call's HookServer, binds every tool call agy
 reports to a hook record, and stops the run on one with no verdict.
@@ -70,6 +72,20 @@ PYTHON = "/usr/bin/python3"
 SUN_PATH_MAX = 107
 # Each connection can buffer MAX_BYTES, so the server holds at most this many at once.
 MAX_CONNECTIONS = 16
+# A command line longer than this is denied unjudged. A rule's regex runs in SSSF's process and holds
+# the GIL for the whole match, so a slow match stops the driver's timers while agy's hook timeout runs.
+# At this length the worst line found for the documented push pattern, "eval 'git" + " -git" * 817 + " '",
+# judges in 0.57 s on an idle machine. agents.py's stop-rule search after a deny uses the same cap.
+MAX_COMMAND = 4096
+# One command line is matched at a time. Sixteen connections matching at once would hold the GIL in turn
+# and leave the driver one of seventeen waiters, so its timers could run past agy's hook timeout; with
+# one matcher the driver's timers and its wait for a verdict (agent_agy._bind) get the GIL after each match.
+# The lock isn't fair, and the driver's main thread judges too, when it answers a permission request. So
+# permission_option takes the lock once for its whole answer, waits at most PERMISSION_WAIT for it, and
+# answers Reject unjudged when the judge is still busy: a flood on hook.sock can't keep the main thread
+# from agy's reports. The lock is re-entrant, because judge takes it again on that thread.
+_MATCHING = threading.RLock()
+PERMISSION_WAIT = 0.5
 _SAFE = re.compile(r"[A-Za-z0-9_./-]+")
 
 WRITE_PATH_KEY = "Path"             # assumed, by analogy with read_file's Path
@@ -201,6 +217,21 @@ def _no_shape(name) -> Verdict:
                           f"so it can't check them. Nothing ran. {_TAIL}")
 
 
+def _too_long() -> Verdict:
+    return Verdict(False, f"SSSF refused this run_command call: its command line is longer than SSSF judges "
+                          f"({MAX_COMMAND} characters). Nothing ran. To run something long, write it to a file "
+                          "with write_file and run that file. Don't send the same line again.")
+
+
+def busy_reason() -> str:
+    return ("SSSF rejected this permission request unjudged: its judge was busy with other "
+            f"calls for {PERMISSION_WAIT} s (a flood on the call's hook.sock looks like this). Nothing ran.")
+
+
+def _busy() -> Verdict:
+    return Verdict(False, busy_reason())
+
+
 def _fits(name: str, args: dict) -> bool:
     if name not in ARGS:
         return False
@@ -327,14 +358,17 @@ def judge(call, rules_: CallRules) -> Verdict:
         if not _fits(name, args):
             return _no_shape(name)
         if name == "run_command":
-            found = rules.breach(list(rules_.stop_rules or ()), args["CommandLine"])
-            if found:
-                return _stop_verdict(*found)
-            reason = _command_refusal(args["CommandLine"], rules_.refuse_rules)
-            if reason is None:
-                return Verdict(True)
-            repo_only = [r for r in rules_.refuse_rules if not (isinstance(r, dict) and r.get("builtin"))]
-            return Verdict(False, reason, builtin=_command_refusal(args["CommandLine"], repo_only) is None)
+            if len(args["CommandLine"]) > MAX_COMMAND:
+                return _too_long()
+            with _MATCHING:
+                found = rules.breach(list(rules_.stop_rules or ()), args["CommandLine"])
+                if found:
+                    return _stop_verdict(*found)
+                reason = _command_refusal(args["CommandLine"], rules_.refuse_rules)
+                if reason is None:
+                    return Verdict(True)
+                repo_only = [r for r in rules_.refuse_rules if not (isinstance(r, dict) and r.get("builtin"))]
+                return Verdict(False, reason, builtin=_command_refusal(args["CommandLine"], repo_only) is None)
         if name in ("read_file", "write_file", "edit_file"):
             if _per_process(args["Path" if name == "read_file" else WRITE_PATH_KEY], rules_.root):
                 return _no_shape(name)
@@ -356,7 +390,11 @@ def judge(call, rules_: CallRules) -> Verdict:
 
 
 def permission_option(params, rules_: CallRules) -> tuple[str, Verdict]:
-    """The option id to send for a `session/request_permission`, and the verdict behind it."""
+    """The option id to send for a `session/request_permission`, and the verdict behind it. The driver's
+    main thread calls this, so it waits at most PERMISSION_WAIT for the judge's lock and answers Reject
+    when it can't get it. Each held name is judged at most once."""
+    if not _MATCHING.acquire(timeout=PERMISSION_WAIT):
+        return REJECT_ONCE, _busy()
     try:
         call = params.get("toolCall") if isinstance(params, dict) else None
         kind = call.get("kind") if isinstance(call, dict) else None
@@ -368,14 +406,21 @@ def permission_option(params, rules_: CallRules) -> tuple[str, Verdict]:
             if not held:
                 verdict = _no_tool(KINDS[kind][0])
             else:
-                verdict = next((v for v in (judge({"name": n, "args": raw}, rules_) for n in held) if v.allow),
-                               judge({"name": held[0], "args": raw}, rules_))
+                verdict = None
+                for n in held:
+                    tried = judge({"name": n, "args": raw}, rules_)
+                    if verdict is None or tried.allow:
+                        verdict = tried
+                    if tried.allow:
+                        break
         options = params.get("options") if isinstance(params, dict) else None
         has_allow = isinstance(options, list) and any(
             isinstance(o, dict) and o.get("optionId") == ALLOW_ONCE for o in options)
         return (ALLOW_ONCE if verdict.allow and has_allow else REJECT_ONCE), verdict
     except Exception:
         return REJECT_ONCE, _no_shape("tool")
+    finally:
+        _MATCHING.release()
 
 
 # ── the server ───────────────────────────────────────────────────────────────

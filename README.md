@@ -20,12 +20,13 @@ This fork changed or added:
 - spend caps per call, run, repo and machine, and a stop before a usage window runs out;
 - a branch and worktree per run, several runs at once, and trials that race two rosters on one request;
 - the [operator session](docs/concepts.md#the-operator-session), the Claude Code session that launches and follows runs, in a container;
-- VM runs in an OpenShell microVM, or in a Vercel or E2B remote VM;
+- VM runs in an OpenShell microVM on your own machine, or in a Vercel or E2B remote VM. The engineer's projects all run in OpenShell; only this hub runs agents on the host;
 - rules each repo owns, checked on every shell command an agent runs;
-- agentsh, an opt-in second guard for runs on the host, described in [where a run runs](docs/concepts.md#where-a-run-runs);
-- the guard-change chain, which reviews every change to the guard code before it merges.
+- agentsh, an opt-in sandbox for runs on the host with `sandbox: none`, described in [where a run runs](docs/concepts.md#where-a-run-runs). It needs the fork's patched agentsh build, whose patches aren't published;
+- the guard-change chain, which reviews every change to the guard code, and a second, separate bypass review before each guard change merges;
+- a Google roster through Antigravity's `agy` CLI, still being built: [agy-driver.md](docs/designs/agy-driver.md) says where it stands.
 
-Every run behind these docs started on one engineer's machine, under WSL2 on Windows, in this hub and a few project repos. [projects.md](docs/projects.md) lists the public ones. agentsh is tested on Python repos and one TypeScript repo with Bun, with Claude Code and pi rosters, and SSSF pins a build of a patched agentsh fork whose patches aren't published yet. [open.md](docs/open.md) lists what's still open.
+Every run behind these docs started on one engineer's machine, under WSL2 on Windows, in this hub and a few project repos. [projects.md](docs/projects.md) lists the public ones. agentsh is tested on Python repos and one TypeScript repo with Bun, with Claude Code and pi rosters, and SSSF pins a build of a patched agentsh fork whose patches aren't published: the build exists only on that machine, so agentsh works only where it's installed. [open.md](docs/open.md) lists what's still open.
 
 [The fork's changelog](docs/fork.md) lists each change and links its design.
 

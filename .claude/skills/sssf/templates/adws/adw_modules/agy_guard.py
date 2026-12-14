@@ -73,7 +73,8 @@ SUN_PATH_MAX = 107
 MAX_CONNECTIONS = 16
 # A command line longer than this is denied unjudged. A rule's regex runs in SSSF's process and holds
 # the GIL for the whole match, so a slow match stops the driver's timers while agy's hook timeout runs.
-# At this length the worst line found for the documented push pattern judges in about 0.4 s.
+# At this length the worst line found for the documented push pattern, "eval 'git" + " -git" * 817 + " '",
+# judges in 0.57 s on an idle machine. agents.py's stop-rule search after a deny uses the same cap.
 MAX_COMMAND = 4096
 # One command line is matched at a time. Sixteen connections matching at once would hold the GIL in turn
 # and leave the driver one of seventeen waiters, so its timers could run past agy's hook timeout; with

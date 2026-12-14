@@ -3,6 +3,7 @@
 Covers: the 4096-character cap in agy_guard.judge (at the hook, at the permission request, and in the
 server's record), the documented push pattern against the old one on generated spellings, and the shipped
 docs holding the new pattern.
+The file also checks that the shipped push rules refuse and that config.md states the search after a deny is capped (run 76284b5c).
 
 The config is the one SSSF ships (templates/sssf.config.yaml), and the push rule is the template's
 repo.yaml (starter_push_rule). No socket is opened, so every test runs anywhere.
@@ -216,6 +217,29 @@ def test_no_shipped_file_holds_the_old_pattern():
         text = path.read_text()
         assert NEW in text, path
         assert OLD not in text, path
+
+
+def test_every_shipped_push_rule_refuses():
+    files = [SKILL / "references" / "config.md", SKILL / "templates" / "repo.yaml"]
+    custom = SKILL.parents[2] / "docs" / "guide" / "customize.md"
+    if custom.exists():
+        files.append(custom)
+    for path in files:
+        lines = path.read_text().splitlines()
+        found = [i for i, line in enumerate(lines) if "forbid:" in line and NEW in line.split("forbid:", 1)[1]]
+        assert found, path
+        for i in found:
+            assert lines[i + 1].lstrip("# ").strip() == "on_match: refuse", (path, i)
+
+
+def test_config_md_says_the_cap_bounds_the_search_after_a_deny():
+    config = (SKILL / "references" / "config.md").read_text()
+    assert "about 0.4 s" not in config
+    assert "up to 4 MB and the over-cap deny included" not in config
+    assert "0.57 s" in config and "`over_cap: true`" in config
+    guard = (SKILL / "templates" / "adws" / "adw_modules" / "agy_guard.py").read_text()
+    assert "about 0.4 s" not in guard and "0.57 s" in guard
+    assert len("eval 'git" + " -git" * 817 + " '") == agy_guard.MAX_COMMAND
 
 
 @pytest.mark.parametrize("mode", ["refuse", "stop"])

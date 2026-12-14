@@ -18,6 +18,7 @@ deadline too: it must be reported failed within the wait, or the driver stops ag
 The frozen-relay tests (the fake's `frozen_relay`) patch the three constants down together (short_clock);
 one B1 test runs at the real ones. The stalled-judge test runs the judge on a test thread through the
 server's `answer()`, at the short clock.
+The tests of the stop-rule search after a deny (run 76284b5c) call the forwarder directly, or add the denied line through the server's `answer()` while the fake is silent.
 
 No test runs a program named gh, and none reaches Google.
 
@@ -1271,6 +1272,129 @@ def test_a_command_that_stalls_the_judge_does_not_let_a_frozen_relays_read_run(w
     assert elapsed < 3
     thread.join(60)
     assert not thread.is_alive()
+
+
+# ── the stop-rule search after a deny (run 76284b5c) ──
+
+LONG = ("git -c " * 14043)[:98303] + "x"      # 98,302 characters: the bypass review's line
+
+
+def push_stop():
+    """The documented push pattern as a stop rule: the template's rule without `on_match: refuse`."""
+    return rules.AgentRule(rule="Never run `git push`.", forbid=list(starter_push_rule().forbid))
+
+
+def refused_event(line, reason="denied", counted=True):
+    return {"type": "agy_refused", "tool": "run_command", "args": {"CommandLine": line},
+            "reason": reason, "counted": counted}
+
+
+def push_forwarder(world):
+    world.request(enforced=[world.shell, push_stop()])     # sets world.enforced and world.tally
+    return world.forwarder()
+
+
+def test_refused_does_not_search_a_line_over_the_cap(world):
+    forward = push_forwarder(world)
+    start = time.monotonic()
+    forward(refused_event(LONG, agy_guard._too_long().reason))
+    assert time.monotonic() - start < 2
+    assert world.tally.total == 1
+    (row,) = world.refused()
+    assert row["refusals"] == 1 and row["over_cap"] is True and row["tool"] == "run_command"
+    assert "longer than SSSF judges" in row["rule"]
+    assert len(row["command"]) < 300
+
+
+@pytest.mark.parametrize("line", ["git push", "cd app && git push", "echo hi; git push origin main",
+                                  "echo hi\ngit push", "cat <<EOF | bash\ngit push\nEOF"])
+def test_refused_still_stops_on_a_stop_rule_match_under_the_cap(world, line):
+    forward = push_forwarder(world)
+    with pytest.raises(rules.RuleBreach):
+        forward(refused_event(line))
+    assert world.tally.total == 0
+    assert world.refused() == []
+
+
+def test_the_search_stops_exactly_at_the_cap(world):
+    line = "git push " + "a" * (agy_guard.MAX_COMMAND - 9)
+    assert len(line) == agy_guard.MAX_COMMAND
+    forward = push_forwarder(world)
+    with pytest.raises(rules.RuleBreach):
+        forward(refused_event(line))
+    forward = push_forwarder(world)
+    forward(refused_event(line + "a"))
+    assert world.tally.total == 1
+    (row,) = world.refused()
+    assert row["over_cap"] is True
+
+
+def test_a_row_for_a_line_under_the_cap_has_no_over_cap_key(world):
+    forward = push_forwarder(world)
+    forward(refused_event("echo hi"))
+    (row,) = world.refused()
+    assert "over_cap" not in row
+
+
+def test_three_refused_lines_over_the_cap_stop_the_run(world):
+    forward = push_forwarder(world)
+    lines = ["echo " + c * agy_guard.MAX_COMMAND for c in "abc"]
+    forward(refused_event(lines[0]))
+    forward(refused_event(lines[1]))
+    with pytest.raises(rules.RuleBreach) as caught:
+        forward(refused_event(lines[2]))
+    assert caught.value.refusals == 3 and not caught.value.builtin
+
+
+def test_an_uncounted_refusal_over_the_cap_is_traced_and_not_counted(world):
+    forward = push_forwarder(world)
+    start = time.monotonic()
+    for _ in range(4):
+        forward(refused_event(LONG, counted=False))
+    assert time.monotonic() - start < 2
+    assert world.tally.total == 0
+    rows = world.refused()
+    assert len(rows) == 4
+    assert all(r["refusals"] == 0 and r["over_cap"] is True for r in rows)
+
+
+def test_a_long_denied_line_does_not_let_a_frozen_relays_read_run(world, monkeypatch, short_clock):
+    kept = keep_servers(world, monkeypatch)
+    thread = judge_once_reported(world, kept, parent_payload(world, LONG), "started")
+    world.scenario([{"text": "started"}, {"silent": 0.5}, frozen(world, agy_hook.HOOK_TIMEOUT), {"text": "never"}])
+    with pytest.raises(agent_agy.AgyHookMissed, match="read_url"):
+        world.run(forward=True, enforced=[world.shell, push_stop()])
+    thread.join(5)
+    assert not thread.is_alive()
+    assert ran(world) == ""
+    assert world.tally.total == 1
+    (row,) = world.refused()
+    assert row["over_cap"] is True and row["tool"] == "run_command"
+
+
+def test_the_same_with_a_deny_already_recorded_for_the_read(world, monkeypatch, short_clock):
+    answer_later(world, monkeypatch, url_payload(world), 0)
+    kept = keep_servers(world, monkeypatch)
+    thread = judge_once_reported(world, kept, parent_payload(world, LONG), "started")
+    world.scenario([{"text": "started"}, {"silent": 0.5}, frozen(world, agy_hook.HOOK_TIMEOUT), {"text": "never"}])
+    with pytest.raises(agent_agy.AgyDeniedCallNotEnded, match="read_url"):
+        world.run(forward=True, enforced=[world.shell, push_stop()])
+    thread.join(5)
+    assert not thread.is_alive()
+    assert ran(world) == ""
+    assert world.tally.total == 2
+    rows = [r for r in world.refused() if r.get("over_cap")]
+    assert len(rows) == 1
+
+
+@pytest.mark.host_only
+def test_through_the_relay_a_long_denied_line_does_not_let_a_frozen_relays_read_run(world, short_clock):
+    world.scenario([hooked("run_command", {"CommandLine": LONG}), frozen(world, agy_hook.HOOK_TIMEOUT),
+                    {"text": "never"}])
+    with pytest.raises(agent_agy.AgyHookMissed):
+        world.run(forward=True, enforced=[world.shell, push_stop()])
+    assert ran(world) == ""
+    assert any(r.get("over_cap") for r in world.refused())
 
 
 def test_b2_a_deny_recorded_then_a_frozen_relay_stops_the_run(world, monkeypatch, short_clock):

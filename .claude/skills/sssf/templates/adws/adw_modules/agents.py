@@ -749,6 +749,8 @@ def _event_forwarder(run, phase: Phase, agent_name: str, interface, enforced: li
     The judge denies a stop rule's match before the command runs, and the driver raises that
     RuleBreach itself, without an `agy_refused` event. The two stop-rule checks here are the backstop,
     for a deny the judge made before its command check and for a request that carried no stop rules.
+    The check on a refused call searches only a line of at most agy_guard.MAX_COMMAND characters,
+    the lines the judge itself matches.
     On any other harness an `agy_` event counts for nothing.
 
     The rule reads cover only the event types of the harness `interface` runs
@@ -806,7 +808,9 @@ def _event_forwarder(run, phase: Phase, agent_name: str, interface, enforced: li
 
     def refused(event: dict) -> None:
         """A call agy's judge refused, from a driver-built event (agent_agy never forwards a raw line).
-        Counts unless it was the built-in secret-file rule; three counted ones stop the run."""
+        Counts unless it was the built-in secret-file rule; three counted ones stop the run.
+        A `run_command` line over agy_guard.MAX_COMMAND characters is not searched by the stop rules:
+        it is counted like any other deny, and its trace row has `over_cap` true."""
         nonlocal refusals
         reason = str(event.get("reason") or "")
         args = event.get("args") if isinstance(event.get("args"), dict) else {}
@@ -814,7 +818,10 @@ def _event_forwarder(run, phase: Phase, agent_name: str, interface, enforced: li
         command = agent_agy.label(tool, args)
         counted = bool(event.get("counted"))
         line = args.get("CommandLine") if tool == "run_command" else None
-        if isinstance(line, str):
+        # A line over the judge's cap was denied before any rule ran. It isn't searched here either: a
+        # search holds the GIL, and a slow one on a long line stalls the driver past agy's hook timeout.
+        over_cap = isinstance(line, str) and len(line) > agy_guard.MAX_COMMAND
+        if isinstance(line, str) and not over_cap:
             # A stop rule stops the run on a match, refused or not: the attempt is the breach.
             found = rules.breach([r for r in enforced if getattr(r, "on_match", "") != "refuse"], line)
             if found:
@@ -824,7 +831,8 @@ def _event_forwarder(run, phase: Phase, agent_name: str, interface, enforced: li
         run.tracer.event(EventRecord(adw_id=run.adw_id, phase_id=phase.phase_id,
                                      type="log", name="rule_refused",
                                      payload={"agent": agent_name, "rule": reason, "pattern": "",
-                                              "command": command, "refusals": refusals, "tool": tool}))
+                                              "command": command, "refusals": refusals, "tool": tool,
+                                              **({"over_cap": True} if over_cap else {})}))
         run.console.advise(f"refused {agent_name}: `{command[:200]}` ({reason[:200]})")
         if counted and refusals >= rules.MAX_REFUSALS:
             raise rules.RuleBreach(agent_name, rules.AgentRule(rule=reason), "", command,

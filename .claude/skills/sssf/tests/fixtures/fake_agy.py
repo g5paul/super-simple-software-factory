@@ -11,6 +11,8 @@ root), log_env, turn (a list of steps). A step is one of:
   {"tool": {"name", "args", "skip_hook", "report_completed_anyway", "report", "subagent", "ask_after_deny", "hook_delay",
             "frozen_relay", "relay_records_first", "status_after_run", "marker"}}
   {"client_request": "<method>"}  {"silent": seconds}
+  {"ask_open": <rawInput>}  sends a permission request of kind `execute` with that rawInput and goes on
+    without reading the answer, so the next step runs while the request is open
   {"end": {"stop", "usage", "error", "error_in": "rpc" | "result", "after": [steps]}}
   {"die": true}  exit at once with no output, the prompt's answer never sent
 "after" in an end step: steps run after the prompt's answer is sent (silent and tool are enough).
@@ -201,6 +203,14 @@ def run_steps(steps, prompt_id):
         elif "tool" in step:
             count += 1
             run_tool(step["tool"], count)
+        elif "ask_open" in step:
+            # A permission request the fake doesn't wait on: the next step starts while it is open.
+            _ids[0] += 1
+            send({"id": _ids[0], "method": "session/request_permission", "params": {
+                "sessionId": SESSION,
+                "toolCall": {"toolCallId": "open-1", "kind": "execute", "rawInput": step["ask_open"]},
+                "options": [{"optionId": "allow_once", "kind": "allow_once", "name": "Allow"},
+                            {"optionId": "reject_once", "kind": "reject_once", "name": "Reject"}]}})
         elif "client_request" in step:
             ask_client(step["client_request"], {"sessionId": SESSION})
         elif "silent" in step:

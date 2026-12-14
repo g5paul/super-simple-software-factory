@@ -20,6 +20,8 @@ one B1 test runs at the real ones. The stalled-judge test runs the judge on a te
 server's `answer()`, at the short clock.
 The tests of the stop-rule search after a deny (run 76284b5c) call the forwarder directly, or add the denied line through the server's `answer()` while the fake is silent.
 
+The flood test (run 91601db7) keeps the judge busy from sixteen test threads through the server's `answer()`, and leaves a permission request open with the fake's `ask_open` step.
+
 No test runs a program named gh, and none reaches Google.
 
 Run from the skill root:
@@ -1574,3 +1576,79 @@ def test_the_module_refuses_to_load_when_the_wait_is_not_under_the_hooks_timeout
     module = importlib.util.module_from_spec(spec)
     with pytest.raises(ImportError, match="VERDICT_WAIT"):
         spec.loader.exec_module(module)
+
+
+# ── a flood on the judge while a permission request is open (run 91601db7) ──
+
+FLOOD_LINE = "eval 'git" + " -git" * 817 + " '"
+
+
+def flood(world, kept, count=16):
+    """`count` threads that wait for the run's server, then call its answer() with the worst-case line
+    until the returned end() is called. end() empties the server's refuse rules in place, so the queued
+    judges finish at once, then joins the threads."""
+    stop = threading.Event()
+    payload = parent_payload(world, FLOOD_LINE)
+
+    def work():
+        while not kept and not stop.is_set():
+            time.sleep(0.01)
+        while not stop.is_set():
+            kept[0].answer(payload)
+
+    threads = [threading.Thread(target=work, daemon=True) for _ in range(count)]
+    for thread in threads:
+        thread.start()
+
+    def end():
+        stop.set()
+        if kept:
+            kept[0].rules.refuse_rules.clear()
+        for thread in threads:
+            thread.join(30)
+        assert not any(thread.is_alive() for thread in threads)
+
+    return end
+
+
+def test_a_flood_with_a_permission_request_open_does_not_let_a_frozen_relays_read_run(world, monkeypatch, short_clock):
+    kept = keep_servers(world, monkeypatch)
+    end_flood = flood(world, kept)
+    world.scenario([{"silent": 1.5}, {"ask_open": {"CommandLine": "echo hi"}}, frozen(world, 6), {"text": "never"}])
+    try:
+        with pytest.raises(agent_agy.AgyRefused):
+            world.run(enforced=[world.shell, starter_push_rule()])
+    finally:
+        end_flood()
+    assert ran(world) == ""
+    asked_ = [r for r in kept[0].records() if r.source == "permission"]
+    assert len(asked_) == 1 and asked_[0].args == {"CommandLine": "echo hi"}
+
+
+def test_queued_busy_rejects_paired_with_uncounted_hook_denies_still_stop_the_run(world, monkeypatch, short_clock):
+    """A busy Reject judged nothing, so an earlier hook deny of the same args (an uncounted secret-file
+    deny) must not absorb it: three of them stop the run before a frozen relay's read runs."""
+    kept = keep_servers(world, monkeypatch)
+    payload = parent_payload(world, "cat .env")
+    ends = []
+
+    def deny_then_flood():
+        while not kept:
+            time.sleep(0.01)
+        for _ in range(8):                      # the denies are recorded before the flood starts
+            kept[0].answer(payload)
+        ends.append(flood(world, kept))
+
+    denier = threading.Thread(target=deny_then_flood, daemon=True)
+    denier.start()
+    world.scenario([{"silent": 1.5}] + [{"ask_open": {"CommandLine": "cat .env"}} for _ in range(8)]
+                   + [frozen(world, short_clock), {"text": "never"}])
+    try:
+        with pytest.raises(rules.RuleBreach) as caught:
+            world.run(forward=True, enforced=[world.shell, starter_push_rule()])
+        assert caught.value.refusals == 3 and not caught.value.builtin
+    finally:
+        denier.join(30)
+        for end_flood in ends:
+            end_flood()
+    assert ran(world) == ""

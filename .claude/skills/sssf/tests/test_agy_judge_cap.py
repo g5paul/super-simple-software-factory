@@ -3,6 +3,7 @@
 Covers: the 4096-character cap in agy_guard.judge (at the hook, at the permission request, and in the
 server's record), the documented push pattern against the old one on generated spellings, and the shipped
 docs holding the new pattern.
+The file also covers the permission answer's bounded wait for the judge's lock (run 91601db7).
 The file also checks that the shipped push rules refuse and that config.md states the search after a deny is capped (run 76284b5c).
 
 The config is the one SSSF ships (templates/sssf.config.yaml), and the push rule is the template's
@@ -30,7 +31,7 @@ sys.path.insert(0, str(SKILL / "tests"))
 
 from adw_modules import agy_guard, agy_hook, rules, secret_files
 from adw_modules.agy_guard import CallRules
-from test_agy_guard import World, asked, hook_input, judged, make_server
+from test_agy_guard import SESSION, World, asked, hook_input, judged, make_server
 from test_rules import starter_push_rule
 
 OLD = r"\bgit\b(\s+-[cC]\s+\S+|\s+--?[\w-]+(=\S+)?)*\s+push\b"
@@ -246,3 +247,174 @@ def test_config_md_says_the_cap_bounds_the_search_after_a_deny():
 def test_the_new_pattern_is_portable(mode):
     assert rules._python_only(NEW) is None
     rules.AgentRule(rule="x", forbid=[NEW], on_match=mode)
+
+
+# ── the permission answer behind the judge's lock (run 91601db7) ──
+
+FLOOD_LINE = "eval 'git" + " -git" * 817 + " '"      # 4,096 characters: 0.57 s to judge
+ECHO = {"toolCall": {"kind": "execute", "rawInput": {"CommandLine": "echo hi"}},
+        "options": [{"optionId": "allow_once"}, {"optionId": "reject_once"}]}
+
+
+def flooding(server, refuse, count=16):
+    """`count` threads that call the server's own answer() with the worst-case line until end() is
+    called: what sixteen connections' _serve threads do, with no socket. end() empties `refuse` in
+    place first, so the judges still queued finish at once, then joins the threads."""
+    stop = threading.Event()
+    payload = hook_input(args={"CommandLine": FLOOD_LINE})
+
+    def work():
+        while not stop.is_set():
+            server.answer(payload)
+
+    threads = [threading.Thread(target=work, daemon=True) for _ in range(count)]
+    for thread in threads:
+        thread.start()
+
+    def end():
+        stop.set()
+        refuse.clear()
+        for thread in threads:
+            thread.join(30)
+        assert not any(thread.is_alive() for thread in threads)
+
+    return end
+
+
+def test_a_flood_does_not_hold_the_permission_answer(capped, tmp_path):
+    server = make_server(capped, tmp_path)
+    end = flooding(server, capped.refuse)
+    took = []
+    try:
+        time.sleep(1.5)
+        for _ in range(2):
+            start = time.monotonic()
+            option = server.permission(ECHO)
+            took.append(time.monotonic() - start)
+            assert option in (agy_guard.REJECT_ONCE, agy_guard.ALLOW_ONCE)
+    finally:
+        end()
+    assert all(t < 2 for t in took), took
+    for record in server.records():
+        if record.source == "permission" and not record.allow:
+            assert "judge was busy" in record.reason
+            assert record.builtin is False and record.stop is None
+
+
+def test_a_held_lock_rejects_within_the_wait_and_a_free_one_allows(capped):
+    held, release = threading.Event(), threading.Event()
+
+    def hold():
+        with agy_guard._MATCHING:
+            held.set()
+            release.wait(30)
+
+    holder = threading.Thread(target=hold, daemon=True)
+    holder.start()
+    assert held.wait(5)
+    out = []
+
+    def ask():
+        start = time.monotonic()
+        out.append((asked(capped, "execute", {"CommandLine": "echo hi"}), time.monotonic() - start))
+
+    try:
+        caller = threading.Thread(target=ask, daemon=True)
+        caller.start()
+        caller.join(5)
+        assert not caller.is_alive(), "permission_option never returned"
+    finally:
+        release.set()
+        holder.join(10)
+    (option, verdict), took = out[0]
+    assert option == agy_guard.REJECT_ONCE and "judge was busy" in verdict.reason
+    assert 0.8 * agy_guard.PERMISSION_WAIT <= took < 2
+    assert asked(capped, "execute", {"CommandLine": "echo hi"})[0] == agy_guard.ALLOW_ONCE
+
+
+def test_permission_option_judges_each_held_name_once(capped, monkeypatch):
+    names = []
+    real = agy_guard.judge
+
+    def counting(call, rules_):
+        names.append(call["name"])
+        return real(call, rules_)
+
+    monkeypatch.setattr(agy_guard, "judge", counting)
+
+    def seen(kind, raw):
+        names.clear()
+        option, verdict = asked(capped, kind, raw)
+        return list(names), option, verdict
+
+    got, option, _ = seen("execute", {"CommandLine": "cat .env"})
+    assert got == ["run_command"] and option == agy_guard.REJECT_ONCE
+    got, option, _ = seen("execute", {"CommandLine": "ls"})
+    assert got == ["run_command"] and option == agy_guard.ALLOW_ONCE
+    got, option, verdict = seen("edit", {"Path": ".claude/x"})
+    assert got == ["write_file", "edit_file"] and option == agy_guard.REJECT_ONCE
+    assert "write_file" in verdict.reason
+    got, option, _ = seen("edit", {"Path": "src/a.py"})
+    assert got == ["write_file"] and option == agy_guard.ALLOW_ONCE
+
+
+def test_the_permission_wait_is_short_against_the_hooks_timeout():
+    from adw_modules import agent_agy
+    assert 0 < agy_guard.PERMISSION_WAIT <= 1
+    assert agy_guard.PERMISSION_WAIT + agent_agy.VERDICT_WAIT < agy_hook.HOOK_TIMEOUT
+
+
+def test_the_docs_say_what_the_permission_answer_does_under_a_flood():
+    config = (SKILL / "references" / "config.md").read_text()
+    assert "gives the driver the GIL after each match" not in config
+    [limits] = [l for l in config.splitlines() if l.startswith("- **Known limits.**") and "hook timeout" in l]
+    assert "answers Reject" in limits and "0.5 s" in limits
+    guard = (SKILL / "templates" / "adws" / "adw_modules" / "agy_guard.py").read_text()
+    assert "the driver gets the GIL after each match" not in guard
+    above = guard.split("_MATCHING = ")[0].rsplit("\n\n", 1)[-1]
+    assert "PERMISSION_WAIT" in above
+    design = SKILL.parents[2] / "docs" / "designs" / "agy-driver.md"
+    if design.exists():
+        assert "run 91601db7" in design.read_text()
+
+
+CLIENT = '''
+import socket, sys, threading
+raw = sys.stdin.buffer.read()
+def loop():
+    while True:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
+            try:
+                c.connect(sys.argv[1]); c.sendall(raw); c.shutdown(socket.SHUT_WR)
+                while c.recv(65536):
+                    pass
+            except OSError:
+                pass
+for _ in range(16):
+    threading.Thread(target=loop, daemon=True).start()
+threading.Event().wait()
+'''
+
+
+# host_only: the clients connect to a Unix socket, and agentsh refuses the connect.
+@pytest.mark.host_only
+def test_through_real_connections_a_flood_does_not_hold_the_permission_answer(capped):
+    import shutil
+    import subprocess
+    import tempfile
+    folder = tempfile.mkdtemp(dir="/tmp")
+    server = agy_guard.HookServer(str(Path(folder) / "calls"), SESSION, capped.rules).start()
+    child = subprocess.Popen([sys.executable, "-c", CLIENT, server.path], stdin=subprocess.PIPE)
+    try:
+        child.stdin.write(hook_input(args={"CommandLine": FLOOD_LINE}))
+        child.stdin.close()
+        time.sleep(1.5)
+        start = time.monotonic()
+        server.permission(ECHO)
+        assert time.monotonic() - start < 2
+    finally:
+        child.kill()
+        child.wait()
+        capped.refuse.clear()
+        server.close()
+        shutil.rmtree(folder, ignore_errors=True)

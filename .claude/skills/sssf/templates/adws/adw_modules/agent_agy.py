@@ -474,6 +474,8 @@ class _Call:
         method, params = message.get("method"), message.get("params")
         if method == "session/request_permission" and self.server is not None and isinstance(params, dict):
             option = self.server.permission(params)
+            if self.server.records()[-1].reason == agy_guard.busy_reason():
+                self.records_check()    # a busy Reject is counted now, so queued ones reach the stop in turn
             self.send({"id": message["id"], "result": {"outcome": {"outcome": "selected", "optionId": option}}})
         else:
             self.send({"id": message["id"], "error": {"code": -32601,
@@ -639,8 +641,11 @@ class _Call:
             if record.source == "hook":
                 self.unmatched.append(record)
             elif record.source == "permission":
-                paired = next((u for u in self.unmatched if u.name in agy_guard.KINDS.get(record.name, ())
-                               and u.args == record.args), None)
+                # A busy Reject judged nothing, so it is its own refusal: an earlier hook deny of the same
+                # args must not absorb it, or queued busy rejects would never reach the three-refusal stop.
+                paired = None if record.reason == agy_guard.busy_reason() else next(
+                    (u for u in self.unmatched if u.name in agy_guard.KINDS.get(record.name, ())
+                     and u.args == record.args), None)
                 if paired is not None:
                     self.unmatched.remove(paired)
                     continue

@@ -11,6 +11,9 @@ A stop record read late (when agy's output ends, or after the prompt's answer) s
 tests through the relay are `host_only`, four twins add the record by calling the server's own answer()
 and run anywhere.
 
+The fake reports a call in_progress before it runs the relay, as real agy does, so the driver waits for the
+hook's verdict (agent_agy.VERDICT_WAIT). The tests that expect a miss patch the wait down to MISS_WAIT.
+
 No test runs a program named gh, and none reaches Google.
 
 Run from the skill root:
@@ -25,6 +28,8 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -40,6 +45,7 @@ from adw_modules.data_types import AgentRequest, LocalGuard
 SHIPPED = SKILL / "templates" / "sssf.config.yaml"
 FAKE = SKILL / "tests" / "fixtures" / "fake_agy.py"
 SESSION = "sess-fake-1"
+MISS_WAIT = 0.2
 FOUR = {"GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"}
 
 
@@ -141,6 +147,14 @@ class World:
 
     def close(self) -> None:
         shutil.rmtree(self.base, ignore_errors=True)
+
+
+@pytest.fixture(autouse=True)
+def short_verdict_wait(request, monkeypatch):
+    """Tests that expect no verdict wait MISS_WAIT, not twelve seconds. A host_only test's fake runs the
+    real relay, so it keeps the real wait unless it patches its own."""
+    if request.node.get_closest_marker("host_only") is None:
+        monkeypatch.setattr(agent_agy, "VERDICT_WAIT", MISS_WAIT)
 
 
 @pytest.fixture
@@ -374,7 +388,7 @@ def test_the_fake_goes_silent(world):
 # ── permission requests, which need no relay ─────────────────────────────────
 
 def test_a_permission_request_the_judge_allows_then_a_missing_verdict(world):
-    world.scenario([cmd("echo hi")])
+    world.scenario([cmd("echo hi", report=["pending", "in_progress", "completed"])])
     with pytest.raises(agent_agy.AgyHookMissed, match="run_command"):
         world.run()
     answers = [m for m in world.log() if m.get("result", {}).get("outcome")]
@@ -554,7 +568,7 @@ def test_agent_agy_imports_only_guard_modules_and_its_wiring():
     found = {n.names[0].name if False else a.name for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)
              and n.level == 1 and n.module is None for a in n.names}
     found |= {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.level == 1 and n.module}
-    guard = {"rules", "agentsh_guard", "agy_guard", "guard_env", "guard_run", "guard_types"}
+    guard = {"rules", "agentsh_guard", "agy_guard", "agy_hook", "guard_env", "guard_run", "guard_types"}
     assert found <= guard | {"account", "session_files", "silence"}, found
 
 
@@ -823,7 +837,8 @@ def test_the_forwarders_check_is_the_backstop_when_the_request_has_no_stop_rules
 
 
 @pytest.mark.host_only
-def test_a_call_reported_completed_twice_with_one_record_stops_the_run(world):
+def test_a_call_reported_completed_twice_with_one_record_stops_the_run(world, monkeypatch):
+    monkeypatch.setattr(agent_agy, "VERDICT_WAIT", MISS_WAIT)
     world.scenario([hooked("run_command", {"CommandLine": "echo hi"},
                            report=["pending", "in_progress", "completed", "completed"])])
     with pytest.raises(agent_agy.AgyHookMissed):
@@ -864,6 +879,25 @@ def keep_servers(world, monkeypatch, on_close=None):
 
     monkeypatch.setattr(agy_guard, "HookServer", Kept)
     return kept
+
+
+def answer_later(world, monkeypatch, payload: bytes, after: float):
+    """Patch HookServer with a subclass whose start() also arms a timer that calls answer(payload):
+    the record a relay would make, added `after` seconds into the call, with no socket."""
+    real = agy_guard.HookServer
+    timers = []
+
+    class Later(real):
+        def start(self):
+            result = super().start()
+            timer = threading.Timer(after, lambda: self.answer(payload))
+            timer.daemon = True
+            timers.append(timer)
+            timer.start()
+            return result
+
+    monkeypatch.setattr(agy_guard, "HookServer", Later)
+    return timers
 
 
 @pytest.mark.host_only
@@ -954,3 +988,184 @@ def test_a_stop_record_read_late_wins_over_an_ordinary_error(world, monkeypatch)
     with pytest.raises(rules.RuleBreach) as caught:
         world.run(forward=True, enforced=STOP_ONLY)
     assert isinstance(caught.value.__cause__, RuntimeError) and "boom" in str(caught.value.__cause__)
+
+
+# ── the wait for the hook's verdict ──────────────────────────────────────────
+# Real agy reports a call in_progress about 20 ms before it runs the hook, so _bind waits for the record.
+
+def later(delay, fn):
+    timer = threading.Timer(delay, fn)
+    timer.daemon = True
+    timer.start()
+    return timer
+
+
+def run_command(command):
+    return {"CommandLine": command}
+
+
+def test_a_call_in_progress_waits_for_its_record(monkeypatch):
+    monkeypatch.setattr(agent_agy, "VERDICT_WAIT", 10)
+    call, sent = talk()
+    timer = later(0.1, lambda: call.server.items.append(rec("hook", "run_command", run_command("x"))))
+    call._tool(upd("a", "in_progress", "run_command", run_command("x")))
+    timer.join()
+    assert call.bound == {0}
+    assert [m["type"] for m in sent] == ["agy_tool_call"]
+    call._tool(upd("a", "completed"))
+    results = [m for m in sent if m["type"] == "agy_tool_result"]
+    assert len(results) == 1 and results[0]["refused"] is False
+
+
+def test_two_calls_in_progress_each_bind_their_own_record(monkeypatch):
+    monkeypatch.setattr(agent_agy, "VERDICT_WAIT", 10)
+    call, sent = talk()
+    timers = [later(0.1, lambda: call.server.items.append(rec("hook", "run_command", run_command("b")))),
+              later(0.2, lambda: call.server.items.append(rec("hook", "run_command", run_command("a"))))]
+    call._tool(upd("a", "in_progress", "run_command", run_command("a")))
+    call._tool(upd("b", "in_progress", "run_command", run_command("b")))
+    for timer in timers:
+        timer.join()
+    assert call.bound == {0, 1}
+    assert call.tools["str:a"]["record"].args == run_command("a")
+    assert call.tools["str:b"]["record"].args == run_command("b")
+
+
+def test_a_finished_call_waits_for_its_record(monkeypatch):
+    monkeypatch.setattr(agent_agy, "VERDICT_WAIT", 10)
+    call, sent = talk()
+    timer = later(0.1, lambda: call.server.items.append(rec("hook", "run_command", run_command("x"))))
+    call._tool(upd("a", "completed", "run_command", run_command("x")))
+    timer.join()
+    assert [m["type"] for m in sent] == ["agy_tool_call", "agy_tool_result"]
+
+
+def test_a_denied_record_that_arrives_late_still_stops_a_completed_call(monkeypatch):
+    monkeypatch.setattr(agent_agy, "VERDICT_WAIT", 10)
+    call, sent = talk()
+    timer = later(0.1, lambda: call.server.items.append(
+        rec("hook", "run_command", run_command("x"), allow=False, reason="no")))
+    with pytest.raises(agent_agy.AgyDeniedCallRan):
+        call._tool(upd("a", "completed", "run_command", run_command("x")))
+    timer.join()
+
+
+@pytest.mark.parametrize("status", ["in_progress", "completed", "failed"])
+def test_a_miss_is_raised_after_the_wait_not_before(monkeypatch, status):
+    monkeypatch.setattr(agent_agy, "VERDICT_WAIT", 0.3)
+    call, _ = talk()
+    start = time.monotonic()
+    with pytest.raises(agent_agy.AgyHookMissed):
+        call._tool(upd("a", status, "run_command", run_command("x")))
+    assert 0.3 <= time.monotonic() - start < 3
+
+
+def test_a_stop_record_ends_the_wait_at_once(monkeypatch):
+    monkeypatch.setattr(agent_agy, "VERDICT_WAIT", 10)
+    call, sent = talk()
+    rule = rules.AgentRule(rule="no deploys", forbid=[r"\bdeploy\b"])
+    timer = later(0.1, lambda: call.server.items.append(
+        rec("hook", "run_command", run_command("deploy prod"), allow=False, stop=(rule, r"\bdeploy\b"))))
+    start = time.monotonic()
+    with pytest.raises(rules.RuleBreach):
+        call._tool(upd("a", "in_progress", "run_command", run_command("echo hi")))
+    timer.join()
+    assert time.monotonic() - start < 3
+    assert not [m for m in sent if m["type"] == "agy_refused"]
+
+
+def test_a_record_with_other_args_does_not_end_the_wait(monkeypatch):
+    monkeypatch.setattr(agent_agy, "VERDICT_WAIT", 0.3)
+    call, _ = talk()
+    timer = later(0.1, lambda: call.server.items.append(rec("hook", "run_command", run_command("other"))))
+    start = time.monotonic()
+    with pytest.raises(agent_agy.AgyHookMissed):
+        call._tool(upd("a", "in_progress", "run_command", run_command("x")))
+    timer.join()
+    assert time.monotonic() - start >= 0.3
+    assert call.bound == set()
+
+
+def statuses(world, tid="tool-1"):
+    """The statuses the fake reported for one call, from the raw output, in order, with the first's kind."""
+    lines = [json.loads(line) for line in (world.data / "sessions" / "adw1" / "builder" / "raw_output.jsonl").read_text().splitlines()]
+    found = []
+    for line in lines:
+        update = (line.get("params") or {}).get("update") or {}
+        if update.get("toolCallId") == tid and "status" in update:
+            found.append((update["sessionUpdate"], update["status"]))
+    return found
+
+
+def test_an_allowed_command_reported_in_progress_first_completes(world, monkeypatch):
+    monkeypatch.setattr(agent_agy, "VERDICT_WAIT", 10)
+    timers = answer_later(world, monkeypatch, parent_payload(world, "echo hi"), 0.3)
+    world.scenario([cmd("echo hi"), {"text": "done"}])
+    result = world.run(forward=True)
+    assert result.text == "done"
+    assert any("run_command: echo hi" in name for name, _ in world.traced), world.traced
+    assert world.refused() == []
+    found = statuses(world)
+    assert found[0] == ("tool_call", "in_progress")
+    assert [status for _, status in found] == ["in_progress", "pending", "in_progress", "completed"]
+
+
+def test_a_skip_hook_step_misses_after_the_wait(world, monkeypatch):
+    monkeypatch.setattr(agent_agy, "VERDICT_WAIT", 0.5)
+    world.scenario([cmd("echo hi")])
+    start = time.monotonic()
+    with pytest.raises(agent_agy.AgyHookMissed, match="run_command") as caught:
+        world.run()
+    assert time.monotonic() - start >= 0.5
+    assert "in_progress" in str(caught.value)
+    assert not [m for m in world.log() if m.get("result", {}).get("outcome")]
+
+
+def test_a_relay_delayed_past_the_wait_misses(world, monkeypatch):
+    monkeypatch.setattr(agent_agy, "VERDICT_WAIT", 0.3)
+    world.scenario([hooked("run_command", {"CommandLine": "echo hi"}, hook_delay=5)])
+    with pytest.raises(agent_agy.AgyHookMissed):
+        world.run()
+    assert not [m for m in world.log() if "hook_reply" in m]
+
+
+@pytest.mark.host_only
+def test_an_allowed_command_completes_with_the_hook_after_in_progress(world):
+    world.scenario([hooked("run_command", {"CommandLine": "echo hi"}), {"text": "done"}])
+    result = world.run()
+    assert result.text == "done"
+    assert [e["type"] for e in world.events if e["type"] in ("agy_tool_call", "agy_tool_result")] == \
+        ["agy_tool_call", "agy_tool_result"]
+    replies = [m["hook_reply"] for m in world.log() if "hook_reply" in m]
+    assert len(replies) == 1 and replies[0]["decision"] == "allow"
+    assert [status for _, status in statuses(world)] == ["in_progress", "pending", "in_progress", "completed"]
+
+
+@pytest.mark.host_only
+def test_the_same_with_a_relay_half_a_second_late(world):
+    world.scenario([hooked("run_command", {"CommandLine": "echo hi"}, hook_delay=0.5), {"text": "done"}])
+    result = world.run()
+    assert result.text == "done"
+    replies = [m["hook_reply"] for m in world.log() if "hook_reply" in m]
+    assert len(replies) == 1 and replies[0]["decision"] == "allow"
+    assert [status for _, status in statuses(world)] == ["in_progress", "pending", "in_progress", "completed"]
+
+
+@pytest.mark.host_only
+def test_two_calls_in_one_turn_bind_their_own_records(world):
+    world.scenario([hooked("run_command", {"CommandLine": "echo one"}),
+                    hooked("run_command", {"CommandLine": "echo two"}), {"text": "done"}])
+    world.run()
+    calls = [e for e in world.events if e["type"] == "agy_tool_call"]
+    results = [e for e in world.events if e["type"] == "agy_tool_result"]
+    assert [c["args"]["CommandLine"] for c in calls] == ["echo one", "echo two"]
+    assert len(results) == 2 and not any(r["refused"] for r in results)
+
+
+@pytest.mark.host_only
+def test_a_denied_call_reported_in_progress_first_is_refused_once(world):
+    world.scenario([hooked("run_command", {"CommandLine": "rm -rf x"}), {"text": "done"}])
+    world.run(forward=True)
+    assert world.tally.total == 1
+    assert len(world.refused()) == 1
+    assert [status for _, status in statuses(world)] == ["in_progress", "failed"]

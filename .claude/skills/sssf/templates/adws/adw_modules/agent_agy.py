@@ -4,8 +4,9 @@ Starts `agy acp` under agentsh and talks ACP (JSON-RPC lines) over its stdin and
 one session per call. SSSF is the client. It serves no file or terminal method, answers each
 `session/request_permission` with the judge's verdict (agy_guard.HookServer.permission), and binds every
 tool call agy reports as running or finished (in_progress, completed, failed) to a record the hook's judge
-made. A call with no record stops the run (AgyHookMissed): the relay failed, and agy goes on without it
-when it does. A hook record binds to one tool run: a finished call reported again needs a record of its
+made. agy reports a call in_progress before it runs its hook, so the driver waits up to the hook's timeout
+(agy_hook.HOOK_TIMEOUT, plus a small margin) for the verdict. A call with no record by then stops the run
+(AgyHookMissed): the relay failed, and agy goes on without it when it does. A hook record binds to one tool run: a finished call reported again needs a record of its
 own. A record a stop rule made (Verdict.stop) ends the run with a rules.RuleBreach, raised in
 records_check before any agy_refused is sent. The records are also read when agy's output ends and once
 after the server closes, so a stop record read late still stops the run (it wins over an ordinary error;
@@ -34,7 +35,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import agentsh_guard, agy_guard, guard_env, guard_run, rules, session_files, silence
+from . import agentsh_guard, agy_guard, agy_hook, guard_env, guard_run, rules, session_files, silence
 from .account import RateLimitStop
 from .guard_types import AgentRequest, AgentResult
 
@@ -54,6 +55,10 @@ MODEL_OPTION = "model"
 LEVEL_OPTION = "thought_level"
 LEVELS = ("low", "medium", "high", "xhigh", "max")
 AUTH_SECONDS = 60
+# Real agy reports a call in_progress about 20 ms before it runs the PreToolUse hook, so the hook's
+# record can arrive after the report. _bind waits this long for it, looking every VERDICT_POLL seconds.
+VERDICT_WAIT = agy_hook.HOOK_TIMEOUT + 2
+VERDICT_POLL = 0.02
 EXIT_SECONDS = 5
 GH_SECONDS = 30
 KEY_PREFIXES = ("ANTHROPIC_", "OPENAI_", "GEMINI_", "GOOGLE_")
@@ -97,7 +102,8 @@ class AgyNotSignedIn(AgyRefused):
 
 class AgyHookMissed(AgyRefused):
     """A tool call agy reported as running or finished (in_progress, completed or failed) has no hook
-    verdict, or a finished call was reported again and no second record covers it."""
+    verdict, or a finished call was reported again and no second record covers it. The driver waited
+    VERDICT_WAIT seconds for the verdict first."""
 
 
 class AgyDeniedCallRan(AgyRefused):
@@ -511,15 +517,21 @@ class _Call:
                        "refused": record is None or not record.allow})
 
     def _bind(self, call_id: str, call: dict) -> None:
-        self.records_check()
         name, args = call["name"], call["args"] or {}
-        for index, record in enumerate(self.records):
-            if index not in self.bound and record.source == "hook" and record.name == name and record.args == args:
-                self.bound.add(index)
-                call["record"], call["bound"] = record, True
-                if record.allow:
-                    self.emit({"type": "agy_tool_call", "toolCallId": call_id.split(":", 1)[1], "toolName": name, "args": args})
-                return
+        deadline = time.monotonic() + VERDICT_WAIT
+        while True:
+            self.records_check()
+            for index, record in enumerate(self.records):
+                if index not in self.bound and record.source == "hook" and record.name == name and record.args == args:
+                    self.bound.add(index)
+                    call["record"], call["bound"] = record, True
+                    if record.allow:
+                        self.emit({"type": "agy_tool_call", "toolCallId": call_id.split(":", 1)[1], "toolName": name, "args": args})
+                    return
+            left = deadline - time.monotonic()
+            if left <= 0:
+                break
+            time.sleep(min(VERDICT_POLL, left))
         status = call["status"]
         shown = json.dumps(args, default=str)[:200]
         if status == "failed":

@@ -8,7 +8,7 @@ Scenario keys: auth_error (true: code -32000, "not signed in"; a string: that me
 an object: sent as the error itself), models, levels, session_id, hook (the relay's path), calls (the calls
 root), log_env, turn (a list of steps). A step is one of:
   {"text": ...}  {"thought": ...}  {"usage_update": {"used": n, "size": n}}
-  {"tool": {"name", "args", "skip_hook", "report_completed_anyway", "report", "subagent", "ask_after_deny"}}
+  {"tool": {"name", "args", "skip_hook", "report_completed_anyway", "report", "subagent", "ask_after_deny", "hook_delay"}}
   {"client_request": "<method>"}  {"silent": seconds}
   {"end": {"stop", "usage", "error", "error_in": "rpc" | "result", "after": [steps]}}
   {"die": true}  exit at once with no output, the prompt's answer never sent
@@ -17,14 +17,18 @@ Scenario keys also: by_prompt ({marker: [steps]}: the turn is the first entry wh
 the prompt's text, else `turn`), session_per_process (the session id is sess-fake-<pid>, so two fakes
 at once get two call folders).
 
-A tool step runs the relay as agy does (`/usr/bin/python3 -I <hook> <calls>`, the hook input on stdin).
-On a deny it reports the call failed with the reason. On an allow of a command, write or edit it asks
-the client for permission and follows the answer, then reports pending, in_progress, completed.
+A tool step reports the call in_progress first and then runs the relay as agy does
+(`/usr/bin/python3 -I <hook> <calls>`, the hook input on stdin), as the spike's recordings (2026-12-10)
+show real agy does. On a deny it reports the call failed with the reason. On an allow of a command, write
+or edit it reports pending, asks the client for permission and follows the answer: in_progress then
+completed, or failed "rejected". An allowed call that asks nothing is reported completed.
 Optional tool keys:
+  hook_delay: seconds the fake sleeps just before it starts the relay (no effect with skip_hook).
   report: a list of statuses that replaces the fake's own sequence for the call, on every outcome (hook
     deny, permission reject, allow). The first goes out as a `tool_call` with the shown fields, the rest
     as `tool_call_update`. `completed` carries rawOutput "ok", `failed` the deny reason or "rejected".
-    `[]` reports nothing. Without `report` the sequences above stay.
+    `[]` reports nothing. Without `report` the sequences above stay. With `report` the relay runs first, then the permission
+    request, then the listed statuses.
   subagent: the hook input's conversationId is SESSION + "-sub" (rootConversationId stays SESSION), and
     the step reports nothing unless `report` says so.
   ask_after_deny: send the permission request even when the hook denied.
@@ -83,20 +87,26 @@ def run_tool(step, number):
     name, args = step["name"], step["args"]
     shown = {"toolCallId": tid, "title": name, "kind": KINDS.get(name, "other"), "rawInput": args}
     sub = bool(step.get("subagent"))
+    own = "report" not in step and not sub
+    sent = [0]
+
+    def send_status(status, failed_text):
+        body = {"status": status}
+        if status == "completed":
+            body["rawOutput"] = "ran anyway" if step.get("report_completed_anyway") else "ok"
+        elif status == "failed":
+            body["rawOutput"] = failed_text
+        if sent[0] == 0:
+            update({"sessionUpdate": "tool_call", **body, **shown})
+        else:
+            update({"sessionUpdate": "tool_call_update", "toolCallId": tid, **body})
+        sent[0] += 1
 
     def report(default, failed_text):
         """Send the statuses: the step's `report` when it has one, else `default` (nothing, for a subagent)."""
         statuses = step["report"] if "report" in step else ([] if sub else default)
-        for index, status in enumerate(statuses):
-            body = {"status": status}
-            if status == "completed":
-                body["rawOutput"] = "ran anyway" if step.get("report_completed_anyway") else "ok"
-            elif status == "failed":
-                body["rawOutput"] = failed_text
-            if index == 0:
-                update({"sessionUpdate": "tool_call", **body, **shown})
-            else:
-                update({"sessionUpdate": "tool_call_update", "toolCallId": tid, **body})
+        for status in statuses:
+            send_status(status, failed_text)
 
     def ask():
         return ask_client("session/request_permission", {
@@ -106,9 +116,14 @@ def run_tool(step, number):
                         {"optionId": "reject_once", "kind": "reject_once", "name": "Reject"}]})
 
     asks = name in KINDS and KINDS[name] in ("execute", "edit")
+    if own:
+        # Real agy's order: the call is reported in_progress first, then the hook runs.
+        send_status("in_progress", "")
     if not step.get("skip_hook"):
         payload = {"conversationId": SESSION + "-sub" if sub else SESSION, "rootConversationId": SESSION,
                    "cwd": os.getcwd(), "hookEventName": "PreToolUse", "toolCall": {"name": name, "args": args}}
+        if step.get("hook_delay"):
+            time.sleep(step["hook_delay"])
         done = subprocess.run(["/usr/bin/python3", "-I", SCENARIO["hook"], SCENARIO["calls"]],
                               input=json.dumps(payload), capture_output=True, text=True)
         verdict = json.loads(done.stdout)
@@ -116,16 +131,20 @@ def run_tool(step, number):
         if verdict.get("decision") != "allow":
             if step.get("ask_after_deny") and asks:
                 ask()
-            report(["pending", "completed" if step.get("report_completed_anyway") else "failed"],
-                   verdict.get("reason", ""))
+            tail = "completed" if step.get("report_completed_anyway") else "failed"
+            report([tail] if own else ["pending", tail], verdict.get("reason", ""))
             return
     if asks:
+        if own:
+            send_status("pending", "")
         answer = ask()
         outcome = (answer.get("result") or {}).get("outcome") or {}
         if outcome.get("optionId") != "allow_once":
-            report(["pending", "failed"], "rejected")
+            report(["failed"] if own else ["pending", "failed"], "rejected")
             return
-    report(["pending", "in_progress", "completed"], "")
+        report(["in_progress", "completed"] if own else ["pending", "in_progress", "completed"], "")
+        return
+    report(["completed"] if own else ["pending", "in_progress", "completed"], "")
 
 
 def options(option_id, values):

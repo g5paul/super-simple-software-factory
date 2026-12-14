@@ -102,7 +102,7 @@ agent_rules:
   - rule: Never run `just deploy`. It spends real money outside SSSF's caps.
     forbid: ['\bjust\s+deploy\b']
   - rule: Never run `git push`. Commit locally only.
-    forbid: ['\bgit\b(\s+-[cC]\s+\S+|\s+--?[\w-]+(=\S+)?)*\s+push\b']
+    forbid: ['\bgit\b(?:\s+(?:-[cC]\s+(?!-[\w-]+(?:=\S+)?\s)\S+|-[\w-]+(?:=\S+)?))*\s+push\b']
     on_match: refuse
 ```
 

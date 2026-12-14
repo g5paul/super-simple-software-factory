@@ -16,6 +16,7 @@ Two shapes are assumed, because the spike recorded neither:
 grep, find and ls map to no agy tool, so an agy agent searches through run_command.
 
 A command is judged whole, because nothing in an `agy` command line is SSSF's wrapper (_command_refusal).
+A command line over MAX_COMMAND characters is denied before any rule's regex runs: a match holds the GIL, and a slow one would stop the driver's timers while agy's hook timeout runs.
 A path at or under /proc or /dev, or through a symlink to there, is denied as an unknown shape: it can
 name a different file in SSSF's process than in the agent's. A symlink swapped after the verdict is
 not caught here.
@@ -70,6 +71,14 @@ PYTHON = "/usr/bin/python3"
 SUN_PATH_MAX = 107
 # Each connection can buffer MAX_BYTES, so the server holds at most this many at once.
 MAX_CONNECTIONS = 16
+# A command line longer than this is denied unjudged. A rule's regex runs in SSSF's process and holds
+# the GIL for the whole match, so a slow match stops the driver's timers while agy's hook timeout runs.
+# At this length the worst line found for the documented push pattern judges in about 0.4 s.
+MAX_COMMAND = 4096
+# One command line is matched at a time. Sixteen connections matching at once would hold the GIL in turn
+# and leave the driver one of seventeen waiters, so its timers could run past agy's hook timeout; with
+# one matcher the driver gets the GIL after each match.
+_MATCHING = threading.Lock()
 _SAFE = re.compile(r"[A-Za-z0-9_./-]+")
 
 WRITE_PATH_KEY = "Path"             # assumed, by analogy with read_file's Path
@@ -201,6 +210,12 @@ def _no_shape(name) -> Verdict:
                           f"so it can't check them. Nothing ran. {_TAIL}")
 
 
+def _too_long() -> Verdict:
+    return Verdict(False, f"SSSF refused this run_command call: its command line is longer than SSSF judges "
+                          f"({MAX_COMMAND} characters). Nothing ran. To run something long, write it to a file "
+                          "with write_file and run that file. Don't send the same line again.")
+
+
 def _fits(name: str, args: dict) -> bool:
     if name not in ARGS:
         return False
@@ -327,14 +342,17 @@ def judge(call, rules_: CallRules) -> Verdict:
         if not _fits(name, args):
             return _no_shape(name)
         if name == "run_command":
-            found = rules.breach(list(rules_.stop_rules or ()), args["CommandLine"])
-            if found:
-                return _stop_verdict(*found)
-            reason = _command_refusal(args["CommandLine"], rules_.refuse_rules)
-            if reason is None:
-                return Verdict(True)
-            repo_only = [r for r in rules_.refuse_rules if not (isinstance(r, dict) and r.get("builtin"))]
-            return Verdict(False, reason, builtin=_command_refusal(args["CommandLine"], repo_only) is None)
+            if len(args["CommandLine"]) > MAX_COMMAND:
+                return _too_long()
+            with _MATCHING:
+                found = rules.breach(list(rules_.stop_rules or ()), args["CommandLine"])
+                if found:
+                    return _stop_verdict(*found)
+                reason = _command_refusal(args["CommandLine"], rules_.refuse_rules)
+                if reason is None:
+                    return Verdict(True)
+                repo_only = [r for r in rules_.refuse_rules if not (isinstance(r, dict) and r.get("builtin"))]
+                return Verdict(False, reason, builtin=_command_refusal(args["CommandLine"], repo_only) is None)
         if name in ("read_file", "write_file", "edit_file"):
             if _per_process(args["Path" if name == "read_file" else WRITE_PATH_KEY], rules_.root):
                 return _no_shape(name)

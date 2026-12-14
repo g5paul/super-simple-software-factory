@@ -16,7 +16,8 @@ hook's verdict (agent_agy.VERDICT_WAIT, six seconds' worth: agy_hook.GIVE_UP_SEC
 timeout). The tests that expect a miss patch the wait down to MISS_WAIT. A call bound to a deny has a
 deadline too: it must be reported failed within the wait, or the driver stops agy (AgyDeniedCallNotEnded).
 The frozen-relay tests (the fake's `frozen_relay`) patch the three constants down together (short_clock);
-one B1 test runs at the real ones.
+one B1 test runs at the real ones. The stalled-judge test runs the judge on a test thread through the
+server's `answer()`, at the short clock.
 
 No test runs a program named gh, and none reaches Google.
 
@@ -42,7 +43,9 @@ import pytest
 
 SKILL = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SKILL / "templates" / "adws"))
+sys.path.insert(0, str(SKILL / "tests"))
 
+from test_rules import starter_push_rule
 from adw_modules import (account, agent_agy, agents, agentsh_guard, agy_guard, agy_hook, guard_run, rules,
                          secret_files, silence)
 from adw_modules.data_types import AgentRequest, LocalGuard
@@ -419,6 +422,17 @@ def test_three_rejects_stop_the_run(world):
         world.run(forward=True)
     assert caught.value.refusals == 3 and not caught.value.builtin
     assert caught.value.partial is not None
+
+
+def test_three_lines_over_the_cap_stop_the_run(world):
+    world.scenario([cmd("echo " + c * agy_guard.MAX_COMMAND, report=["pending"]) for c in "abc"]
+                   + [{"text": "never"}])
+    with pytest.raises(rules.RuleBreach) as caught:
+        world.run(forward=True)
+    assert caught.value.refusals == 3 and not caught.value.builtin
+    answers = [m for m in world.log() if m.get("result", {}).get("outcome")]
+    assert len(answers) == 3
+    assert all(m["result"]["outcome"]["optionId"] == "reject_once" for m in answers)
 
 
 def test_a_secret_file_command_is_traced_and_not_counted(world):
@@ -912,6 +926,25 @@ def answer_later(world, monkeypatch, payload: bytes, after: float):
     return timers
 
 
+def judge_once_reported(world, kept, payload: bytes, tool: str):
+    """Start a thread that waits until the driver has written a line naming `tool` to the raw output,
+    then calls the server's own answer(payload): the judge on its own thread, as a relay's connection
+    runs it, started while that tool's call is in progress. No socket."""
+    raw = world.data / "sessions" / "adw1" / "builder" / "raw_output.jsonl"
+
+    def work():
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            if kept and raw.exists() and tool in raw.read_text():
+                kept[0].answer(payload)
+                return
+            time.sleep(0.01)
+
+    thread = threading.Thread(target=work, daemon=True)
+    thread.start()
+    return thread
+
+
 @pytest.mark.host_only
 def test_a_stop_record_held_when_agys_output_ends_stops_the_run(world):
     stop = only_breach(world, [hooked("run_command", {"CommandLine": "deploy prod"}, subagent=True), {"die": True}])
@@ -1223,6 +1256,21 @@ def test_b1_a_relay_frozen_before_the_judge_stops_before_agy_gives_up(world, mon
         world.run()
     assert time.monotonic() - start < agy_hook.HOOK_TIMEOUT
     assert ran(world) == ""
+
+
+def test_a_command_that_stalls_the_judge_does_not_let_a_frozen_relays_read_run(world, monkeypatch, short_clock):
+    line = "git" + " --a" * 24 + " x"
+    kept = keep_servers(world, monkeypatch)
+    thread = judge_once_reported(world, kept, parent_payload(world, line), "read_url")
+    world.scenario([frozen(world, agy_hook.HOOK_TIMEOUT), {"text": "never"}])
+    start = time.monotonic()
+    with pytest.raises(agent_agy.AgyRefused):
+        world.run(enforced=[world.shell, starter_push_rule()])
+    elapsed = time.monotonic() - start
+    assert ran(world) == ""
+    assert elapsed < 3
+    thread.join(60)
+    assert not thread.is_alive()
 
 
 def test_b2_a_deny_recorded_then_a_frozen_relay_stops_the_run(world, monkeypatch, short_clock):

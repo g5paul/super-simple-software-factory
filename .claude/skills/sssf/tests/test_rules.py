@@ -30,7 +30,7 @@ sys.path.insert(0, str(SKILL / "templates" / "adws"))
 from adw_modules import agent_cc, agent_pi, agents, guard_run, repo_settings, rules, secret_files
 from adw_modules.data_types import AgentRequest, LocalGuard
 
-PUSH = rules.AgentRule(rule="Never run `git push`.", forbid=[r"\bgit\b(\s+-[cC]\s+\S+|\s+--?[\w-]+(=\S+)?)*\s+push\b"])
+PUSH = rules.AgentRule(rule="Never run `git push`.", forbid=[r"\bgit\b(?:\s+(?:-[cC]\s+(?!-[\w-]+(?:=\S+)?\s)\S+|-[\w-]+(?:=\S+)?))*\s+push\b"])
 
 
 def settings(tmp_path: Path, body: str) -> Path:

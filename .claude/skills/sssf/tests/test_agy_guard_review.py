@@ -43,7 +43,7 @@ def claude_line(command):
 
 
 TRIGGER = "&& eval x < /dev/null && pwd -P"
-PUSH = r"\bgit\b(\s+-[cC]\s+\S+|\s+--?[\w-]+(=\S+)?)*\s+push\b"
+PUSH = r"\bgit\b(?:\s+(?:-[cC]\s+(?!-[\w-]+(?:=\S+)?\s)\S+|-[\w-]+(?:=\S+)?))*\s+push\b"
 
 COMMANDS = [
     f"cat creds.pem {TRIGGER}",

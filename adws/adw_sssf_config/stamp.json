@@ -125,7 +125,7 @@
       "source": "adws/adw_modules/account.py"
     },
     "adws/adw_modules/agent_agy.py": {
-      "sha256": "088f18813f54a1790a0c6673f462e5139cf1cdfaf652a88a3d401a1ddcb3e4b9",
+      "sha256": "8eb754d2f3ae3ab77f4137be80d824dca5c2e70285fb9483a73abdddd56dd3b3",
       "source": "adws/adw_modules/agent_agy.py"
     },
     "adws/adw_modules/agent_cc.py": {
@@ -137,7 +137,7 @@
       "source": "adws/adw_modules/agent_pi.py"
     },
     "adws/adw_modules/agents.py": {
-      "sha256": "be77c8a452bd249b14cef40e68b45226d5e94c2a0ac13b4d37b7a97db784afcf",
+      "sha256": "d76b5c3c5b6179f535a0efdaa5b16364afb97bd71b8c096dc4cc2fa55404b73a",
       "source": "adws/adw_modules/agents.py"
     },
     "adws/adw_modules/agentsh_guard.py": {
@@ -149,7 +149,7 @@
       "source": "adws/adw_modules/agentsh_sssf.yaml"
     },
     "adws/adw_modules/agy_guard.py": {
-      "sha256": "3dc4089e17a127e5208e6b1074be914c55cac614cc9496606c91e91d5b13ac2d",
+      "sha256": "a2cabbfd405f402ba938d120d8f3d38b5a4efb9a736cb92f1748e9b0b803770f",
       "source": "adws/adw_modules/agy_guard.py"
     },
     "adws/adw_modules/agy_hook.py": {
@@ -353,7 +353,7 @@
       "source": "adws/adw_simple_sdlc.py"
     },
     "adws/adw_sssf_config/repo.yaml": {
-      "sha256": "0164f095566dae9f78a29ba32f8bf744ee3808ea0faaa1b5cde78c0608fe7726",
+      "sha256": "d223e7c2bd638efb59b002a04b7a5fede4d39cd1b7dcd28024d128af8686d0da",
       "source": "repo.yaml"
     },
     "adws/adw_sssf_config/sssf.config.yaml": {
@@ -381,5 +381,5 @@
       "source": "justfile"
     }
   },
-  "skill": "e80eb58"
+  "skill": "eddc0df"
 }

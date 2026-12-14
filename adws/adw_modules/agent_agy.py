@@ -4,9 +4,13 @@ Starts `agy acp` under agentsh and talks ACP (JSON-RPC lines) over its stdin and
 one session per call. SSSF is the client. It serves no file or terminal method, answers each
 `session/request_permission` with the judge's verdict (agy_guard.HookServer.permission), and binds every
 tool call agy reports as running or finished (in_progress, completed, failed) to a record the hook's judge
-made. A call with no record stops the run (AgyHookMissed): the relay failed, and agy goes on without it
-when it does. A hook record binds to one tool run: a finished call reported again needs a record of its
-own. A record a stop rule made (Verdict.stop) ends the run with a rules.RuleBreach, raised in
+made. agy reports a call in_progress before it runs its hook, and runs the call anyway when the hook runs
+past agy_hook.HOOK_TIMEOUT. So the driver waits VERDICT_WAIT (agy_hook.GIVE_UP_SECONDS plus one second,
+always less than the hook's timeout) from the line's arrival for the verdict, and a call with no record by
+then stops the run (AgyHookMissed). A call bound to a deny must be reported failed within the same time, or
+a timer stops agy and the run (AgyDeniedCallNotEnded): agy may be waiting on a frozen relay. A reader thread
+stamps each line when it arrives, so a line queued behind a wait is timed from its arrival. A hook record
+binds to one tool run: a finished call reported again needs a record of its own. A record a stop rule made (Verdict.stop) ends the run with a rules.RuleBreach, raised in
 records_check before any agy_refused is sent. The records are also read when agy's output ends and once
 after the server closes, so a stop record read late still stops the run (it wins over an ordinary error;
 the RuleBreach's message names the error it replaced, which otherwise survives only as __cause__).
@@ -25,6 +29,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import queue
 import re
 import stat
 import subprocess
@@ -34,7 +39,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import agentsh_guard, agy_guard, guard_env, guard_run, rules, session_files, silence
+from . import agentsh_guard, agy_guard, agy_hook, guard_env, guard_run, rules, session_files, silence
 from .account import RateLimitStop
 from .guard_types import AgentRequest, AgentResult
 
@@ -54,6 +59,15 @@ MODEL_OPTION = "model"
 LEVEL_OPTION = "thought_level"
 LEVELS = ("low", "medium", "high", "xhigh", "max")
 AUTH_SECONDS = 60
+# Real agy reports a call in_progress about 20 ms before it runs the PreToolUse hook, and runs the call
+# anyway once the hook has run for agy_hook.HOOK_TIMEOUT. So the driver waits VERDICT_WAIT for the hook's
+# record, counted from when the call's line arrived, and stops agy before agy gives up on the hook. A
+# working relay answers or prints a deny within agy_hook.GIVE_UP_SECONDS, so its record lands in the wait.
+VERDICT_WAIT = agy_hook.GIVE_UP_SECONDS + 1
+VERDICT_POLL = 0.02
+if not VERDICT_WAIT < agy_hook.HOOK_TIMEOUT:
+    raise ImportError(f"agent_agy: VERDICT_WAIT ({VERDICT_WAIT}) must be less than agy_hook.HOOK_TIMEOUT "
+                      f"({agy_hook.HOOK_TIMEOUT}), or agy runs a call before the driver stops waiting for its verdict")
 EXIT_SECONDS = 5
 GH_SECONDS = 30
 KEY_PREFIXES = ("ANTHROPIC_", "OPENAI_", "GEMINI_", "GOOGLE_")
@@ -97,11 +111,18 @@ class AgyNotSignedIn(AgyRefused):
 
 class AgyHookMissed(AgyRefused):
     """A tool call agy reported as running or finished (in_progress, completed or failed) has no hook
-    verdict, or a finished call was reported again and no second record covers it."""
+    verdict, or a finished call was reported again and no second record covers it. The driver waited
+    VERDICT_WAIT seconds from the report's arrival for the verdict first, which ends before agy gives up
+    on its hook (agy_hook.HOOK_TIMEOUT)."""
 
 
 class AgyDeniedCallRan(AgyRefused):
     """A call the hook denied was reported completed."""
+
+
+class AgyDeniedCallNotEnded(AgyRefused):
+    """A call the hook denied was not reported failed within VERDICT_WAIT of its report. agy may be
+    waiting on a relay that will never print the deny, and agy runs the call when its hook times out."""
 
 
 class AgyQuotaStop(RateLimitStop):
@@ -368,7 +389,13 @@ class _Call:
     def __init__(self, request: AgentRequest, process, raw, dog, on_event, result: AgentResult):
         self.request, self.process, self.raw, self.dog = request, process, raw, dog
         self.on_event, self.result = on_event, result
-        self.lines = iter(process.stdout)
+        self.arrivals: queue.Queue = queue.Queue()      # no size limit, on purpose: see _pump
+        self.read_at = time.monotonic()                 # when the line being handled arrived
+        self.lock = threading.Lock()
+        self.deadlines: dict[int, threading.Timer] = {}     # a bound deny's index in self.records -> its timer
+        self.deny_expired: Optional[tuple[str, dict, str]] = None   # name, args, reason of the first to fire
+        self.pump = threading.Thread(target=self._pump, daemon=True)
+        self.pump.start()
         self.next_id = 0
         self.server: Optional[agy_guard.HookServer] = None
         self.text = ""
@@ -381,8 +408,23 @@ class _Call:
         self.auth_expired = False
 
     # reading and writing
+    def _pump(self) -> None:
+        """The only reader of agy's stdout: stamps each line when it arrives. The queue has no size limit,
+        because a full queue would block this thread and leave lines in the pipe unstamped."""
+        try:
+            for line in self.process.stdout:
+                self.arrivals.put((time.monotonic(), line))
+        except (OSError, ValueError):
+            pass
+        self.arrivals.put(None)
+
     def _next(self) -> dict:
-        for line in self.lines:
+        while True:
+            item = self.arrivals.get()
+            if item is None:
+                self.arrivals.put(None)
+                raise _Eof
+            self.read_at, line = item
             self.dog.touch()
             self.raw.write(line)
             self.raw.flush()
@@ -399,7 +441,6 @@ class _Call:
                 continue
             if isinstance(message, dict):
                 return message
-        raise _Eof
 
     def send(self, message: dict) -> None:
         try:
@@ -433,6 +474,8 @@ class _Call:
         method, params = message.get("method"), message.get("params")
         if method == "session/request_permission" and self.server is not None and isinstance(params, dict):
             option = self.server.permission(params)
+            if self.server.records()[-1].reason == agy_guard.busy_reason():
+                self.records_check()    # a busy Reject is counted now, so queued ones reach the stop in turn
             self.send({"id": message["id"], "result": {"outcome": {"outcome": "selected", "optionId": option}}})
         else:
             self.send({"id": message["id"], "error": {"code": -32601,
@@ -499,6 +542,9 @@ class _Call:
         status = call["status"]
         if status in ("in_progress", "completed", "failed") and not call["bound"]:
             self._bind(call_id, call)
+            record = call["record"]
+            if record is not None and not record.allow and status == "in_progress":
+                self._start_deadline(call["index"], record, call["name"], call["args"] or {})
         if status == "completed" and call["record"] is not None and not call["record"].allow:
             raise AgyDeniedCallRan(
                 f"agy reported {call['name']!r} completed, but SSSF's judge denied it ({call['record'].reason[:200]}); "
@@ -506,20 +552,31 @@ class _Call:
         if status in ("completed", "failed") and not call["finished"]:
             call["finished"] = True
             record = call["record"]
+            if status == "failed" and record is not None and not record.allow:
+                with self.lock:
+                    timer = self.deadlines.pop(call["index"], None)
+                if timer is not None:
+                    timer.cancel()
             self.emit({"type": "agy_tool_result", "toolCallId": str(raw_id), "toolName": call["name"],
                        "args": call["args"] or {}, "isError": status == "failed", "text": call["text"],
                        "refused": record is None or not record.allow})
 
     def _bind(self, call_id: str, call: dict) -> None:
-        self.records_check()
         name, args = call["name"], call["args"] or {}
-        for index, record in enumerate(self.records):
-            if index not in self.bound and record.source == "hook" and record.name == name and record.args == args:
-                self.bound.add(index)
-                call["record"], call["bound"] = record, True
-                if record.allow:
-                    self.emit({"type": "agy_tool_call", "toolCallId": call_id.split(":", 1)[1], "toolName": name, "args": args})
-                return
+        deadline = self.read_at + VERDICT_WAIT
+        while True:
+            self.records_check()
+            for index, record in enumerate(self.records):
+                if index not in self.bound and record.source == "hook" and record.name == name and record.args == args:
+                    self.bound.add(index)
+                    call["record"], call["bound"], call["index"] = record, True, index
+                    if record.allow:
+                        self.emit({"type": "agy_tool_call", "toolCallId": call_id.split(":", 1)[1], "toolName": name, "args": args})
+                    return
+            left = deadline - time.monotonic()
+            if left <= 0:
+                break
+            time.sleep(min(VERDICT_POLL, left))
         status = call["status"]
         shown = json.dumps(args, default=str)[:200]
         if status == "failed":
@@ -529,6 +586,38 @@ class _Call:
         raise AgyHookMissed(
             f"agy reported {name!r} {status} ({shown}) with no verdict from SSSF's "
             "hook, so the relay didn't run or didn't answer. The run is stopped: the call has already started.")
+
+    # the deny deadline
+    def _start_deadline(self, index: int, record, name: str, args: dict) -> None:
+        """A call bound to a deny must be reported failed within VERDICT_WAIT of its arrival, or the tree stops."""
+        delay = max(0.0, self.read_at + VERDICT_WAIT - time.monotonic())
+        timer = threading.Timer(delay, self._deny_expired, (index, name, args, record.reason))
+        timer.daemon = True
+        with self.lock:
+            self.deadlines[index] = timer
+        timer.start()
+
+    def _deny_expired(self, index: int, name: str, args: dict, reason: str) -> None:
+        with self.lock:
+            if self.deadlines.pop(index, None) is None:
+                return                      # cancelled first
+            if self.deny_expired is None:
+                self.deny_expired = (name, args, reason)
+        self.process.stop_tree()
+
+    def cancel_deadlines(self) -> None:
+        with self.lock:
+            timers = list(self.deadlines.values())
+            self.deadlines.clear()
+        for timer in timers:
+            timer.cancel()
+
+    def deny_error(self) -> AgyDeniedCallNotEnded:
+        name, args, reason = self.deny_expired or ("", {}, "")
+        shown = json.dumps(args, default=str)[:200]
+        return AgyDeniedCallNotEnded(
+            f"agy didn't end {name!r} ({shown}), a call SSSF's hook denied ({reason[:200]}): {VERDICT_WAIT} s "
+            "after agy reported it, agy hasn't reported it failed. The run is stopped because the call may run.")
 
     # the judge's records
     def records_check(self) -> None:
@@ -552,8 +641,11 @@ class _Call:
             if record.source == "hook":
                 self.unmatched.append(record)
             elif record.source == "permission":
-                paired = next((u for u in self.unmatched if u.name in agy_guard.KINDS.get(record.name, ())
-                               and u.args == record.args), None)
+                # A busy Reject judged nothing, so it is its own refusal: an earlier hook deny of the same
+                # args must not absorb it, or queued busy rejects would never reach the three-refusal stop.
+                paired = None if record.reason == agy_guard.busy_reason() else next(
+                    (u for u in self.unmatched if u.name in agy_guard.KINDS.get(record.name, ())
+                     and u.args == record.args), None)
                 if paired is not None:
                     self.unmatched.remove(paired)
                     continue
@@ -734,11 +826,14 @@ def run(request: AgentRequest, on_event: Optional[Callable[[dict], None]] = None
                         _converse(call, process, result)
                         clean = True
                     except _Eof:
-                        if not dog.hung:
+                        if call.deny_expired is not None or not dog.hung:
                             process.stop_tree()
                             tail = _stderr_tail(process)
-                            ended = _end_error([tail or "agy's output ended before its answer to the prompt"],
-                                               call.text, result)
+                            if call.deny_expired is not None:
+                                ended = call.deny_error()
+                            else:
+                                ended = _end_error([tail or "agy's output ended before its answer to the prompt"],
+                                                   call.text, result)
                             try:
                                 call.records_check()     # a stop record the server holds ends the run first
                             except rules.RuleBreach as stop:
@@ -766,11 +861,11 @@ def run(request: AgentRequest, on_event: Optional[Callable[[dict], None]] = None
                     process.stdin.close()
             except Exception:
                 pass
-            if clean:
-                drain = threading.Thread(target=lambda: [None for _ in process.stdout], daemon=True)
-                drain.start()
-                drain.join(EXIT_SECONDS)
+            if clean and call is not None:
+                call.pump.join(EXIT_SECONDS)    # only the pump reads stdout: it drains what agy still writes
             process.stop_tree()         # always, before wait(): the pid is still the call's
+            if call is not None:
+                call.cancel_deadlines()
             result.returncode = process.wait()
         finally:
             agentsh_guard.close(process, on_event)
@@ -789,6 +884,8 @@ def run(request: AgentRequest, on_event: Optional[Callable[[dict], None]] = None
         if late is not None and (left_by is None or (isinstance(left_by, Exception)
                                                      and not isinstance(left_by, rules.RuleBreach))):
             raise _replacing(late, left_by or closing) from (left_by or closing)
+        if call is not None and call.deny_expired is not None and left_by is None:
+            raise call.deny_error()
         if closing is not None and left_by is None:
             raise closing
         if isinstance(left_by, Exception) and not isinstance(left_by, rules.RuleBreach):

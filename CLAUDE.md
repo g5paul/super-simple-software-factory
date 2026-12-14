@@ -18,6 +18,10 @@ What a finding stops. The local guards, agentsh and the hooks, will always have 
 
 The text guard's patches are frozen since 2026-11-08, because agentsh is replacing it under `sandbox: none` ([the design](docs/designs/agentsh-local-sandbox.md)). A new spelling that gets past the text checks becomes a case in `docs/designs/agentsh/corpus.sh`, not another regex.
 
+## At every merge to main
+
+Add a row to `docs/fork.md`'s log for the merge, and check that the README's "This fork changed or added" list still holds. Builders keep each change's own docs current, but these two summary pages are kept only by this step. Without it they went a month stale (2026-11-07 to 2026-12-14).
+
 ## Where runs go
 
 The engineer's repos run agents in an OpenShell microVM by default ([decision 15](docs/designs/openshell-sandbox.md#decided-by-the-engineer), 2026-11-18), and most also refuse host agent runs (`host_agents: false`). The hub is the exception: its `repo.yaml` keeps `sandbox: none` with `local_guard: agentsh` (agentsh rollout step 3), and `repo_settings` refuses `local_guard: agentsh` with any other sandbox. Leave the hub's `sandbox` as it is.

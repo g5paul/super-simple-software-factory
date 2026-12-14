@@ -1,6 +1,6 @@
 # Design: patches upstream without SSSF
 
-Status: being designed, 2026-11-12. Nothing is built yet. The decisions so far are at the end. The open item is in [open.md](../open.md).
+Status: designed 2026-11-12. `just export` (`templates/adws/adw_export.py`) is built, first as 180ded1 on 2026-11-12; [ADR 0001](../adr/0001-keep-sssf-in-the-repo.md) records keeping SSSF in the repo. The decisions so far are at the end. The open item is in [open.md](../open.md).
 
 SSSF installs into the repo it works on and becomes part of that repo's history. That's fine for a repo the engineer owns. For a fork of someone else's public repo, it gets in the way: a fix built with SSSF should go upstream as a patch or a PR with none of SSSF in it, and today nothing helps with that.
 

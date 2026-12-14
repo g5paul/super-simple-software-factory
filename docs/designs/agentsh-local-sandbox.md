@@ -1,6 +1,6 @@
 # Design: agentsh as the local sandbox
 
-Status: direction decided by the engineer on 2026-11-08. The research note is done, [agentsh-local-sandbox.md](../research/agentsh-local-sandbox.md) in `docs/research/`, and the proof in sssf-sandbox passed on 2026-11-08. The engineer settled the decisions and the rollout the same day, and nothing is built in SSSF yet. The open item is in [open.md](../open.md).
+Status: direction decided by the engineer on 2026-11-08. The research note is done, [agentsh-local-sandbox.md](../research/agentsh-local-sandbox.md) in `docs/research/`, and the proof in sssf-sandbox passed on 2026-11-08. The engineer settled the decisions and the rollout the same day. Built: SSSF runs agents under agentsh with `local_guard: agentsh`. The hub moved on 2026-11-09 and two projects on 2026-11-14. Those projects have since moved to OpenShell, so the hub is the one repo on agentsh today (checked 2026-12-14). The fork's patches are unpublished. The open item is in [open.md](../open.md).
 
 Under `sandbox: none`, SSSF runs each agent under [agentsh](https://github.com/canyonroad/agentsh) with a policy built from the repo's settings, in place of the text checks that limit a local agent today. `--sandbox openshell` stays as it is.
 

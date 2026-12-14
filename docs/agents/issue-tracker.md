@@ -4,7 +4,7 @@ Issues and specs for this repo live as markdown files in `.scratch/`.
 
 ## This repo
 
-- `docs/open.md` is the backlog: one row per open item, with Type, Priority, Severity and Status. A feature that gets a spec or tickets keeps its row, and the row links to its `.scratch/<feature>/` folder.
+- `docs/open.md` is the backlog: one row per open item, with Type, Priority, Severity and Status. Each SSSF row starts with a bold layer label (agy driver, Local guards, agentsh, All VMs, OpenShell, and so on); `open.md` lists them. A feature that gets a spec or tickets keeps its row, and the row links to its `.scratch/<feature>/` folder.
 - `.scratch/` is tracked, not gitignored: `adw_tickets` commits each ticket's `Status: resolved`.
 - This repo is public. Spec and ticket files follow the CLAUDE.md rule on private repos: no names of unlisted projects.
 

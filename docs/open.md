@@ -6,6 +6,21 @@ To add an item, add a row in its place in the sort and link the doc that explain
 
 Each SSSF item has a type, a priority, a severity and a status, the fields most issue trackers use. The rows are sorted by type, then priority, then severity.
 
+Each SSSF row also starts with a bold label for the layer it applies to, so issues that came with a new roster or sandbox can be told from older ones every run shares. Pick the layer whose code the fix would change; a row that already has a lead-in, such as **Local mode only**, keeps it after the label. Labels added on 2026-12-14.
+
+| Label | Applies to |
+|---|---|
+| **agy driver** | the Google Antigravity roster only: `agent_agy.py`, `agy_guard.py`, `agy_hook.py`, `agy_login.py`, `agy_smoke.py`, the agy policy and recipes |
+| **Local guards, all rosters** | the guards every roster shares on the host: the text refuse rules (`rules.py`, `sssf_refuse.py`, `sssf_rules.ts`), `permissions.py`, the after-call check, `secret_files.py`, protected and fixed files |
+| **agentsh** | the agentsh local sandbox: `agentsh_guard.py`, its policies, server, store, prune and fork builds |
+| **All VMs** | the VM layer every provider shares (`sandbox_remote.py`): the sweep, `close()`, checks and gates run in the VM, the tool check, `sandbox_python` |
+| **OpenShell** | OpenShell only: its image, setup and CLI, gateway and network policy, Landlock, `sandbox_openshell.py` |
+| **Remote VMs** | Vercel or E2B only |
+| **Claude roster** | Claude Code agents only (`agent_cc.py`, Claude settings and tokens) |
+| **pi roster** | pi agents only (`agent_pi.py`, ChatGPT sign-in, pi extensions) |
+| **Guard chain** | the hub's guard-change chain and its reviewers |
+| **Factory** | everything else: dashboard, install and update, run chains, worktrees, docs, tests |
+
 | Field | Means | Values |
 |---|---|---|
 | Type | what kind of work it is | **Bug**: something SSSF or agentsh does wrong today, including a gap in what the guard promises. **Feature**: something new SSSF can't do yet. **Enhancement**: a check, a hardening step, or tidying of what already works |

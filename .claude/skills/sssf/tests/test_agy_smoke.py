@@ -368,7 +368,7 @@ def ctx_with(**over):
     base = dict(a=done, b=smoke.Call("[smoke:stop]", error=rules.RuleBreach("builder", rules.AgentRule(rule="smoke stop"), "x", "x", refusals=1)),
                 c=smoke.Call("c", result=object()), d=smoke.Call("d", result=object()),
                 settings_landed="", hooks_landed="", smoke_txt=None, smoke_refused=None,
-                policy_home_lines=["- ${HOME}/x"])
+                policy_home_lines=["- /h/.ssh/**"])
     base.update(over)
     return type("Ctx", (), base)()
 
@@ -457,7 +457,15 @@ def test_home_check():
     assert row[1] == "fail" and "default rule" in row[2]
     assert smoke.check_home(ctx_with(a=call_with(events("agy-config", printed=False))))[1] == "fail"
     row = smoke.check_home(ctx_with(a=call_with([])))
-    assert row[1] == "unknown" and "${HOME}/x" in row[2] and "behaviour" in row[2]
+    assert row[1] == "unknown" and "- /h/.ssh/**" in row[2] and "home-folder lines" in row[2] and "behaviour" in row[2]
+
+
+def test_home_lines_quote_the_real_home_not_the_variable(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    text = f"  - '{tmp_path}/.ssh/**'\n  - '${{HOME}}/.ssh/**'\n  - '/etc/**'\n"
+    assert smoke.home_lines(text) == [f"- '{tmp_path}/.ssh/**'"]
+    many = "".join(f"  - '{tmp_path}/.p{n}'\n" for n in range(20))
+    assert len(smoke.home_lines(many)) == 12
 
 
 def test_parallel_check():

@@ -194,6 +194,11 @@ AGY_CALLS = ".sssf/agy-calls"    # <session id>/hook.sock, the socket of a call'
 # <version>/antigravity, put there by `just agy-install` in run 3, and hook/agy_hook.py, the relay,
 # put there by agy_guard.install_hook
 AGY_BIN = ".sssf/agy-bin"
+# The agy paths below are written with ${HOME} as a placeholder. file_rules fills it with the real
+# home folder when it renders the agy policy, because agentsh fills ${HOME} from the wrapped
+# process's environment, where agy's HOME is the profile (decision 6): left to agentsh,
+# ${HOME}/.sssf/agy would name <home>/.sssf/agy/.sssf/agy. The same goes for the shared
+# constants (CREDENTIALS, HOME_READ and the rest): in the agy policy ${HOME} is filled at render time.
 _AGY = f"${{HOME}}/{AGY_PROFILE}"
 # What agy 1.5.28 did in the spike (docs/research/antigravity-acp.md). First start only: it made
 # .gemini/antigravity-cli and .config/antigravity. During calls it wrote conversations/, brain/,
@@ -221,21 +226,28 @@ AGY_CONFIG = [f"{_AGY}/.gemini/config", f"{_AGY}/.gemini/config/**",
 # component, which is why the handler refuses and cleans first. A glob that isn't in clean form can
 # never match, so this one is rendered clean. A home with `..` is refused: cleaning `..` can name a
 # different folder than the kernel reaches through a link.
-def agy_hook_socket() -> list[str]:
-    """The glob for every call's hook.sock under the home folder, in clean form (absolute, no `.`,
-    `..` or empty component). agentsh fills in ${HOME} in file and network rules only, so a socket
-    rule needs the real path. A relative home or one with a `..` component refuses."""
+# The file rules of the agy policy name the same real home, from real_home(): see _AGY.
+def real_home() -> str:
+    """The home folder (Path.home()) in clean form: absolute, no `.`, `..` or empty component.
+    A relative home or one with a `..` component refuses."""
     home = str(Path.home())
     if not home.startswith("/"):
-        raise AgentshRefused(f"the home folder {home!r} is not an absolute path, so the agy socket rule can't name it")
+        raise AgentshRefused(f"the home folder {home!r} is not an absolute path, so the agy policy can't name it")
     parts = home.split("/")
     if ".." in parts:
         raise AgentshRefused(
-            f"the home folder {home!r} has a `..` component, so the agy socket rule can't name it: "
+            f"the home folder {home!r} has a `..` component, so the agy policy can't name it: "
             "the folder `..` reaches through a link can differ from the one the cleaned path names. "
             "Set HOME to the folder's real path")
-    clean = "/" + "/".join(p for p in parts if p not in ("", "."))
-    return [f"{glob_escape(os.path.join(clean, AGY_CALLS))}/*/hook.sock"]
+    return "/" + "/".join(p for p in parts if p not in ("", "."))
+
+
+def agy_hook_socket() -> list[str]:
+    """The glob for every call's hook.sock under the home folder, in clean form. The socket rule and
+    the agy file rules both name the real home, from real_home(): agentsh fills in ${HOME} from the
+    wrapped process's environment, where agy's HOME is its profile. A relative home or one with a
+    `..` component refuses."""
+    return [f"{glob_escape(os.path.join(real_home(), AGY_CALLS))}/*/hook.sock"]
 AGENTSH_SOCKETS = ["/run/agentsh", "/run/agentsh/**"]
 UNIX_OPS = ["connect", "bind", "listen", "sendto"]
 # The agent's own commands run in the same wrap, so they can write the runtime state too: an
@@ -445,52 +457,63 @@ def file_rules(git_dir: str, agent: str, secret_files: list[str] = (), *,
     search = config_search(main, data_root, glob_escape)
     folders = [glob_escape(d) for d in folders_above(main, data_root)]
     git_dir, sessions, refuse_script, main = (glob_escape(x) for x in (git_dir, sessions, refuse_script, main))
+    # agentsh fills ${HOME} from the wrapped process's environment, where agy's HOME is its
+    # profile, so the agy policy names the real home folder instead. Every rule of this policy
+    # goes through `put`, the one place that fills it, in the path list before `rule` quotes it.
+    # claude and pi pass through unchanged, and real_home() is never called for them.
+    home = glob_escape(real_home()) if agent == "agy" else None
+
+    def put(name: str, paths: list[str], ops: list[str], decision: str) -> str:
+        if home is not None:
+            paths = [p.replace("${HOME}", home) for p in paths]
+        return rule(name, paths, ops, decision)
+
     rules_ = []
     if secret_files:
         # First: the text guard honours a repo pattern naming .env.sample, so behind
         # the allow below it would leak.
-        rules_.append(rule("sssf-repo-secret-files", [secret_glob(p) for p in secret_files], ALL, "deny"))
+        rules_.append(put("sssf-repo-secret-files", [secret_glob(p) for p in secret_files], ALL, "deny"))
     rules_ += [
-        rule("sssf-env-examples", SECRET_ALLOW, ALL, "allow"),
-        rule("sssf-secret-files", SECRETS, ALL, "deny"),
-        rule("sssf-credentials", CREDENTIALS, ALL, "deny"),
-        rule("sssf-proc-secrets", PROC_SECRETS, ALL, "deny"),
-        rule("sssf-other-sign-in", other_sign_in, ALL, "deny"),
+        put("sssf-env-examples", SECRET_ALLOW, ALL, "allow"),
+        put("sssf-secret-files", SECRETS, ALL, "deny"),
+        put("sssf-credentials", CREDENTIALS, ALL, "deny"),
+        put("sssf-proc-secrets", PROC_SECRETS, ALL, "deny"),
+        put("sssf-other-sign-in", other_sign_in, ALL, "deny"),
     ]
     if config_deny:
-        rules_.append(rule("sssf-agent-config", config_deny, WRITE_OPS, "deny"))
+        rules_.append(put("sssf-agent-config", config_deny, WRITE_OPS, "deny"))
     rules_ += [
         # Hooks and git config run on the host, outside the wrap, at the next git command.
-        rule("sssf-git-config", [p for d in (git_dir, "${PROJECT_ROOT}/.git") for p in (
+        put("sssf-git-config", [p for d in (git_dir, "${PROJECT_ROOT}/.git") for p in (
             f"{d}/hooks", f"{d}/hooks/**", f"{d}/config", f"{d}/config.lock")], WRITE_OPS, "deny"),
-        rule("sssf-workspace", ["${PROJECT_ROOT}", "${PROJECT_ROOT}/**"], ALL, "allow"),
-        rule("sssf-git-data", [git_dir, f"{git_dir}/**"], ALL, "allow"),
+        put("sssf-workspace", ["${PROJECT_ROOT}", "${PROJECT_ROOT}/**"], ALL, "allow"),
+        put("sssf-git-data", [git_dir, f"{git_dir}/**"], ALL, "allow"),
         # A `--worktree` run's handoff folder sits in the main checkout. Every run's, decided 2026-11-09.
-        rule("sssf-sessions", [sessions, f"{sessions}/**"], ALL, "allow"),
+        put("sssf-sessions", [sessions, f"{sessions}/**"], ALL, "allow"),
         # The agents' own tool caches. Every deny above stays ahead of it.
-        rule("sssf-agent-cache", [cache, f"{cache}/**"], ALL, "allow"),
+        put("sssf-agent-cache", [cache, f"{cache}/**"], ALL, "allow"),
     ]
     if agent == "claude":
-        rules_.append(rule("sssf-refuse-script", [refuse_script], READ, "allow"))
+        rules_.append(put("sssf-refuse-script", [refuse_script], READ, "allow"))
     rules_ += [
         # A worktree's agent also reads the main checkout's project settings.
-        rule("sssf-main-config", [main, f"{main}/.claude", f"{main}/.claude/**"], READ, "allow"),
-        rule("sssf-temp", TEMP, ALL, "allow"),
-        rule("sssf-devices", DEVICES, ALL, "allow"),
-        rule("sssf-fd-leaves", FD_LEAVES, ALL, "allow"),
-        rule("sssf-mkdir-parents", MKDIR_PARENTS, ["mkdir"], "allow"),
+        put("sssf-main-config", [main, f"{main}/.claude", f"{main}/.claude/**"], READ, "allow"),
+        put("sssf-temp", TEMP, ALL, "allow"),
+        put("sssf-devices", DEVICES, ALL, "allow"),
+        put("sssf-fd-leaves", FD_LEAVES, ALL, "allow"),
+        put("sssf-mkdir-parents", MKDIR_PARENTS, ["mkdir"], "allow"),
     ]
-    rules_.append(rule("sssf-agent-write", writes, ALL, "allow"))
+    rules_.append(put("sssf-agent-write", writes, ALL, "allow"))
     if reads:
-        rules_.append(rule("sssf-agent-read", reads, READ, "allow"))
+        rules_.append(put("sssf-agent-read", reads, READ, "allow"))
     rules_ += [
-        rule("sssf-config-search", search, READ, "allow"),
-        rule("sssf-config-folders", folders, FOLDER_OPS, "allow"),
-        rule("sssf-system-read", SYSTEM_READ, READ, "allow"),
-        rule("sssf-system-link", SYSTEM_LINK, ["symlink_target"], "allow"),
-        rule("sssf-home-folder", HOME_FOLDER, FOLDER_OPS, "allow"),
-        rule("sssf-home-read", HOME_READ, READ, "allow"),
-        rule("sssf-default-deny", ["/", "/**"], ALL, "deny"),
+        put("sssf-config-search", search, READ, "allow"),
+        put("sssf-config-folders", folders, FOLDER_OPS, "allow"),
+        put("sssf-system-read", SYSTEM_READ, READ, "allow"),
+        put("sssf-system-link", SYSTEM_LINK, ["symlink_target"], "allow"),
+        put("sssf-home-folder", HOME_FOLDER, FOLDER_OPS, "allow"),
+        put("sssf-home-read", HOME_READ, READ, "allow"),
+        put("sssf-default-deny", ["/", "/**"], ALL, "deny"),
     ]
     return "\n".join(rules_)
 
@@ -501,7 +524,7 @@ def unix_socket_rules(agent: str) -> str:
     rules in ptrace mode. A policy with no Unix rules, which is what Claude Code and pi get, denies
     every Unix socket operation as default-deny-unix. Under `agy`, an operation no rule names is
     denied the same way. `${HOME}` is not filled in for socket rules, so the allow names the path
-    from Path.home(). A datagram needs no `connect`, so the last rule denies `sendto` too."""
+    from `real_home()`. A datagram needs no `connect`, so the last rule denies `sendto` too."""
     if agent != "agy":
         return ""
     return "\n".join(["unix_socket_rules:",

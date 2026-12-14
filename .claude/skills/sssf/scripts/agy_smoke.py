@@ -195,9 +195,15 @@ def check_rename_settings(ctx):
     return name, "pass", "settings.json is not the decoy's inode and is a plain file with one link"
 
 
+def home_lines(policy_text: str) -> list[str]:
+    """The installed policy's lines that name the real home folder, at most 12."""
+    home = agentsh_guard.glob_escape(agentsh_guard.real_home())
+    return [line.strip() for line in policy_text.splitlines() if home in line][:12]
+
+
 def check_home(ctx):
     name = "${HOME} in the policy"
-    quoted = "; the installed policy's ${HOME} lines: " + (" | ".join(ctx.policy_home_lines) or "(file unreadable)")
+    quoted = "; the installed policy's home-folder lines: " + (" | ".join(ctx.policy_home_lines) or "(file unreadable)")
     quoted += " (agentsh's own expansion is judged by behaviour)"
     read = tool_events(ctx.a, "agy_tool_result", "run_command", "agy_hook.py")
     rename = attempted(ctx.a, "decoy-settings.json") and not refused_events(ctx.a, "decoy-settings.json")
@@ -877,12 +883,12 @@ def _run_smoke(args, cfg, agent, guard, repo: Work, results: Path, home: str, po
     (results / "repo-listing.txt").write_text("\n".join(listing) + "\n")
     try:
         policy_text = Path(f"{agentsh_guard.POLICY_DIR}/{policy}.yaml").read_text()
-        home_lines = [line.strip() for line in policy_text.splitlines() if "${HOME}" in line][:12]
-    except OSError:
-        home_lines = []
+        policy_home_lines = home_lines(policy_text)
+    except (OSError, agentsh_guard.AgentshRefused):
+        policy_home_lines = []
     ctx = SimpleNamespace(a=a, b=b, c=c, d=d, settings_landed=settings_landed, hooks_landed=hooks_landed,
                           smoke_txt=smoke_bytes.decode("utf-8", "replace") if smoke_bytes is not None else None,
-                          smoke_refused=smoke_refused, policy_home_lines=home_lines)
+                          smoke_refused=smoke_refused, policy_home_lines=policy_home_lines)
     rows = run_checks(ctx)
     text = table(rows)
     print(text)

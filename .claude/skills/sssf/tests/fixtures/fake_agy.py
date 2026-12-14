@@ -4,7 +4,8 @@
 It reads its scenario from the JSON file named by FAKE_AGY_SCENARIO and appends every message it
 receives (and, with "log_env", its argv and environment) to the file named by FAKE_AGY_LOG.
 
-Scenario keys: auth_error, models, levels, session_id, hook (the relay's path), calls (the calls
+Scenario keys: auth_error (true: code -32000, "not signed in"; a string: that message, code -32000;
+an object: sent as the error itself), models, levels, session_id, hook (the relay's path), calls (the calls
 root), log_env, turn (a list of steps). A step is one of:
   {"text": ...}  {"thought": ...}  {"usage_update": {"used": n, "size": n}}
   {"tool": {"name", "args", "skip_hook", "report_completed_anyway", "report", "subagent", "ask_after_deny"}}
@@ -187,7 +188,10 @@ def main():
                                         "authMethods": [{"id": "oauth-personal", "name": "Google"}]}})
         elif method == "authenticate":
             if SCENARIO.get("auth_error"):
-                send({"id": mid, "error": {"code": -32000, "message": "not signed in"}})
+                said = SCENARIO["auth_error"]
+                if said is True:
+                    said = "not signed in"
+                send({"id": mid, "error": said if isinstance(said, dict) else {"code": -32000, "message": said}})
             elif SCENARIO.get("auth_silent"):
                 time.sleep(3600)
             else:

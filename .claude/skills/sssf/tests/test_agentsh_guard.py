@@ -4790,7 +4790,8 @@ def test_the_other_two_policies_do_not_move_from_22e1af0(harness, which, tmp_pat
     assert hashlib.sha256(text.encode()).hexdigest() == BASELINE_22E1AF0[(which, harness)]
 
 
-def test_the_agy_policy_renders(tmp_path):
+def test_the_agy_policy_renders(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", HOME)
     text = agy_text()
     doc = yaml.safe_load(text)
     assert doc["name"] == "sssf-repo-agy"
@@ -4805,7 +4806,8 @@ def test_the_agy_policy_renders(tmp_path):
         "sssf-system-link", "sssf-home-folder", "sssf-home-read", "sssf-default-deny"]
     assert "sssf-refuse-script" not in file_names
     config = rule_of(text, "sssf-agent-config")
-    assert config["paths"] == agentsh_guard.AGY_CONFIG and config["operations"] == agentsh_guard.WRITE_OPS
+    assert config["paths"] == [p.replace("${HOME}", HOME) for p in agentsh_guard.AGY_CONFIG]
+    assert config["operations"] == agentsh_guard.WRITE_OPS
     pi = yaml.safe_load(agy_text(name="n", harness="pi"))
     assert doc["command_rules"] == pi["command_rules"] and doc["signal_rules"] == pi["signal_rules"]
     (tmp_path / "adws/adw_sssf_config").mkdir(parents=True)
@@ -4819,8 +4821,9 @@ def test_the_agy_policy_renders(tmp_path):
 
 
 @pytest.fixture(params=[(m, r) for m in MAINS for r in (m, WORKSPACE)], ids=lambda p: f"{p[0]}|{p[1]}")
-def agy(request):
+def agy(request, monkeypatch):
     main, root = request.param
+    monkeypatch.setenv("HOME", HOME)     # the agy policy names the real home, so the paths are literal
     return main, root, Rules(shipped_text(main, "agy"), HOME, root)
 
 
@@ -4983,6 +4986,64 @@ def test_a_path_the_handler_refuses_or_cleans(monkeypatch):
     assert unix_decision(text, f"{AGY_CALL}/../sess-1/hook.sock") == ("unix-path-dotdot", "deny")
     assert unix_decision(text, "sess-1/hook.sock") == ("unix-path-relative", "deny")
     assert unix_decision(text, f"{HOME}//.sssf/agy-calls/./sess-1/hook.sock") == ("sssf-agy-hook-socket", "allow")
+
+
+def test_the_agy_policy_names_the_real_home_and_holds_no_variable(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    text = agy_text()
+    assert "${HOME}" not in text and "${PROJECT_ROOT}" in text
+    reads = rule_of(text, "sssf-agent-read")["paths"]
+    assert f"{tmp_path}/.sssf/agy/**" in reads and f"{tmp_path}/.sssf/agy-bin/**" in reads
+    assert f"{tmp_path}/.ssh/**" in rule_of(text, "sssf-credentials")["paths"]
+
+
+def test_the_real_home_fills_every_shared_rule(monkeypatch):
+    monkeypatch.setenv("HOME", HOME)
+    agy_doc = yaml.safe_load(agy_text())["file_rules"]
+    pi_doc = yaml.safe_load(agy_text(name="n", harness="pi"))["file_rules"]
+    by = lambda doc, name: next(r for r in doc if r["name"] == name)  # noqa: E731
+    for name in ("sssf-credentials", "sssf-config-search", "sssf-system-link", "sssf-mkdir-parents",
+                 "sssf-home-folder", "sssf-home-read"):
+        pi_paths = by(pi_doc, name)["paths"]
+        assert any("${HOME}" in p for p in pi_paths), name
+        assert by(agy_doc, name)["paths"] == [p.replace("${HOME}", HOME) for p in pi_paths], name
+    assert by(agy_doc, "sssf-other-sign-in")["paths"] == [f"{HOME}/.claude/.credentials.json",
+                                                         f"{HOME}/.pi/agent/auth.json"]
+
+
+def test_a_real_home_with_dotdot_refuses_the_agy_file_rules(monkeypatch):
+    for home in ("/home/x/../u", "home/u"):
+        monkeypatch.setenv("HOME", home)
+        with pytest.raises(agentsh_guard.AgentshRefused):
+            agentsh_guard.file_rules(FIXED["git_dir"], "agy", sessions=FIXED["sessions"],
+                                     refuse_script=FIXED["refuse_script"])
+        for harness in ("claude", "pi"):
+            assert agentsh_guard.file_rules(FIXED["git_dir"], harness, sessions=FIXED["sessions"],
+                                            refuse_script=FIXED["refuse_script"])
+
+
+@pytest.mark.parametrize("home", ["/home/u", "/home/u/", "/home//u", "/home/./u", "//home/u"])
+def test_real_home_is_clean_for_every_spelling(monkeypatch, home):
+    monkeypatch.setenv("HOME", home)
+    assert agentsh_guard.real_home() == "/home/u"
+    assert all(p.startswith("/home/u/.sssf/agy") for p in rule_of(agy_text(), "sssf-agent-read")["paths"])
+
+
+def test_a_real_home_with_glob_characters_is_escaped(monkeypatch):
+    monkeypatch.setenv("HOME", "/home/u[1]")
+    text = agy_text()
+    assert "/home/u\\[1\\]/.ssh/**" in rule_of(text, "sssf-credentials")["paths"]
+    for rule_ in yaml.safe_load(text)["file_rules"]:
+        assert not any("u[1]" in p for p in rule_["paths"]), rule_["name"]
+
+
+@pytest.mark.parametrize("allowed_, digest", [
+    (["sssf-repo-claude", "sssf-repo-pi"], "84ac25d01ef121d646839f7a7852860cf1fe38042115080d527f144a6b99f724"),
+    ([], "1e152bca607da7b46dc43b701214500823193b5d61816400430533700095c8ab")])
+def test_the_server_config_does_not_move_from_3ce54ed(monkeypatch, allowed_, digest):
+    monkeypatch.setattr(agentsh_guard, "PINNED_SHA256", "ab" * 32)
+    text = agentsh_guard.render_config(TEMPLATE.read_text(), allowed_)
+    assert hashlib.sha256(text.encode()).hexdigest() == digest
 
 
 @pytest.mark.parametrize("harness", ["claude_code", "pi"])

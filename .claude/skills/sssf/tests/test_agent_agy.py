@@ -311,9 +311,20 @@ def test_the_refusals_are_agentsh_refusals_so_the_run_ends_plainly():
 
 
 def test_authenticate_errors(world):
-    world.scenario([], auth_error=True)
+    world.scenario([], auth_error="unauthenticated: the token was refused")
     with pytest.raises(agent_agy.AgyNotSignedIn, match="just agy-login"):
         world.run()
+
+
+def test_a_start_failure_at_authenticate_is_not_a_lapsed_sign_in(world):
+    world.scenario([], auth_error={"code": -32603, "message": (
+        "Failed to start Antigravity: language server failed to start: open "
+        "/home/u/.sssf/agy/.gemini/antigravity-cli/installation_id: permission denied")})
+    with pytest.raises(Exception) as caught:
+        world.run()
+    assert not isinstance(caught.value, agent_agy.AgyNotSignedIn)
+    assert "installation_id: permission denied" in str(caught.value)
+    assert "agy-login" not in str(caught.value)
 
 
 def test_authenticate_that_never_answers(world, monkeypatch):

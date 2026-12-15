@@ -16,6 +16,8 @@ The review exists because a guard change once passed every test and still let `c
 
 What a finding stops. The local guards, agentsh and the hooks, will always have holes, and some are acceptable. A bypass, a High harm, or a harm that undoes what the change was for gets a follow-up run before the merge. Any other harm, and every old hole, becomes a row in `docs/open.md`, and the change merges with the rows named in the merge commit. The engineer decided so on 2026-12-13, with the goal of getting the Google roster running soon. The bypass-reviewer still runs before every merge; this changes only which of its findings hold a merge back.
 
+The Google roster is paused (the engineer, 2026-12-14) until SSSF runs on the engineer's Mac: [hub-on-mac.md](docs/designs/hub-on-mac.md) is the plan, and [agy-driver.md](docs/designs/agy-driver.md) says where agy stopped. Start no agy work until the engineer resumes it.
+
 The text guard's patches are frozen since 2026-11-08, because agentsh is replacing it under `sandbox: none` ([the design](docs/designs/agentsh-local-sandbox.md)). A new spelling that gets past the text checks becomes a case in `docs/designs/agentsh/corpus.sh`, not another regex.
 
 ## At every merge to main

@@ -4,6 +4,7 @@ Run: uv run --with pytest pytest tools/tests -q -p no:cacheprovider
 """
 
 import itertools
+import json
 import os
 import re
 import subprocess
@@ -14,6 +15,7 @@ import pytest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "hub_bundle.py"
 YAML = "merge: any\nsandbox: none\nlocal_guard: agentsh\n"
+GUIDE_MD = "# Moving\n\nSome **text**.\n\n| A | B |\n|---|---|\n| 1 | `x` |\n\n```\nrun this\n```\n"
 
 
 @pytest.fixture
@@ -37,7 +39,28 @@ class Ctx:
         self.tmp, self.env = tmp_path, env
         self.bundles = tmp_path / "bundles"
         self.bundles.mkdir()
+        self.root = tmp_path / "root"
+        self.root.mkdir()
         self.clock = itertools.count(1)
+
+    def run_root(self, repo, machine, *args, now=None):
+        """Run with the settings file under HOME (machine and root) and only --repo."""
+        cfg = Path(self.env["HOME"]) / ".config" / "sssf"
+        cfg.mkdir(parents=True, exist_ok=True)
+        (cfg / "bundle.json").write_text(json.dumps({"machine": machine, "root": str(self.root)}))
+        e = dict(self.env)
+        e["HUB_BUNDLE_NOW"] = now or f"20261214T2000{next(self.clock):02d}Z"
+        return subprocess.run(
+            [sys.executable, "-I", str(SCRIPT), args[0], "--repo", str(repo), *args[1:]],
+            capture_output=True, text=True, env=e,
+        )
+
+    def named_repo(self, name):
+        d = self.tmp / "named" / name
+        d.mkdir(parents=True)
+        self.git(d, "init", "-q", "-b", "main")
+        self.commit(d, "a", "a")
+        return d
 
     def git(self, repo, *args, check=True):
         r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, env=self.env)
@@ -65,6 +88,7 @@ class Ctx:
             self.commit(o, ".claude/skills/sssf/.keep", "")
             self.commit(o, "adws/adw_sssf_config/repo.yaml", YAML)
             self.commit(o, ".gitignore", "adws/adw_data/\n")
+            self.commit(o, "docs/moving-machines.md", GUIDE_MD)
         out = {}
         for m in ("pc", "mac"):
             subprocess.run(["git", "clone", "-q", str(o), str(self.tmp / m)], check=True, env=self.env)
@@ -297,11 +321,177 @@ def test_bundle_option(ctx):
     ctx.commit(pc, "p.txt", "p")
     assert ctx.run(pc, "pc", "make", "--name", "h").returncode == 0
     f = ctx.bundles / ctx.files()[0]
+    elsewhere = ctx.tmp / "elsewhere"
+    elsewhere.mkdir()
+    copy = elsewhere / f.name
+    copy.write_bytes(f.read_bytes())
+    f.unlink()
+    r = ctx.run(mac, "mac", "receive", "--name", "h", "--bundle", str(copy))
+    assert r.returncode == 0, text(r)
+    assert "copied" in r.stdout and f"Merge {f.name}" in r.stdout
+    assert (ctx.bundles / f.name).read_bytes() == copy.read_bytes()
+
+
+def test_receive_refuses_foreign_name(ctx):
+    pc, mac = ctx.repos()
+    ctx.commit(pc, "p.txt", "p")
+    assert ctx.run(pc, "pc", "make", "--name", "h").returncode == 0
+    f = ctx.bundles / ctx.files()[0]
     odd = ctx.tmp / "odd-name.bin"
     odd.write_bytes(f.read_bytes())
-    r = ctx.run(mac, "mac", "receive", "--bundle", str(odd))
+    before = ctx.files()
+    r = ctx.run(mac, "mac", "receive", "--name", "h", "--bundle", str(odd))
+    assert r.returncode == 1 and "odd-name.bin" in text(r)
+    assert ctx.git(mac, "for-each-ref", "refs/remotes/pc") == ""
+    assert ctx.files() == before
+
+
+def test_receive_refuses_own_bundle(ctx):
+    pc, _ = ctx.repos()
+    ctx.commit(pc, "p.txt", "p")
+    assert ctx.run(pc, "pc", "make", "--name", "h").returncode == 0
+    r = ctx.run(pc, "pc", "receive", "--name", "h", "--bundle", str(ctx.bundles / ctx.files()[0]))
+    assert r.returncode == 1 and "made here" in text(r)
+
+
+def test_receive_name_content_differ(ctx):
+    pc, mac = ctx.repos()
+    ctx.commit(pc, "p.txt", "p")
+    assert ctx.run(pc, "pc", "make", "--name", "h").returncode == 0
+    f = ctx.bundles / ctx.files()[0]
+    real = ctx.git(pc, "rev-parse", "main")
+    elsewhere = ctx.tmp / "elsewhere"
+    elsewhere.mkdir()
+    liar = elsewhere / "h-20261214T200000Z-pc-0123456.bundle"
+    liar.write_bytes(f.read_bytes())
+    r = ctx.run(mac, "mac", "receive", "--name", "h", "--bundle", str(liar))
+    assert r.returncode == 1 and "0123456" in text(r) and real[:12] in text(r)
+    assert ctx.git(mac, "for-each-ref", "refs/remotes/pc") == ""
+
+
+def test_receive_main_has_it_already(ctx):
+    pc, mac = ctx.repos()
+    n = ["--name", "h"]
+    ctx.commit(pc, "p.txt", "p")
+    assert ctx.run(pc, "pc", "make", *n).returncode == 0
+    r = ctx.run(mac, "mac", "receive", *n)
+    merge_cmd(ctx, mac, r)
+    r = ctx.run(mac, "mac", "receive", *n)
+    assert r.returncode == 0 and "main has it already" in r.stdout
+    assert "git merge --no-ff" not in r.stdout
+
+
+def test_receive_same_files(ctx):
+    pc, mac = ctx.repos()
+    n = ["--name", "h"]
+    ctx.commit(pc, "same.txt", "same", "pc says it")
+    ctx.commit(mac, "same.txt", "same", "mac says it")
+    assert ctx.run(pc, "pc", "make", *n).returncode == 0
+    r = ctx.run(mac, "mac", "receive", *n)
     assert r.returncode == 0, text(r)
-    assert "Merge odd-name.bin" in r.stdout
+    assert "the files are the same as in main" in r.stdout
+    assert "git merge --no-ff" not in r.stdout
+
+
+def test_receive_conflict_preview(ctx):
+    pc, mac = ctx.repos()
+    n = ["--name", "h"]
+    ctx.commit(pc, "README", "pc version", "pc readme")
+    ctx.commit(mac, "README", "mac version", "mac readme")
+    assert ctx.run(pc, "pc", "make", *n).returncode == 0
+    before = snapshot(ctx, mac)
+    r = ctx.run(mac, "mac", "receive", *n)
+    assert r.returncode == 0, text(r)
+    assert "will have conflicts" in r.stdout and "README" in r.stdout.split("will have conflicts")[1]
+    assert "git merge --no-ff" in r.stdout
+    assert snapshot(ctx, mac) == before
+
+
+def test_make_warns_for_every_unmerged_bundle(ctx):
+    pc, mac = ctx.repos()
+    n = ["--name", "h"]
+    ctx.commit(mac, "m1.txt", "1")
+    assert ctx.run(mac, "mac", "make", *n).returncode == 0
+    ctx.commit(mac, "m2.txt", "2")
+    assert ctx.run(mac, "mac", "make", *n).returncode == 0
+    ctx.commit(pc, "p.txt", "p")
+    r = ctx.run(pc, "pc", "make", *n)
+    assert r.returncode == 0, text(r)
+    warned = [ln for ln in r.stdout.splitlines() if ln.startswith("WARNING")]
+    macs = [f for f in ctx.files() if "-mac-" in f]
+    assert len(macs) == 2 and len(warned) == 2
+    for f in macs:
+        assert any(f in ln for ln in warned)
+
+
+def test_make_nothing_to_send(ctx):
+    pc, mac = ctx.repos()
+    n = ["--name", "h"]
+    ctx.commit(mac, "m.txt", "m")
+    ctx.git(mac, "branch", "keep/x")
+    assert ctx.run(mac, "mac", "make", *n).returncode == 0
+    r = ctx.run(pc, "pc", "receive", *n)
+    merge_cmd(ctx, pc, r)
+    ctx.git(pc, "branch", "keep/x", "mac/keep/x")
+    r = ctx.run(pc, "pc", "make", *n)
+    assert r.returncode == 0, text(r)
+    assert "nothing to send: the last bundle from the mac has the same files" in r.stdout
+    assert not any("-pc-" in f for f in ctx.files())
+    ctx.git(pc, "checkout", "-q", "keep/x")
+    ctx.commit(pc, "k.txt", "k", "keep moved")
+    ctx.git(pc, "checkout", "-q", "main")
+    r = ctx.run(pc, "pc", "make", *n)
+    assert r.returncode == 0 and "nothing to send" not in r.stdout
+    assert any("-pc-" in f for f in ctx.files())
+    assert "receive" in r.stdout and "mac" in r.stdout
+
+
+def test_layout(ctx):
+    hub, _ = ctx.repos(hub=True)
+    r = ctx.run_root(hub, "pc", "make")
+    assert r.returncode == 0, text(r)
+    assert len(list((ctx.root / "hub").glob("*.bundle"))) == 1
+    r = ctx.run_root(ctx.named_repo("agentsh"), "pc", "make")
+    assert r.returncode == 0, text(r)
+    assert len(list((ctx.root / "agentsh").glob("agentsh-*.bundle"))) == 1
+    r = ctx.run_root(ctx.named_repo("sssf-private"), "pc", "make")
+    assert r.returncode == 0, text(r)
+    assert len(list((ctx.root / "private").glob("sssf-private-*.bundle"))) == 1
+    r = ctx.run_root(ctx.named_repo("other"), "pc", "make", "--folder", "x")
+    assert r.returncode == 0, text(r)
+    assert len(list((ctx.root / "x").glob("other-*.bundle"))) == 1
+
+
+def test_missing_root(ctx):
+    pc, _ = ctx.repos()
+    ctx.root.rmdir()
+    r = ctx.run_root(pc, "pc", "make")
+    assert r.returncode == 1 and "does not exist" in text(r)
+    assert not ctx.root.exists()
+
+
+def test_subfolder_created(ctx):
+    pc, _ = ctx.repos()
+    assert not (ctx.root / pc.name).exists()
+    r = ctx.run_root(pc, "pc", "make")
+    assert r.returncode == 0, text(r)
+    assert len(list((ctx.root / pc.name).glob("*.bundle"))) == 1
+
+
+def test_guide_copies_hub(ctx):
+    hub, _ = ctx.repos(hub=True)
+    r = ctx.run_root(hub, "pc", "make")
+    assert r.returncode == 0, text(r)
+    assert (ctx.root / "moving-machines.md").read_text() == GUIDE_MD
+    page = (ctx.root / "moving-machines.html").read_text()
+    assert "<table>" in page and "<pre>" in page and "<title>" in page
+
+
+def test_guide_copies_other_repo(ctx):
+    r = ctx.run_root(ctx.named_repo("agentsh"), "pc", "make")
+    assert r.returncode == 0, text(r)
+    assert not (ctx.root / "moving-machines.md").exists()
+    assert not (ctx.root / "moving-machines.html").exists()
 
 
 def _stop_case(ctx, hub, old, new):
@@ -385,10 +575,13 @@ def test_settings(ctx):
     cfg.mkdir(parents=True)
     (cfg / "bundle.json").write_text('{"machine": "pc", "dir": "%s"}' % ctx.bundles)
     r = subprocess.run(base, capture_output=True, text=True, env=ctx.env)
+    assert r.returncode == 2 and "bundle.json" in text(r)
+    (cfg / "bundle.json").write_text('{"machine": "pc", "root": "%s"}' % ctx.root)
+    r = subprocess.run(base, capture_output=True, text=True, env=ctx.env)
     assert r.returncode == 0, text(r)
-    assert "-pc-" in ctx.files()[0]
+    assert "-pc-" in next((ctx.root / pc.name).iterdir()).name
     ctx.commit(pc, "z", "z")
     r = subprocess.run(base + ["--machine", "mac"], capture_output=True, text=True, env=ctx.env)
-    assert r.returncode == 0 and any("-mac-" in f for f in ctx.files())
+    assert r.returncode == 0 and any("-mac-" in p.name for p in (ctx.root / pc.name).iterdir())
     r = subprocess.run(base + ["--dir", str(ctx.tmp / "nope")], capture_output=True, text=True, env=ctx.env)
     assert r.returncode == 1 and "does not exist" in text(r)

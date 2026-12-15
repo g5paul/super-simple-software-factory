@@ -1,6 +1,6 @@
 # Design: the hub on the Mac, moved by git bundles
 
-Status: plan, agreed with the engineer on 2026-12-14. Step 1 is built: `tools/hub_bundle.py`, with its how-to in [moving-machines.md](../moving-machines.md). The Google roster is paused until step 5 passes ([agy-driver.md](agy-driver.md)). The steps under [The plan](#the-plan) are in order, and the open questions at the end are still open.
+Status: plan, agreed with the engineer on 2026-12-14. Step 1 is built: `tools/hub_bundle.py`, with its how-to in [moving-machines.md](../moving-machines.md), and now follows the engineer's cmux routine (one folder per repo under a root, guide copies, stricter `receive`). The Google roster is paused until step 5 passes ([agy-driver.md](agy-driver.md)). The steps under [The plan](#the-plan) are in order, and the open questions at the end are still open.
 
 The engineer works on two machines: a Windows PC running WSL2 Ubuntu on x86-64, and an Apple Silicon Mac with an M5 chip. The hub runs only on the PC today. This plan lets the engineer move the hub's work between the two with git bundles and run SSSF on the Mac.
 
@@ -44,7 +44,7 @@ The hub's local branches (`keep/*`, `guard/*`, unmerged work) aren't meant for t
 
 **Names.** `sssf-hub-<UTC time>-<pc|mac>-<commit>.bundle`, and the same pattern for `agentsh-` and `sssf-private-`. The merge commit names its bundle and is the record of each move.
 
-**Where bundles go.** A folder on each side that the engineer syncs or copies between machines. Lima mounts the Mac's home folder read-only by default, so the VM needs one writable mount for the bundle folder.
+**Where bundles go.** One root folder per machine, and one folder under it for each repo: `hub`, `agentsh` and `private`. The root is `~/projects/sssf` on the Mac and, on the PC, `/mnt/c/Users/<Windows user>/projects/sssf`, under the Windows home because a bundle from the Mac lands on the Windows side. The engineer copies a repo's folder between the roots. `make` also writes `moving-machines.md` and `moving-machines.html` at the root, so a machine without the repo can read the steps. Lima mounts the Mac's home folder read-only by default, so step 3 needs a writable mount of `~/projects/sssf`, checked by making a bundle from inside the VM.
 
 `git bundle verify` passes a truncated bundle, because it doesn't read the pack. So `receive` also treats a failed fetch as a damaged copy.
 
@@ -57,10 +57,10 @@ The hub's local branches (`keep/*`, `guard/*`, unmerged work) aren't meant for t
 
 | # | Step | Where | Who |
 |---|---|---|---|
-| 1 | `tools/hub_bundle.py` with `make`, `receive` and `list`, and its how-to ([moving-machines.md](../moving-machines.md)). **Built.** | PC | A simple-sdlc run with `--worktree --sandbox openshell` |
+| 1 | `tools/hub_bundle.py` (with `tools/md_html.py`) with `make`, `receive` and `list`, and its how-to ([moving-machines.md](../moving-machines.md)). **Built.** | PC | A simple-sdlc run with `--worktree --sandbox openshell` |
 | 2 | OpenShell spike: one small simple-sdlc run in OpenShell on macOS, to check its image builds for arm64 | Mac | A Claude session on the Mac, from a brief written here |
 | 2b | The same spike inside the Lima VM, made with nested virtualization on, to check `/dev/kvm` and OpenShell's microVM there | Mac | The same session, once the VM from step 3 exists |
-| 3 | Make the Lima VM, receive the hub from a bundle, and build agentsh for arm64 three times, recording its SHA-256 | Mac | The engineer and a session in the VM |
+| 3 | Make the Lima VM with a writable mount of `~/projects/sssf` (checked by making a bundle from inside the VM), receive the hub from a bundle, and build agentsh for arm64 three times, recording its SHA-256 | Mac | The engineer and a session in the VM |
 | 4 | arm64 pins: SSSF picks the agentsh and agy pins by `uname -m` | PC | A guard run |
 | 5 | Install agentsh in the VM, then run the hub's checks and one guard run | Mac | The engineer runs the `sudo` lines; a session in the VM runs the rest |
 

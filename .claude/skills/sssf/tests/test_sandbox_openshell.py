@@ -12,6 +12,7 @@ import importlib.util
 import itertools
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -1299,3 +1300,47 @@ def test_the_exec_shell_names_base64_and_rm_by_absolute_path():
 
 def test_the_openshell_failure_is_the_guards_one_sandbox_failed():
     assert osh.SandboxFailed is guard_run.SandboxFailed
+
+
+# ── node's build by machine (run da35f082) ───────────────────────────────────
+
+NODE_ARM = "https://nodejs.org/dist/v24.11.1/node-v24.11.1-linux-arm64.tar.xz"
+
+
+@pytest.mark.parametrize("name", ["aarch64", "arm64"])
+def test_on_aarch64_and_on_arm64_the_image_downloads_arm64_node(monkeypatch, name):
+    monkeypatch.setattr(platform, "machine", lambda: name)
+    text = osh.containerfile(F, "")
+    assert NODE_ARM in text and "linux-x64" not in text
+
+
+def test_on_aarch64_only_the_node_line_differs(monkeypatch):
+    monkeypatch.setattr(platform, "machine", lambda: "aarch64")
+    arm, arm_tag = osh.containerfile(F, ""), osh.image_tag(F, "")
+    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
+    assert arm.replace("linux-arm64", "linux-x64") == osh.containerfile(F, "")
+    assert arm_tag != osh.image_tag(F, "")
+
+
+def test_on_x86_64_the_image_is_main_s(monkeypatch):
+    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
+    assert "node-v24.11.1-linux-x64.tar.xz" in osh.containerfile(F, "")
+    assert osh.image_tag(F, "") == "localhost/sssf-openshell:a1d79498b0b3"
+
+
+def test_on_riscv64_the_image_refuses(cli, monkeypatch):
+    monkeypatch.setattr(platform, "machine", lambda: "riscv64")
+    for call in (lambda: osh.containerfile(F, ""), lambda: osh.image_tag(F, "")):
+        with pytest.raises(ValueError) as refused:
+            call()
+        assert all(w in str(refused.value) for w in ("riscv64", "x86_64", "aarch64", "arm64"))
+
+
+def test_on_riscv64_require_sdk_refuses(cli, tmp_path, monkeypatch):
+    repo, _, _ = layout(tmp_path, monkeypatch)
+    write_shipped_config(repo)
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(platform, "machine", lambda: "riscv64")
+    with pytest.raises(SystemExit) as refused:
+        osh.require_sdk()
+    assert "riscv64" in str(refused.value)

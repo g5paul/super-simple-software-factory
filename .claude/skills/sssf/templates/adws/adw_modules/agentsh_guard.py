@@ -19,6 +19,7 @@ import hashlib
 import json
 import math
 import os
+import platform
 import pwd
 import re
 import signal
@@ -44,7 +45,7 @@ CONFIG = "/etc/agentsh/sssf.yaml"
 POLICY_DIR = "/etc/agentsh/policies"
 SERVER = "unix:///run/agentsh/agentsh.sock"
 API = "http://127.0.0.1:18080"
-PINNED_SHA256 = "4a47b236eb7b02558c081bd9222657d8a8c7bea57518198ec924ce64ccc3ab00"   # build f04de696 on export/ae304995
+PINNED_SHA256 = "4a47b236eb7b02558c081bd9222657d8a8c7bea57518198ec924ce64ccc3ab00"   # x86_64: build f04de696 on export/ae304995
 ATTACH_SECONDS = 30
 PAGE = 5000
 PRUNE_STATUS = "/var/lib/sssf-agentsh-prune/status.json"
@@ -72,6 +73,19 @@ class AgentshRefused(guard_run.SandboxFailed):
     Not a RuleBreach: nothing here says a forbidden command may have run."""
 
     partial = None
+
+
+def pinned_sha256() -> str:
+    """The pinned build's sha256 for this machine, read at call time. Never a fallback."""
+    machine = platform.machine()
+    if machine == "x86_64":
+        return PINNED_SHA256
+    if machine == "aarch64":
+        raise AgentshRefused("SSSF pins no aarch64 agentsh build: the pinned build has no working aarch64 "
+                             "binary yet. Set `local_guard: none` in adws/adw_sssf_config/repo.yaml to run "
+                             "without agentsh")
+    raise AgentshRefused(f"SSSF pins no agentsh build for this machine ({machine!r}); it supports x86_64 and "
+                         "aarch64. Set `local_guard: none` in adws/adw_sssf_config/repo.yaml to run without agentsh")
 
 
 # ── the policy ───────────────────────────────────────────────────────────────
@@ -356,12 +370,12 @@ def secret_glob(pattern: str) -> str:
 def render_config(template: str, allowed: list[str]) -> str:
     """The server config SSSF installs, for a given policies.allowed. One place for the
     install script and the check. `default` is derived from the list. The last line is a
-    comment naming the pin (BINARY, CONFIG, POLICY_DIR, SERVER, API and PINNED_SHA256, read at
-    call time), so check_machine's byte comparison refuses an edit to any of them as "differs". agentsh loads the same YAML."""
+    comment naming the pin (BINARY, CONFIG, POLICY_DIR, SERVER, API and this machine's sha256, from
+    pinned_sha256(), read at call time), so check_machine's byte comparison refuses an edit to any of them as "differs". agentsh loads the same YAML."""
     config = yaml.safe_load(template)
     config["policies"]["allowed"] = list(allowed)
     config["policies"]["default"] = allowed[0] if allowed else ""
-    pin = (f"# SSSF pins agentsh: {BINARY} sha256 {PINNED_SHA256} "
+    pin = (f"# SSSF pins agentsh: {BINARY} sha256 {pinned_sha256()} "
            f"config {CONFIG} policies {POLICY_DIR} server {SERVER} api {API}\n")
     return yaml.safe_dump(config, sort_keys=False) + pin
 
@@ -697,9 +711,10 @@ def store_notes(now: Optional[float] = None) -> list[str]:
 def check_machine(guard: LocalGuard) -> list[str]:
     """Refuse unless the service is active, the binary is the pinned build, the config and
     policies are what this checkout renders (the pin line names BINARY, CONFIG, POLICY_DIR, SERVER, API
-    and PINNED_SHA256), BINARY and CONFIG are not links, and the service started after they changed.
+    and this machine's sha256, pinned_sha256()), BINARY and CONFIG are not links, and the service started after they changed.
     Returns notes (never a refusal) about the event store's prune status; `start` prints them at the
     agent's start and keeps them in the end-of-call event."""
+    pin = pinned_sha256()    # first: an unsupported machine refuses with its own message
     if _run(["systemctl", "is-active", "agentsh"]).stdout.strip() != "active":
         raise AgentshRefused(f"the agentsh service is not active; {FIX}")
     for path in (BINARY, CONFIG):
@@ -714,7 +729,7 @@ def check_machine(guard: LocalGuard) -> list[str]:
         digest = hashlib.sha256(Path(BINARY).read_bytes()).hexdigest()
     except OSError as error:
         raise AgentshRefused(f"can't read {BINARY} ({error}); {FIX}") from None
-    if digest != PINNED_SHA256:
+    if digest != pin:
         raise AgentshRefused(f"{BINARY} is not the pinned build (sha256 {digest[:12]}); {FIX}")
     try:
         installed = Path(CONFIG).read_bytes()

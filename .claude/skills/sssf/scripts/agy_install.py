@@ -6,10 +6,11 @@
 
 Usage: just agy-install [HUB]   (the recipe runs the hub's copy of this script)
 
-It downloads agy_guard.AGY_URL (no flag or variable changes the URL), checks every member of the tarball,
-copies the one member named agy_guard.AGY_MEMBER into a file it creates itself (never extract or
-extractall), checks its sha256 against agy_guard.AGY_SHA256, and only then puts it at
-agy_guard.binary_path() with mode 0555. It changes nothing when the pinned binary is already there.
+It downloads this machine's URL from agy_guard.pin() (no flag or variable changes the URL), checks every member
+of the tarball, copies the one member named agy_guard.AGY_MEMBER into a file it creates itself (never extract or
+extractall), checks its sha256 against this machine's sha256 from agy_guard.pin(), and only then puts it at
+agy_guard.binary_path() with mode 0555. It changes nothing when the pinned binary is already there. On a machine SSSF has no
+pin for (not x86_64 or aarch64) it refuses before it creates a folder or downloads anything.
 It refuses inside a run (SSSF_ADW_ID set).
 """
 
@@ -137,6 +138,10 @@ def place(source: str, target: str) -> bool:
 
 
 def install() -> int:
+    try:
+        url, pinned = agy_guard.pin()
+    except agy_guard.AgyGuardError as error:
+        raise Refused(str(error)) from None
     target = agy_guard.binary_path()
     version_dir = os.path.dirname(target)
     bin_dir = os.path.dirname(version_dir)
@@ -145,13 +150,13 @@ def install() -> int:
     work = tempfile.mkdtemp(prefix="sssf-agy-install-")
     try:
         archive_path = os.path.join(work, "download.tar.gz")
-        download(agy_guard.AGY_URL, archive_path)
+        download(url, archive_path)
         with tarfile.open(archive_path, "r:gz") as archive:
             member = pick(check_members(archive, work))
             staged = os.path.join(work, "antigravity")
             digest = copy_member(archive, member, staged)
-        if digest != agy_guard.AGY_SHA256:
-            raise Refused(f"the binary's sha256 is {digest}, not the pinned {agy_guard.AGY_SHA256}: nothing installed")
+        if digest != pinned:
+            raise Refused(f"the binary's sha256 is {digest}, not the pinned {pinned}: nothing installed")
         replaced = place(staged, target)
         if replaced:
             print(f"replaced a file at {target} that didn't match the pinned binary")

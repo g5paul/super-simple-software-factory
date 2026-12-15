@@ -726,8 +726,8 @@ On the Mac, the next work is in [hub-on-mac.md](designs/hub-on-mac.md), "The pla
 |---|---|---|---|
 | 1 | The rest of 3. **Done on 2026-12-15** | Check that a bundle made in the VM lands in `~/projects/sssf` on macOS. Check that the hub session in the VM can send a message to a session on macOS. Build agentsh for arm64 three times, and record the SHA-256 | A Claude Code session in the hub, in the VM |
 | 2 | 2b. **Under way:** "OpenShell in the VM" in [hub-on-mac.md](designs/hub-on-mac.md) says where it stopped | Run one small simple-sdlc run in OpenShell inside the VM, to check `/dev/kvm` and the OpenShell microVM | The same session |
-| 3 | 4 | Add the arm64 pins, so that SSSF picks the agentsh build and the agy version by `uname -m` | A guard run, on the machine that has the hub's newest work |
-| 4 | 5 | Install agentsh in the VM. Then run `just quality` and one guard run | You run the `sudo` lines. The session runs the rest |
+| 3 | 4. **Done on 2026-12-15** by guard runs `da35f082` and `50d41528` | Add the arm64 pins, so that SSSF picks the agy version and the image's node by `uname -m`. The agentsh arm64 pin is held back until a working build exists | Guard runs on the PC |
+| 4 | 5 | Fix the agentsh fork's arm64 ptrace engine and build it in the VM, until `deny-test.sh` and `corpus.sh` pass. Pin it with a guard run, install it in the VM, then run `just quality` and one guard run. Until then guard runs stay on the PC | You run the `sudo` lines. The session runs the rest |
 
 Step 2 of the plan, the same spike on macOS without the VM, is needed only for the project repos, which stay on macOS. It can wait.
 

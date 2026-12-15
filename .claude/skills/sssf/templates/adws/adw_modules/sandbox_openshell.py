@@ -5,7 +5,7 @@ calls sandbox_remote makes, which follow Vercel's.
 There is no SDK: every call is an `openshell` command. There is no session cap.
 The image comes from scripts/openshell_image.py (`just openshell-setup`); it
 bakes in one folder, shared by the repo and its worktrees, owned by the sandbox
-user. The image holds node, uv, Claude Code, pi and bun (pinned, from npm). It also holds the repo's Python (`image_python`: repo.yaml's `sandbox_python`, else what uv picks): uv installs it at
+user. The image holds node (its build chosen by the host's machine, `node_build`), uv, Claude Code, pi and bun (pinned, from npm). It also holds the repo's Python (`image_python`: repo.yaml's `sandbox_python`, else what uv picks): uv installs it at
 build time, because the sandbox can't download one. The tag covers both, so a
 changed Python needs `just openshell-setup`. The image also holds SSSF's two refusal files under `/usr/local/share/sssf`, which the policy reads and never writes, so no agent can rewrite them. It also holds the launcher (`sandbox_remote.launcher`), which Claude Code's prefix names: it runs the refusal script on a fixed `python3 -I`, and the build runs it once. The tag covers all their bytes, and a changed file needs `just openshell-setup`. Root owns everything the image unpacks under `/usr/local` (`tar --no-same-owner`), and the build fails unless root owns every folder above `claude`, `pi`, `node`, `uv`, the launcher and the guard folder; `Remote.open` checks the same in the VM. Denials from the sandbox's network policy go in the trace as
 `sandbox_denied` events.
@@ -45,6 +45,7 @@ import base64
 import hashlib
 import math
 import os
+import platform
 import re
 import shlex
 import shutil
@@ -159,7 +160,20 @@ def image_python(path: Path) -> str:
     return python
 
 
+NODE_BUILDS = {"x86_64": "linux-x64", "aarch64": "linux-arm64", "arm64": "linux-arm64"}   # by `uname -m`; macOS says arm64
+
+
+def node_build() -> str:
+    """node's build name for this machine. The sandbox VM runs on the host's own CPU, so the host's machine is the image's."""
+    machine = platform.machine()
+    if machine not in NODE_BUILDS:
+        raise ValueError(f"the sandbox image has no node build for this machine ({machine!r}); "
+                         "SSSF supports x86_64, aarch64 and arm64")
+    return NODE_BUILDS[machine]
+
+
 def containerfile(folder: Path, python: str | None = None) -> str:
+    node = node_build()
     if python is None:
         python = image_python(folder)
     if python and not re.fullmatch(r"\d+\.\d+", python, re.ASCII):
@@ -180,7 +194,7 @@ def containerfile(folder: Path, python: str | None = None) -> str:
         f"FROM {BASE_IMAGE}",
         "RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends"
         " git curl ca-certificates python3 xz-utils ripgrep fd-find rsync && rm -rf /var/lib/apt/lists/*",
-        f"RUN curl -fsSL https://nodejs.org/dist/v{NODE}/node-v{NODE}-linux-x64.tar.xz"
+        f"RUN curl -fsSL https://nodejs.org/dist/v{NODE}/node-v{NODE}-{node}.tar.xz"
         " | tar -xJ --no-same-owner -C /usr/local --strip-components=1",
         "RUN curl -LsSf https://astral.sh/uv/install.sh"
         " | UV_INSTALL_DIR=/usr/local/bin UV_NO_MODIFY_PATH=1 sh",
@@ -254,9 +268,9 @@ def require_sdk() -> None:
     try:
         folder = folder_for(Path.cwd())
         python = image_python(Path.cwd())
+        tag = image_tag(folder, python)
     except (ValueError, subprocess.SubprocessError, OSError) as error:
         raise SystemExit(f"--sandbox openshell: {error}. See {_SETUP_HINT}.")
-    tag = image_tag(folder, python)
     try:
         have = subprocess.run(["podman", "image", "exists", tag], capture_output=True,
                               timeout=_TIMEOUT).returncode == 0

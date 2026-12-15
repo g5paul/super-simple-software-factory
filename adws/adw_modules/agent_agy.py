@@ -148,8 +148,12 @@ def _install_problem() -> str:
     binary = agy_guard.binary_path()
     message = _NOT_INSTALLED.format(version=agy_guard.AGY_VERSION, folder=os.path.dirname(binary))
     try:
+        _, pinned = agy_guard.pin()
+    except agy_guard.AgyGuardError as error:
+        return str(error)
+    try:
         info = os.lstat(binary)
-        if not stat.S_ISREG(info.st_mode) or _sha256(binary) != agy_guard.AGY_SHA256:
+        if not stat.S_ISREG(info.st_mode) or _sha256(binary) != pinned:
             return message
     except OSError:
         return message

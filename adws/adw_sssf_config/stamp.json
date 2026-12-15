@@ -1,7 +1,7 @@
 {
   "files": {
     ".env.sample": {
-      "sha256": "826b174cbc34a9cdf86eca22e9e78b0d04af93606be6ad1ab33e712c184a2ab3",
+      "sha256": "a481dafcfdd0f7f455d0f64eb414d4233483c42ed6a8da411e59a95c7a6749c0",
       "source": "env.sample"
     },
     ".githooks/pre-push": {
@@ -125,7 +125,7 @@
       "source": "adws/adw_modules/account.py"
     },
     "adws/adw_modules/agent_agy.py": {
-      "sha256": "8eb754d2f3ae3ab77f4137be80d824dca5c2e70285fb9483a73abdddd56dd3b3",
+      "sha256": "49d0938ad5ab3ec607c096fa7bc726925b8ccaed5e1446faca95362ec550889c",
       "source": "adws/adw_modules/agent_agy.py"
     },
     "adws/adw_modules/agent_cc.py": {
@@ -141,7 +141,7 @@
       "source": "adws/adw_modules/agents.py"
     },
     "adws/adw_modules/agentsh_guard.py": {
-      "sha256": "c7f7c2530e22e8509a034d5065d0fe8639f544f6d1fde8344250cd35c0e57998",
+      "sha256": "7eae3927100507dc9a3844e12343e25c7ef9caf793612ebcc798047ba4a6afdd",
       "source": "adws/adw_modules/agentsh_guard.py"
     },
     "adws/adw_modules/agentsh_sssf.yaml": {
@@ -149,7 +149,7 @@
       "source": "adws/adw_modules/agentsh_sssf.yaml"
     },
     "adws/adw_modules/agy_guard.py": {
-      "sha256": "fdb757983fbd06d34b0894d31552683225e3867eb781de448e2e40602dd40de4",
+      "sha256": "7ccb45811f57c8ebe1b53bc754491a0590819fbdbcd0dcf9d160799b7aeb1f7f",
       "source": "adws/adw_modules/agy_guard.py"
     },
     "adws/adw_modules/agy_hook.py": {
@@ -249,7 +249,7 @@
       "source": "adws/adw_modules/sandbox_e2b.py"
     },
     "adws/adw_modules/sandbox_openshell.py": {
-      "sha256": "711579849f626c571a29d19d1f45795326e1d1281781640ae5765cfa1833595a",
+      "sha256": "67618962f70b5ac9c66411aa13447e3608b26e546c90702656932ed57bfe2f01",
       "source": "adws/adw_modules/sandbox_openshell.py"
     },
     "adws/adw_modules/sandbox_remote.py": {
@@ -377,9 +377,9 @@
       "source": "adws/sssf_run.sh"
     },
     "justfile": {
-      "sha256": "eb8555b7cc1ce0014e5490a290e023d93a6bf4318d97fa79ded356c2e85ec909",
+      "sha256": "951de1ebd1358e796e51b7da5f945c728103eb6dfd6c69d162b237636e646816",
       "source": "justfile"
     }
   },
-  "skill": "2c1b911"
+  "skill": "b046957"
 }

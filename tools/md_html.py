@@ -4,7 +4,9 @@
 Run as `python3 -I tools/md_html.py <in.md> [<out.html>]` (stdout without an
 output path). It handles what docs/moving-machines.md uses: headings,
 paragraphs, bullet and numbered lists, pipe tables, fenced code blocks, inline
-code, bold and links. Nested lists are not supported.
+code, bold and links. A list item may hold paragraphs, fenced code blocks and
+nested lists: indent them under the item's text. The page has inline CSS only,
+in light and dark colours that follow prefers-color-scheme.
 """
 
 from __future__ import annotations
@@ -14,23 +16,34 @@ import re
 import sys
 
 STYLE = """\
+:root { color-scheme: light dark; --bg: #ffffff; --fg: #222222; --muted: #555555; --rule: #cccccc;
+  --code-bg: #f4f4f4; --link: #0b5cad; --th-bg: #f0f0f0; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #16181c; --fg: #e4e6ea; --muted: #a0a6b0; --rule: #3a3f47;
+    --code-bg: #23272e; --link: #6cb2ff; --th-bg: #262b33; }
+}
 body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; max-width: 46rem;
-  margin: 2rem auto; padding: 0 1rem; line-height: 1.6; color: #222; background: #fff; }
+  margin: 2rem auto; padding: 0 1rem; line-height: 1.6; color: var(--fg); background: var(--bg); }
 h1, h2, h3, h4, h5, h6 { line-height: 1.25; margin-top: 2rem; }
-table { border-collapse: collapse; margin: 1rem 0; }
-th, td { border: 1px solid #bbb; padding: 0.4rem 0.7rem; text-align: left; vertical-align: top; }
-th { background: #f0f0f0; }
-code, pre { background: #f4f4f4; border-radius: 3px; }
-code { padding: 0.1rem 0.3rem; font-size: 0.92em; }
-pre { padding: 0.8rem 1rem; overflow-x: auto; }
+h2 { border-top: 1px solid var(--rule); padding-top: 1.2rem; margin-top: 2.5rem; }
+.table-wrap { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; }
+th, td { border: 1px solid var(--rule); padding: 0.4rem 0.7rem; text-align: left; vertical-align: top; }
+th { background: var(--th-bg); }
+code, pre { background: var(--code-bg); border-radius: 3px; }
+code { padding: 0.1rem 0.3rem; font-size: 0.92em; overflow-wrap: anywhere; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: 0.8rem 1rem; }
 pre code { padding: 0; background: none; }
-a { color: #0b5cad; }
+li { margin: 0.25rem 0; }
+li > p { margin: 0.4rem 0; }
+li > pre { margin: 0.5rem 0; }
+a { color: var(--link); }
 """
 
 FENCE = re.compile(r"^\s*```\s*([\w+-]*)\s*$")
 HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 BULLET = re.compile(r"^[-*]\s+(.*)$")
-NUMBER = re.compile(r"^\d+[.)]\s+(.*)$")
+NUMBER = re.compile(r"^(\d+)[.)]\s+(.*)$")
 SEP_CELL = re.compile(r"^:?-{1,}:?$")
 
 
@@ -41,22 +54,22 @@ def slug(text: str) -> str:
 
 
 def inline(text: str) -> str:
-    """Escape, then apply code spans, bold and links. Code spans are kept apart."""
-    parts = re.split(r"(`[^`]+`)", text)
-    res = []
-    for part in parts:
-        if len(part) > 1 and part.startswith("`") and part.endswith("`"):
-            res.append(f"<code>{html.escape(part[1:-1])}</code>")
-            continue
-        s = html.escape(part, quote=False)
-        s = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", s)
-        s = re.sub(
-            r"\[([^\]]+)\]\(([^)\s]+)\)",
-            lambda m: f'<a href="{html.escape(html.unescape(m.group(2)), quote=True)}">{m.group(1)}</a>',
-            s,
-        )
-        res.append(s)
-    return "".join(res)
+    """Escape, then apply bold and links. Code spans are kept apart, so bold may wrap one."""
+    codes: list[str] = []
+
+    def keep(m):
+        codes.append(f"<code>{html.escape(m.group(1))}</code>")
+        return f"\x00{len(codes) - 1}\x00"
+
+    s = re.sub(r"`([^`]+)`", keep, text.replace("\x00", ""))
+    s = html.escape(s, quote=False)
+    s = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", s)
+    s = re.sub(
+        r"\[([^\]]+)\]\(([^)\s]+)\)",
+        lambda m: f'<a href="{html.escape(html.unescape(m.group(2)), quote=True)}">{m.group(1)}</a>',
+        s,
+    )
+    return re.sub(r"\x00(\d+)\x00", lambda m: codes[int(m.group(1))], s)
 
 
 def split_row(line: str) -> list[str]:
@@ -92,10 +105,59 @@ def is_sep(line: str) -> bool:
     return bool(cells) and all(SEP_CELL.match(c) for c in cells)
 
 
-def convert(markdown: str, title: str | None = None) -> str:
-    lines = markdown.replace("\r\n", "\n").split("\n")
+def indent_of(line: str) -> int:
+    return len(line) - len(line.lstrip(" "))
+
+
+def expand_indent(line: str) -> str:
+    """Turn the tabs in a line's leading whitespace into 4 spaces each."""
+    body = line.lstrip(" \t")
+    return line[: len(line) - len(body)].expandtabs(4) + body
+
+
+def list_items(lines: list[str], i: int, rx) -> tuple[list[list[str]], int, int]:
+    """Read one list starting at lines[i]. Returns (items, next index, first number)."""
+    n = len(lines)
+    items: list[list[str]] = []
+    first = 1
+    while i < n:
+        m = rx.match(lines[i])
+        if not m:
+            break
+        if not items and rx is NUMBER:
+            first = int(m.group(1))
+        col = m.start(m.lastindex)
+        own = [lines[i][col:]]
+        i += 1
+        while i < n:
+            ln = lines[i]
+            if not ln.strip():
+                j = i
+                while j < n and not lines[j].strip():
+                    j += 1
+                if j < n and indent_of(lines[j]) > 0:
+                    own.extend(lines[i:j])
+                    i = j
+                    continue
+                break
+            if indent_of(ln) > 0:
+                own.append(ln[min(col, indent_of(ln)):])
+                i += 1
+                continue
+            break
+        items.append(own)
+        j = i
+        while j < n and not lines[j].strip():
+            j += 1
+        if j < n and rx.match(lines[j]):
+            i = j
+            continue
+        break
+    return items, i, first
+
+
+def blocks(lines: list[str], state: dict) -> list[str]:
     body: list[str] = []
-    first_h1 = None
     i, n = 0, len(lines)
     while i < n:
         line = lines[i]
@@ -117,8 +179,8 @@ def convert(markdown: str, title: str | None = None) -> str:
         m = HEADING.match(line)
         if m:
             level, text = len(m.group(1)), m.group(2)
-            if level == 1 and first_h1 is None:
-                first_h1 = re.sub(r"[`*]", "", text)
+            if level == 1 and state.get("h1") is None:
+                state["h1"] = re.sub(r"[`*]", "", text)
             body.append(f'<h{level} id="{html.escape(slug(text))}">{inline(text)}</h{level}>')
             i += 1
             continue
@@ -129,32 +191,30 @@ def convert(markdown: str, title: str | None = None) -> str:
             while i < n and lines[i].strip() and "|" in lines[i]:
                 rows.append(split_row(lines[i]))
                 i += 1
-            out = ["<table>", "<thead><tr>" + "".join(f"<th>{inline(c)}</th>" for c in head) + "</tr></thead>", "<tbody>"]
+            out = [
+                '<div class="table-wrap">',
+                "<table>",
+                "<thead><tr>" + "".join(f"<th>{inline(c)}</th>" for c in head) + "</tr></thead>",
+                "<tbody>",
+            ]
             for r in rows:
                 r = (r + [""] * len(head))[: max(len(head), len(r))]
                 out.append("<tr>" + "".join(f"<td>{inline(c)}</td>" for c in r) + "</tr>")
-            out += ["</tbody>", "</table>"]
+            out += ["</tbody>", "</table>", "</div>"]
             body.append("\n".join(out))
             continue
-        kind = None
-        if BULLET.match(line):
-            kind = ("ul", BULLET)
-        elif NUMBER.match(line):
-            kind = ("ol", NUMBER)
-        if kind:
-            tag, rx = kind
-            items = []
-            while i < n:
-                mm = rx.match(lines[i])
-                if mm:
-                    items.append(mm.group(1).strip())
-                    i += 1
-                elif lines[i].startswith((" ", "\t")) and lines[i].strip() and items:
-                    items[-1] += " " + lines[i].strip()
-                    i += 1
-                else:
-                    break
-            body.append(f"<{tag}>\n" + "\n".join(f"<li>{inline(t)}</li>" for t in items) + f"\n</{tag}>")
+        rx = BULLET if BULLET.match(line) else NUMBER if NUMBER.match(line) else None
+        if rx:
+            tag = "ul" if rx is BULLET else "ol"
+            items, i, first = list_items(lines, i, rx)
+            lis = []
+            for own in items:
+                parts = blocks(own, state)
+                if parts and parts[0].startswith("<p>") and parts[0].endswith("</p>"):
+                    parts[0] = parts[0][3:-4]
+                lis.append("<li>" + "\n".join(parts) + "</li>")
+            start = f' start="{first}"' if tag == "ol" and first != 1 else ""
+            body.append(f"<{tag}{start}>\n" + "\n".join(lis) + f"\n</{tag}>")
             continue
         para = [line.strip()]
         i += 1
@@ -165,7 +225,14 @@ def convert(markdown: str, title: str | None = None) -> str:
             para.append(lines[i].strip())
             i += 1
         body.append(f"<p>{inline(' '.join(para))}</p>")
-    page_title = title or first_h1 or "Document"
+    return body
+
+
+def convert(markdown: str, title: str | None = None) -> str:
+    lines = [expand_indent(x) for x in markdown.replace("\r\n", "\n").split("\n")]
+    state: dict = {}
+    body = blocks(lines, state)
+    page_title = title or state.get("h1") or "Document"
     return (
         "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n"
         "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"

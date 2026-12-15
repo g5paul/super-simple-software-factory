@@ -46,7 +46,7 @@ These pages are about how this hub runs SSSF, and a fork can delete them.
 | [SSSF in the hub](sssf.md) | how this hub runs SSSF on itself: the guard-change chain, updates, the install clone and the project reports |
 | [Projects running SSSF](projects.md) | the repos this hub installed SSSF in, and the skill commit each is on |
 | [Open items](open.md) | every open SSSF item, each linked to its design |
-| [Moving between machines](moving-machines.md) | carry the hub's branches between the PC and the Mac in git bundles: leaving, arriving, the first time, and what goes wrong |
+| [Move between machines](moving-machines.md) | move the hub, the agentsh fork and `sssf-private` between the PC and the Mac with `./sssf-bundle.sh`: leaving, arriving, what goes wrong, the first time |
 | [Designs](designs/) | one design per feature: the decisions and why |
 | [Research](research/) | notes on outside tools and services, with sources |
 | [Postmortems](postmortems/) | what went wrong, and what changed because of it |

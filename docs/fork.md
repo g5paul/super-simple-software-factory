@@ -225,3 +225,4 @@ Each of these fixed something a run turned up.
 | 2026-12-14 | 0b4c77d | agy's permission answer picks the option by its kind and answers its id, and writes accept `Overwrite`; the Google roster paused until SSSF runs on the Mac, and the plan for that ([hub-on-mac.md](designs/hub-on-mac.md)) |
 | 2026-12-14 | b4c2095 | `tools/hub_bundle.py` moves the hub between the PC and the Mac in git bundles, step 1 of [hub-on-mac.md](designs/hub-on-mac.md); the how-to is [moving-machines.md](moving-machines.md) |
 | 2026-12-14 | e48bcf1 | `tools/hub_bundle.py` follows the engineer's cmux bundle routine: one folder per repo under a root, the how-to copied beside the bundles as Markdown and HTML, and more checks in `receive` |
+| 2026-12-14 | 504c1e9 | `./sssf-bundle.sh` moves the hub, the agentsh fork and `sssf-private` in one `make` and one `receive`, and [moving-machines.md](moving-machines.md) follows the engineer's other bundle routine step by step |

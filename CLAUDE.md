@@ -24,6 +24,15 @@ The text guard's patches are frozen since 2026-11-08, because agentsh is replaci
 
 Add a row to `docs/fork.md`'s log for the merge, and check that the README's "This fork changed or added" list still holds. Builders keep each change's own docs current, but these two summary pages are kept only by this step. Without it they went a month stale (2026-11-07 to 2026-12-14).
 
+## Moving between machines
+
+The hub, the agentsh fork and `sssf-private` move between the PC and the Mac's Lima VM in git bundles, with `./sssf-bundle.sh`. [moving-machines.md](docs/moving-machines.md) is the engineer's guide, and the engineer types its two prompts here.
+
+- **Leaving.** Commit the engineer's finished work, run `./sssf-bundle.sh make`, and report each repo's `made` and `commit` lines and the files to copy. This needs no yes: `make` writes only in the bundle folder.
+- **Arriving.** Run `./sssf-bundle.sh receive`. Before asking to merge, read the diff of every incoming commit in each repo. Then do a trial merge in a `--no-hardlinks` clone under `scratch/`, and run `tools/tests` and `adws/tests` there. Report each repo's commits, what they change and their effect on this machine, any `STOP` or conflict, and the test results. Then ask. Merge only after the engineer's yes, with the command `receive` prints, so each merge commit names its bundle. Then run the guide's tests, check `fork.md`, and delete the trial clone.
+
+The engineer's cmux session follows the same routine for its repo; its session described it on 2026-12-14. On the Mac, this session runs in the VM from a cmux-tui pane, and the other sessions run on macOS.
+
 ## Where runs go
 
 The engineer's repos run agents in an OpenShell microVM by default ([decision 15](docs/designs/openshell-sandbox.md#decided-by-the-engineer), 2026-11-18), and most also refuse host agent runs (`host_agents: false`). The hub is the exception: its `repo.yaml` keeps `sandbox: none` with `local_guard: agentsh` (agentsh rollout step 3), and `repo_settings` refuses `local_guard: agentsh` with any other sandbox. Leave the hub's `sandbox` as it is.

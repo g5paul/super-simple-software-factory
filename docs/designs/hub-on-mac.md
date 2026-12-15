@@ -26,6 +26,8 @@ The hub's local branches (`keep/*`, `guard/*`, unmerged work) aren't meant for t
 
 **Nested virtualization.** Hub SDLC runs use `--sandbox openshell`, and OpenShell's microVM needs `/dev/kvm`. Inside Lima that takes nested virtualization, which Apple's Virtualization.framework offers on M3 and later with macOS 15 or later. The Mac has an M5, so the VM is made with Lima's `vmType: vz` and `nestedVirtualization: true`. Step 2b checks it works. If it fails, hub SDLC runs on the Mac go from a second hub clone on macOS instead, which breaks the one-copy rule.
 
+**Sessions on the Mac.** The engineer runs every Claude Code session in a cmux-tui pane, on the Mac as on the PC. The hub session's pane opens a shell in the VM (`limactl shell`) and starts Claude Code there, so the VM needs its own Claude Code login and its own `~/.claude`: settings, deny rules and skills. The project sessions and the cmux session run on macOS. On the PC every session shares one machine, which is how the hub session messages them and lists them with `ListAgents`. A session in the VM may not reach one on macOS, so step 3 tests that. If it can't, the engineer relays messages, or the sessions use Remote Control.
+
 ## What moves, and how
 
 | What | How it moves |
@@ -60,7 +62,7 @@ The hub's local branches (`keep/*`, `guard/*`, unmerged work) aren't meant for t
 | 1 | `tools/hub_bundle.py` (with `tools/md_html.py`) with `make`, `receive` and `list`, and its how-to ([moving-machines.md](../moving-machines.md)). **Built.** | PC | A simple-sdlc run with `--worktree --sandbox openshell` |
 | 2 | OpenShell spike: one small simple-sdlc run in OpenShell on macOS, to check its image builds for arm64 | Mac | A Claude session on the Mac, from a brief written here |
 | 2b | The same spike inside the Lima VM, made with nested virtualization on, to check `/dev/kvm` and OpenShell's microVM there | Mac | The same session, once the VM from step 3 exists |
-| 3 | Make the Lima VM with a writable mount of `~/projects/sssf` (checked by making a bundle from inside the VM), receive the hub from a bundle, and build agentsh for arm64 three times, recording its SHA-256 | Mac | The engineer and a session in the VM |
+| 3 | Make the Lima VM with a writable mount of `~/projects/sssf` (checked by making a bundle from inside the VM), receive the hub from a bundle, check that Claude Code runs in the VM from a cmux-tui pane and whether it can message a session on macOS, and build agentsh for arm64 three times, recording its SHA-256 | Mac | The engineer and a session in the VM |
 | 4 | arm64 pins: SSSF picks the agentsh and agy pins by `uname -m` | PC | A guard run |
 | 5 | Install agentsh in the VM, then run the hub's checks and one guard run | Mac | The engineer runs the `sudo` lines; a session in the VM runs the rest |
 
@@ -71,3 +73,5 @@ Steps 1 and 2 don't depend on each other. Step 2b needs the VM from step 3. Step
 ## Open questions
 
 - **The project repos.** They live on macOS, so they need their own bundles or `origin` pushes. This plan covers only the hub and its two private companions.
+- **Sessions across the VM boundary.** Whether the hub session in the VM can message the sessions on macOS. Step 3 tests it.
+- **`sssf-private` on Google Drive.** The bundles cross by Google Drive. If Drive syncs the whole root, the private records go there too. The engineer decides whether `private/` stays in the synced root or moves by USB with `--dir`.

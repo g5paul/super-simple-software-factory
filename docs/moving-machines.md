@@ -53,7 +53,7 @@ It refuses in two cases:
 | A run is going, or a worktree under `adws/adw_data/worktrees/` has uncommitted changes | Let the run end. A run's worktree and its `sssf/<id>` branch stay on the machine that started them |
 | Tracked files have uncommitted changes | Commit or stash them. Untracked files don't count |
 
-Do the same for the other repos with `--repo`: the agentsh fork and `sssf-private`. Then copy the repo's subfolder (or the whole root) to the other machine.
+Do the same for the other repos with `--repo`: the agentsh fork and `sssf-private`. Then copy the repo's subfolder (or the whole root) to the other machine. The engineer uses Google Drive. If Drive syncs the root, `private/` goes to Drive too.
 
 ## When you arrive
 
@@ -83,7 +83,7 @@ Read `moving-machines.html` at the root first: `make` on the other machine put i
 | Problem | What to do |
 |---|---|
 | A merge conflict | Resolve it and commit as for any merge, or run `git merge --abort`. The bundle and `<other>/main` stay |
-| A damaged bundle (`damaged or incomplete`) | The copy didn't finish. Copy it again and receive again. Nothing local changed. `git bundle verify` alone passes a truncated bundle, so `receive` also counts a failed fetch as damage |
+| A damaged bundle (`damaged or incomplete`) | The copy didn't finish. With Google Drive, wait until it has finished syncing the file, then receive again; otherwise copy it again. The message says to copy it again either way. Nothing local changed. `git bundle verify` alone passes a truncated bundle, so `receive` also counts a failed fetch as damage |
 | The bundle root doesn't exist (`does not exist`) | Create the folder, or on the Mac check that the Lima mount is there. The script never creates the root |
 | The unmerged-work warning from `make` | Each bundle named holds a `main` you haven't merged. The bundle is made anyway. Receive and merge, then make again |
 | `nothing to send` from `make` | The other machine's last bundle has the same files as your `main`, and your other branches are where its are. Nothing was written |

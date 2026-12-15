@@ -1,6 +1,6 @@
 # Design: the hub on the Mac, moved by git bundles
 
-Status: plan, agreed with the engineer on 2026-12-14. Step 1 is built: `./sssf-bundle.sh` (which runs `tools/hub_bundle.py`), with its how-to in [moving-machines.md](../moving-machines.md). It follows the engineer's cmux routine (one folder per repo under a root, guide copies, stricter `receive`). One call covers the hub, the agentsh fork and `sssf-private`, and `receive` refuses a tree with uncommitted changes. Step 3 is done (2026-12-15): the VM, the moves and the arm64 agentsh build. The Google roster is paused until step 5 passes ([agy-driver.md](agy-driver.md)). The steps under [The plan](#the-plan) are in order, and the open questions at the end are still open.
+Status: plan, agreed with the engineer on 2026-12-14. Step 1 is built: `./sssf-bundle.sh` (which runs `tools/hub_bundle.py`), with its how-to in [moving-machines.md](../moving-machines.md). It follows the engineer's cmux routine (one folder per repo under a root, guide copies, stricter `receive`). One call covers the hub, the agentsh fork and `sssf-private`, and `receive` refuses a tree with uncommitted changes. Step 3 is done (2026-12-15): the VM, the moves and the arm64 agentsh build. Step 2b is under way: OpenShell is installed in the VM, and the run waits on the restart in [OpenShell in the VM](#openshell-in-the-vm). The Google roster is paused until step 5 passes ([agy-driver.md](agy-driver.md)). The steps under [The plan](#the-plan) are in order, and the open questions at the end are still open.
 
 The engineer works on two machines: a Windows PC running WSL2 Ubuntu on x86-64, and an Apple Silicon Mac with an M5 chip. The hub runs only on the PC today. This plan lets the engineer move the hub's work between the two with git bundles and run SSSF on the Mac.
 
@@ -61,7 +61,7 @@ The hub's local branches (`keep/*`, `guard/*`, unmerged work) aren't meant for t
 |---|---|---|---|
 | 1 | `./sssf-bundle.sh`, which runs `tools/hub_bundle.py` (with `tools/md_html.py`): `make`, `receive` and `list` over the hub, the agentsh fork and `sssf-private`, and its how-to ([moving-machines.md](../moving-machines.md)). **Built.** | PC | A simple-sdlc run with `--worktree --sandbox openshell` |
 | 2 | OpenShell spike: one small simple-sdlc run in OpenShell on macOS, to check its image builds for arm64 | Mac | A Claude session on the Mac, from a brief written here |
-| 2b | The same spike inside the Lima VM, made with nested virtualization on, to check `/dev/kvm` and OpenShell's microVM there | Mac | The same session, once the VM from step 3 exists |
+| 2b | The same spike inside the Lima VM, made with nested virtualization on, to check `/dev/kvm` and OpenShell's microVM there. **Under way:** see [OpenShell in the VM](#openshell-in-the-vm) | Mac | The same session, once the VM from step 3 exists |
 | 3 | Make the Lima VM with a writable mount of `~/projects/sssf` (the commands are steps Mac 1 to Mac 5 of [moving-machines.md](../moving-machines.md)) (checked by making a bundle from inside the VM), receive the hub from a bundle, check that Claude Code runs in the VM from a cmux-tui pane and whether it can message a session on macOS, and build agentsh for arm64 three times, recording its SHA-256. **Done on 2026-12-15.** The VM, the mount and the three repos came by steps Mac 1 to 8 of the guide. A bundle written in the VM showed on macOS with the same size and sha256. The hub session messages a macOS session over Remote Control. The arm64 build is under [The arm64 agentsh build](#the-arm64-agentsh-build) | Mac | The engineer and a session in the VM |
 | 4 | arm64 pins: SSSF picks the agentsh and agy pins by `uname -m` | PC | A guard run |
 | 5 | Install agentsh in the VM, then run the hub's checks and one guard run | Mac | The engineer runs the `sudo` lines; a session in the VM runs the rest |
@@ -84,6 +84,48 @@ Built in the VM on 2026-12-15, for step 3. Step 4 pins it, and step 5 installs i
 | Folder | `~/.local/share/agentsh-builds/unix-sockets-arm64/` in the VM, with `out1` to `out3`, the script and its log |
 
 Its first try stopped at exit 100 in the container's `apt-get update`, before anything compiled. The same update then passed alone, and the rerun built all three. The VM reached Debian's mirror at about 80 kB/s.
+
+### OpenShell in the VM
+
+The state on 2026-12-15, written before the Lima VM restarts to grow it. The session that did step 3 ends at the restart, so a new session in the hub picks up here.
+
+**Done in the VM:**
+
+| What | State |
+|---|---|
+| OpenShell 0.1.7 | The arm64 tarballs from the v0.1.7 release: the CLI (`aarch64-unknown-linux-musl`), and the gateway, supervisor and VM driver (`aarch64-unknown-linux-gnu`). Each was checked against NVIDIA's `*-checksums-sha256.txt`, unpacked into `~/.local/opt/openshell/bin`, and linked from `~/.local/bin`. No root, as [config.md](../../.claude/skills/sssf/references/config.md#a-local-sandbox---sandbox-openshell) says. The PC runs the same version |
+| podman | 4.9.3 from apt, rootless. It also holds `golang:1.25.4-bookworm` (838 MB) and the volumes `agentsh-gomod` and `agentsh-gocache` from the agentsh build, kept for a rebuild |
+| `/dev/kvm` | The user is in the `kvm` group (`sudo usermod -aG kvm`), which holds from the restart on. The `sudo chgrp` made before it lasts only until the restart |
+| Messaging | A session on macOS is reached only with Remote Control on in both sessions (`/remote-control`) |
+| Not started | `just openshell-setup`: no gateway service, TLS keys, `gateway.toml` or image yet. No run |
+
+**Memory.** Before the restart the Lima VM had 5 CPUs and 7.7 GB. A verify round runs a second OpenShell VM beside the build VM, at 4 vCPUs and 4096 MiB each (the gateway's default), so 8 GiB, more than the VM had. The base measured about 620 MB in use, Claude Code 290 MB of it. Step 5's guard runs put Claude agents on the base, a few hundred MB each. So the engineer chose 12 GB: about 4 for the base and 8 for two OpenShell VMs. 8 CPUs, so two VMs don't share 5.
+
+**Still to do, in order:**
+
+1. The engineer, on macOS:
+
+   ```bash
+   limactl stop sssf && limactl edit sssf --memory 12 --cpus 8 && limactl start sssf
+   ```
+
+2. The engineer, in a VM shell (`limactl shell sssf`): save the Claude token for agents in a VM, from the password manager or a new `claude setup-token`, without echoing it:
+
+   ```bash
+   mkdir -p ~/.config/sssf-sandbox && read -rs -p "Paste token, then Enter: " T && printf 'CLAUDE_CODE_OAUTH_TOKEN=%s\n' "$T" > ~/.config/sssf-sandbox/token.env && unset T && chmod 600 ~/.config/sssf-sandbox/token.env
+   ```
+
+3. The session: check that `id` lists `kvm`, that `/dev/kvm` is readable and writable, that `free -g` shows about 12 GB and `nproc` 8, and that `~/.config/sssf-sandbox/token.env` exists, without printing it. Then run `just openshell-setup` and check `openshell status`.
+4. The session: one run, `just simple-sdlc "<request>" --worktree --sandbox openshell`, with the request below. Its verify rounds run the skill suite in a VM, about 25 minutes a round on the PC, so the run takes an hour or more. Watch the trace for `/dev/kvm` or microVM errors, which are what 2b checks.
+5. The session reports the adw_id, status, cost, review findings and commits. It merges only on the engineer's yes, then marks 2b done here.
+
+**The request.** The two tests fail on `main`, on the PC as well. Fixing them is a hub code change, so it goes through a run:
+
+```text
+In tools/tests/test_md_html.py, test_guide_prompts and test_guide_style fail on main. Since commit 24851509, "When you leave a machine" in docs/moving-machines.md has four numbered steps, with "Save the local files" as the new step 1, and its leaving prompt reads "Commit what is done, save the local files, then run ./sssf-bundle.sh make and tell me what to copy." The tests still expect three steps and the old prompt. Update the two tests to match the guide, and leave the guide as it is. The hub's quality checks don't run tools/tests, so run `uv run --with pytest pytest tools/tests -q -p no:cacheprovider` and make it pass.
+```
+
+**Before the PC.** The Mac's `main` has commits the PC lacks, this note among them. Make the bundles here before working on the PC, as "When you leave a machine" in [moving-machines.md](../moving-machines.md) says.
 
 ## Open questions
 

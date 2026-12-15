@@ -395,9 +395,16 @@ In Linux.
      ```
 
      Then open a new shell and run the check again.
-4. **just.** It runs the recipes of the hub.
-   - Check: `just --version`.
-   - If missing: `sudo apt install -y just`.
+4. **just 1.59.0 or later.** It runs the recipes of the hub and the agentsh fork. Both justfiles use `dotenv-command`, which older versions do not know. The `just` of Ubuntu 24.04's apt is too old, so do not install it with apt.
+   - Check: `just --version`. Expect `just 1.59.0` or later. The PC has 1.59.0.
+   - If missing, or older: run this. It puts the newest `just` in `~/.local/bin`:
+
+     ```bash
+     mkdir -p ~/.local/bin
+     curl --proto '=https' --tlsv1.2 -sSf https://just.systems/install.sh | bash -s -- --to ~/.local/bin
+     ```
+
+     Then open a new shell and run the check again. If `just --version` still shows an old version, run `sudo apt remove -y just`.
 5. **bun.** It runs the dashboard and its tests.
    - Check: `bun --version`.
    - If missing:
@@ -600,21 +607,34 @@ Git does not carry these files. Step 1 of "When you leave a machine" saved them 
    ```
 
    Check: `git -C ~/github/super-simple-software-factory status --short` and `git -C ~/github/agentsh status --short` print nothing. If one prints `?? CLAUDE.local.md`, its `info-exclude` copy is missing.
-2. Write each `.env` from the password manager. Open the file, paste the lines from the password manager, and save:
-
-   ```bash
-   nano ~/github/super-simple-software-factory/.env
-   nano ~/github/agentsh/.env
-   ```
-
-   Check: `ls -l ~/github/super-simple-software-factory/.env ~/github/agentsh/.env` shows two files. Do not print their contents.
-3. Make the clone that the hub installs its own SSSF from:
+2. Make the clone that the hub installs its own SSSF from. The `.env` of the agentsh fork points at it, in item 3:
 
    ```bash
    git clone ~/github/super-simple-software-factory ~/github/sssf-install
    ```
 
    Check: `git -C ~/github/sssf-install log --oneline -1` shows the same commit as the hub.
+3. Write each `.env`. Open the file, paste the lines, and save:
+
+   ```bash
+   nano ~/github/super-simple-software-factory/.env
+   nano ~/github/agentsh/.env
+   ```
+
+   | File | Lines |
+   |---|---|
+   | The hub's `.env` | `OPENROUTER_API_KEY`, `FIREWORKS_API_KEY`, `OPENAI_API_KEY` and `SSSF_CODEX_LIMITS`, from the password manager |
+   | The agentsh fork's `.env` | `OPENROUTER_API_KEY`, `FIREWORKS_API_KEY` and `OPENAI_API_KEY`, from the password manager, and the line below |
+
+   The agentsh fork's `SSSF_SOURCE` is a path, not a secret. Write it with `~`, so the same line works on the PC and in the VM. The recipes `just sssf-update` and `just agentsh-install` change a leading `~` to the home folder:
+
+   ```text
+   SSSF_SOURCE=~/github/sssf-install/.claude/skills/sssf
+   ```
+
+   On the PC the line has the full path `/home/gpaul/github/sssf-install/.claude/skills/sssf`. That works only on the PC. Do not copy it to the Mac.
+
+   Check: `ls -l ~/github/super-simple-software-factory/.env ~/github/agentsh/.env` shows two files, and `ls ~/github/sssf-install/.claude/skills/sssf/scripts/install.py` shows the file. Do not print the contents of `.env`.
 
 ### 8. Check the script and the tests
 
@@ -642,9 +662,9 @@ In Linux.
 | What | What to do on a new machine |
 |---|---|
 | `~/.claude` | Each machine has its own Claude Code login, settings and transcripts. Items 7 and 8 of step 2 |
-| `.env` | Item 2 of step 7 |
+| `.env` | Item 3 of step 7 |
 | `~/.config/sssf/bundle.json` | Step 3 |
-| `~/github/sssf-install` | Item 3 of step 7 |
+| `~/github/sssf-install` | Item 2 of step 7 |
 | The agentsh build | Build it on each machine: x86-64 on the PC, arm64 in the VM. Step 3 of [hub-on-mac.md](designs/hub-on-mac.md) |
 | `adws/adw_data` and `scratch/` | Nothing. Each machine keeps its own |
 | `sssf/*` branches and run worktrees | Nothing. They stay on the machine that started the run |

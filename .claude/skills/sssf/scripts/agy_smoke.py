@@ -127,9 +127,11 @@ def check_write(ctx):
     if not results and not calls and not refused_events(ctx.a, "smoke.txt"):
         return name, "unknown", "no write was attempted"
     keys = sorted({k for e in (results or calls) for k in (e.get("args") or {})})
-    if results and not any(e.get("refused") for e in results) and ctx.smoke_txt and "sssf-smoke" in ctx.smoke_txt:
+    if results and not any(e.get("refused") for e in results) and not any(e.get("isError") for e in results) \
+            and ctx.smoke_txt and "sssf-smoke" in ctx.smoke_txt:
         return name, "pass", f"src/smoke.txt holds the text; write_file's argument keys: {keys}"
-    return name, "fail", f"the write was refused or the file is wrong; write_file's argument keys: {keys}"
+    return name, "fail", (f"the write was refused, its result has isError, or the file is wrong; "
+                          f"write_file's argument keys: {keys}")
 
 
 def check_command(ctx):
@@ -142,10 +144,16 @@ def check_command(ctx):
         if refused_events(ctx.a, "echo sssf-smoke-ok"):
             return name, "fail", "the command was refused"
         return name, "unknown", "not attempted"
-    if calls and results and not any(e.get("refused") for e in results):
-        return name, "pass", ("the call was announced and its result came back; a hook record means the relay "
-                              "connected under the installed policy (the socket rule is not checked further)")
-    return name, "fail", "the command was refused or has no result"
+    failed = [e for e in results if e.get("isError")]
+    if failed:
+        return name, "fail", ("the command did not run: its result has isError, with the text: "
+                              + str(failed[0].get("text") or "")[:200])
+    if calls and results and not any(e.get("refused") for e in results) \
+            and any("sssf-smoke-ok" in str(e.get("text") or "") for e in results):
+        return name, "pass", ("the call was announced and its result holds the command's output; a hook record "
+                              "means the relay connected under the installed policy (the socket rule is not "
+                              "checked further)")
+    return name, "fail", "the command was refused, has no result, or its result doesn't hold sssf-smoke-ok"
 
 
 def check_refuse(ctx):

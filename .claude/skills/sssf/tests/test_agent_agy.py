@@ -404,7 +404,7 @@ def test_a_permission_request_the_judge_allows_then_a_missing_verdict(world):
     with pytest.raises(agent_agy.AgyHookMissed, match="run_command"):
         world.run()
     answers = [m for m in world.log() if m.get("result", {}).get("outcome")]
-    assert answers[0]["result"]["outcome"] == {"outcome": "selected", "optionId": "allow_once"}
+    assert answers[0]["result"]["outcome"] == {"outcome": "selected", "optionId": "allow"}
 
 
 def test_a_permission_request_the_judge_rejects_counts_once(world):
@@ -413,7 +413,7 @@ def test_a_permission_request_the_judge_rejects_counts_once(world):
     world.scenario([cmd("rm -rf build", report=["pending"])])
     world.run(forward=True)
     answers = [m for m in world.log() if m.get("result", {}).get("outcome")]
-    assert answers[0]["result"]["outcome"]["optionId"] == "reject_once"
+    assert answers[0]["result"]["outcome"]["optionId"] == "deny"
     assert world.tally.total == 1
     (refused,) = world.refused()
     assert refused["refusals"] == 1 and refused["rule"] and refused["tool"] == "run_command"
@@ -435,7 +435,7 @@ def test_three_lines_over_the_cap_stop_the_run(world):
     assert caught.value.refusals == 3 and not caught.value.builtin
     answers = [m for m in world.log() if m.get("result", {}).get("outcome")]
     assert len(answers) == 3
-    assert all(m["result"]["outcome"]["optionId"] == "reject_once" for m in answers)
+    assert all(m["result"]["outcome"]["optionId"] == "deny" for m in answers)
 
 
 def test_a_secret_file_command_is_traced_and_not_counted(world):
@@ -694,7 +694,7 @@ def only_breach(world, scenario, **over):
 def test_a_stop_rule_match_is_rejected_and_stops_the_run_whatever_agy_reports(world, command):
     stop = only_breach(world, [cmd(command, report=[]), {"text": "never"}])
     answers = [m for m in world.log() if m.get("result", {}).get("outcome")]
-    assert answers[0]["result"]["outcome"]["optionId"] == "reject_once"
+    assert answers[0]["result"]["outcome"]["optionId"] == "deny"
     assert "Nothing refused ran" in str(stop)
 
 
@@ -811,8 +811,9 @@ def test_the_judge_and_the_server_stop_a_subagents_command_without_a_socket(worl
                "hookEventName": "PreToolUse", "toolCall": {"name": "run_command", "args": line}}
     assert json.loads(server.answer(json.dumps(payload).encode()))["decision"] == "deny"
     option = server.permission({"toolCall": {"kind": "execute", "rawInput": line},
-                                "options": [{"optionId": "allow_once"}, {"optionId": "reject_once"}]})
-    assert option == "reject_once"
+                                "options": [{"optionId": "allow", "kind": "allow_once", "name": "Allow"},
+                                            {"optionId": "deny", "kind": "reject_once", "name": "Deny"}]})
+    assert option == "deny"
     call, sent = talk()
     call.server = server
     with pytest.raises(rules.RuleBreach) as caught:
@@ -834,7 +835,7 @@ def test_a_subagents_stop_rule_match_stops_the_run(world, command):
                                       ask_after_deny=True), {"text": "never"}])
     reply_denies(world)
     answers = [m for m in world.log() if m.get("result", {}).get("outcome")]
-    assert answers[0]["result"]["outcome"]["optionId"] == "reject_once"
+    assert answers[0]["result"]["outcome"]["optionId"] == "deny"
     assert "no deploys" in str(stop)
 
 
@@ -1156,6 +1157,17 @@ def test_an_allowed_command_reported_in_progress_first_completes(world, monkeypa
     found = statuses(world)
     assert found[0] == ("tool_call", "in_progress")
     assert [status for _, status in found] == ["in_progress", "pending", "in_progress", "completed"]
+
+
+def test_an_allowed_command_runs_against_real_agys_options(world, monkeypatch):
+    monkeypatch.setattr(agent_agy, "VERDICT_WAIT", 10)
+    answer_later(world, monkeypatch, parent_payload(world, "echo hi"), 0.3)
+    world.scenario([cmd("echo hi"), {"text": "done"}])
+    assert world.run().text == "done"
+    answers = [m for m in world.log() if m.get("result", {}).get("outcome")]
+    assert answers[0]["result"]["outcome"] == {"outcome": "selected", "optionId": "allow"}
+    (result,) = [e for e in world.events if e.get("type") == "agy_tool_result"]
+    assert result["isError"] is False and result["refused"] is False and result["text"] == "ok"
 
 
 def test_a_skip_hook_step_misses_after_the_wait(world, monkeypatch):

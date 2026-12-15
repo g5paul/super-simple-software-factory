@@ -8,10 +8,11 @@ stops the run on it (agent_agy.py), so a stop rule's command never runs, a subag
 What it adds is a closed table of the tools and argument shapes it knows (ARGS). Anything else is
 denied, so a wrong guess costs a working tool, never an unchecked call.
 
-Two shapes are assumed, because the spike recorded neither:
-  * write_file and edit_file take WRITE_PATH_KEY, and optionally WRITE_CONTENT_KEY and toolSummary,
-    and no other key. A real write in another shape is denied until it is recorded; an edit that
-    carries old and new text most likely is.
+One shape is still a guess:
+  * write_file and edit_file take WRITE_PATH_KEY, and optionally WRITE_CONTENT_KEY, WRITE_OVERWRITE_KEY
+    (a boolean) and toolSummary, and no other key. That is the shape of the spike's edit-kind requests
+    and of the smoke run's write_file; an edit that carries old and new text is denied until it is
+    recorded.
   * read_url and execute_url have no entry in ARGS, so every call to them is denied.
 grep, find and ls map to no agy tool, so an agy agent searches through run_command.
 
@@ -88,8 +89,9 @@ _MATCHING = threading.RLock()
 PERMISSION_WAIT = 0.5
 _SAFE = re.compile(r"[A-Za-z0-9_./-]+")
 
-WRITE_PATH_KEY = "Path"             # assumed, by analogy with read_file's Path
-WRITE_CONTENT_KEY = "Content"       # assumed: the research note says only "in rawInput"
+WRITE_PATH_KEY = "Path"             # recorded: the spike's edit-kind requests and the smoke run of 2026-12-14
+WRITE_CONTENT_KEY = "Content"       # recorded, the same
+WRITE_OVERWRITE_KEY = "Overwrite"   # recorded on 5 of the spike's 15 edit-kind requests, always a boolean
 
 TOOL_NAMES = {"read": ("read_file",), "bash": ("run_command",), "edit": ("edit_file",),
               "write": ("write_file",), "grep": (), "find": (), "ls": (),
@@ -112,10 +114,11 @@ ARGS = {
     "invoke_subagent": _args({"Prompt"}, {"Role", "TypeName"}),
     "send_message": _args({"Message", "Recipient"}),
     "update_steps": _args({"steps"}),
-    "write_file": _args({WRITE_PATH_KEY}, {WRITE_CONTENT_KEY}),
-    "edit_file": _args({WRITE_PATH_KEY}, {WRITE_CONTENT_KEY}),
+    "write_file": _args({WRITE_PATH_KEY}, {WRITE_CONTENT_KEY, WRITE_OVERWRITE_KEY}),
+    "edit_file": _args({WRITE_PATH_KEY}, {WRITE_CONTENT_KEY, WRITE_OVERWRITE_KEY}),
 }
 
+# An option's `kind`, never its id: real agy's ids are "allow" and "deny".
 ALLOW_ONCE = "allow_once"
 REJECT_ONCE = "reject_once"
 KINDS = {"execute": ("run_command",), "edit": ("write_file", "edit_file"), "read": ("read_file",)}
@@ -243,6 +246,8 @@ def _fits(name: str, args: dict) -> bool:
         return isinstance(args["CommandLine"], str)
     if name in ("read_file", "write_file", "edit_file"):
         key = "Path" if name == "read_file" else WRITE_PATH_KEY
+        if name != "read_file" and not isinstance(args.get(WRITE_OVERWRITE_KEY, False), bool):
+            return False
         return isinstance(args[key], str) and bool(args[key])
     return True
 
@@ -389,12 +394,41 @@ def judge(call, rules_: CallRules) -> Verdict:
         return _no_shape(name)
 
 
+def _option_id(params, allow: bool) -> str:
+    """The `optionId` to answer a `session/request_permission` with. Options are picked by `kind`, as ACP
+    means them to be: real agy's are {"optionId": "allow", "kind": "allow_once"} and {"optionId": "deny",
+    "kind": "reject_once"}. With `allow`, the first id whose options all have kind `allow_once`; otherwise,
+    or when there is none, the first id whose options all have kind `reject_once`. An id that two options
+    of different kinds share is never sent, so an `allow_always` option is never chosen.
+
+    When the request offers no such reject option (a malformed request), the answer is an id the request
+    doesn't offer: `reject_once`, with `sssf-` put in front until no offered option holds it. agy can't
+    read that as an allow, because it names none of its options, and agy 1.5.28 reads an id it didn't
+    offer as a denial ("user denied permission to run command", the smoke run of 2026-12-14).
+    Never raises on values JSON can hold."""
+    options = params.get("options") if isinstance(params, dict) else None
+    kinds: dict = {}
+    for option in options if isinstance(options, list) else ():
+        if isinstance(option, dict) and isinstance(option.get("optionId"), str):
+            kind = option.get("kind")
+            kinds.setdefault(option["optionId"], set()).add(kind if isinstance(kind, str) else None)
+    for kind in ((ALLOW_ONCE, REJECT_ONCE) if allow else (REJECT_ONCE,)):
+        for chosen, held in kinds.items():
+            if chosen and held == {kind}:
+                return chosen
+    fallback = REJECT_ONCE
+    while fallback in kinds:
+        fallback = "sssf-" + fallback
+    return fallback
+
+
 def permission_option(params, rules_: CallRules) -> tuple[str, Verdict]:
-    """The option id to send for a `session/request_permission`, and the verdict behind it. The driver's
-    main thread calls this, so it waits at most PERMISSION_WAIT for the judge's lock and answers Reject
-    when it can't get it. Each held name is judged at most once."""
+    """The option id to send for a `session/request_permission`, and the verdict behind it. The id is the
+    one `_option_id` picks by the option's kind. The driver's main thread calls this, so it waits at most
+    PERMISSION_WAIT for the judge's lock and answers Reject when it can't get it. Each held name is judged
+    at most once."""
     if not _MATCHING.acquire(timeout=PERMISSION_WAIT):
-        return REJECT_ONCE, _busy()
+        return _option_id(params, False), _busy()
     try:
         call = params.get("toolCall") if isinstance(params, dict) else None
         kind = call.get("kind") if isinstance(call, dict) else None
@@ -413,12 +447,9 @@ def permission_option(params, rules_: CallRules) -> tuple[str, Verdict]:
                         verdict = tried
                     if tried.allow:
                         break
-        options = params.get("options") if isinstance(params, dict) else None
-        has_allow = isinstance(options, list) and any(
-            isinstance(o, dict) and o.get("optionId") == ALLOW_ONCE for o in options)
-        return (ALLOW_ONCE if verdict.allow and has_allow else REJECT_ONCE), verdict
+        return _option_id(params, verdict.allow), verdict
     except Exception:
-        return REJECT_ONCE, _no_shape("tool")
+        return _option_id(params, False), _no_shape("tool")
     finally:
         _MATCHING.release()
 

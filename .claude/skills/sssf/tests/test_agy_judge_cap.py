@@ -137,7 +137,7 @@ def test_a_four_megabyte_line_is_denied_at_once(capped):
 def test_the_permission_request_meets_the_same_cap(capped):
     line = "echo " + "a" * agy_guard.MAX_COMMAND
     option, verdict = asked(capped, "execute", {"CommandLine": line})
-    assert option == agy_guard.REJECT_ONCE
+    assert option == "deny"
     assert "longer than SSSF judges" in verdict.reason
 
 
@@ -221,7 +221,8 @@ def test_no_shipped_file_holds_the_old_pattern():
 
 
 def test_every_shipped_push_rule_refuses():
-    files = [SKILL / "references" / "config.md", SKILL / "templates" / "repo.yaml"]
+    # config.md's example is a stop rule on purpose since eddc0df, so it is not listed here.
+    files = [SKILL / "templates" / "repo.yaml"]
     custom = SKILL.parents[2] / "docs" / "guide" / "customize.md"
     if custom.exists():
         files.append(custom)
@@ -253,7 +254,8 @@ def test_the_new_pattern_is_portable(mode):
 
 FLOOD_LINE = "eval 'git" + " -git" * 817 + " '"      # 4,096 characters: 0.57 s to judge
 ECHO = {"toolCall": {"kind": "execute", "rawInput": {"CommandLine": "echo hi"}},
-        "options": [{"optionId": "allow_once"}, {"optionId": "reject_once"}]}
+        "options": [{"optionId": "allow", "kind": "allow_once", "name": "Allow"},
+                    {"optionId": "deny", "kind": "reject_once", "name": "Deny"}]}
 
 
 def flooding(server, refuse, count=16):
@@ -291,7 +293,7 @@ def test_a_flood_does_not_hold_the_permission_answer(capped, tmp_path):
             start = time.monotonic()
             option = server.permission(ECHO)
             took.append(time.monotonic() - start)
-            assert option in (agy_guard.REJECT_ONCE, agy_guard.ALLOW_ONCE)
+            assert option in ("deny", "allow")
     finally:
         end()
     assert all(t < 2 for t in took), took
@@ -327,9 +329,9 @@ def test_a_held_lock_rejects_within_the_wait_and_a_free_one_allows(capped):
         release.set()
         holder.join(10)
     (option, verdict), took = out[0]
-    assert option == agy_guard.REJECT_ONCE and "judge was busy" in verdict.reason
+    assert option == "deny" and "judge was busy" in verdict.reason
     assert 0.8 * agy_guard.PERMISSION_WAIT <= took < 2
-    assert asked(capped, "execute", {"CommandLine": "echo hi"})[0] == agy_guard.ALLOW_ONCE
+    assert asked(capped, "execute", {"CommandLine": "echo hi"})[0] == "allow"
 
 
 def test_permission_option_judges_each_held_name_once(capped, monkeypatch):
@@ -348,14 +350,14 @@ def test_permission_option_judges_each_held_name_once(capped, monkeypatch):
         return list(names), option, verdict
 
     got, option, _ = seen("execute", {"CommandLine": "cat .env"})
-    assert got == ["run_command"] and option == agy_guard.REJECT_ONCE
+    assert got == ["run_command"] and option == "deny"
     got, option, _ = seen("execute", {"CommandLine": "ls"})
-    assert got == ["run_command"] and option == agy_guard.ALLOW_ONCE
+    assert got == ["run_command"] and option == "allow"
     got, option, verdict = seen("edit", {"Path": ".claude/x"})
-    assert got == ["write_file", "edit_file"] and option == agy_guard.REJECT_ONCE
+    assert got == ["write_file", "edit_file"] and option == "deny"
     assert "write_file" in verdict.reason
     got, option, _ = seen("edit", {"Path": "src/a.py"})
-    assert got == ["write_file"] and option == agy_guard.ALLOW_ONCE
+    assert got == ["write_file"] and option == "allow"
 
 
 def test_the_permission_wait_is_short_against_the_hooks_timeout():

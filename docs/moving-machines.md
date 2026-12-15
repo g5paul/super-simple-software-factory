@@ -647,8 +647,31 @@ In Linux.
    ./sssf-bundle.sh list; echo "exit $?"
    ```
 
-   Check: three blocks, `=== hub`, `=== agentsh` and `=== private`. Each block shows the bundle from the PC as `merged`. The last line is `exit 0`.
-2. Run the tests of the scripts and of the chains:
+   Check: three blocks, `=== hub`, `=== agentsh` and `=== private`. In each block the newest bundle from the PC shows `merged`. The last line is `exit 0`.
+2. If the newest bundle of a repo shows `not merged`, a newer bundle came after the one you cloned. Take it the usual way:
+   1. Run this. It fetches the newest bundle of each repo and prints a merge command for each repo that is behind:
+
+      ```bash
+      ./sssf-bundle.sh receive
+      ```
+
+   2. Run the merge command that it prints, in the folder of that repo. For the hub it looks like this:
+
+      ```bash
+      cd ~/github/super-simple-software-factory
+      git merge --no-ff -m 'Merge sssf-hub-20261215T155107Z-pc-00647d5.bundle' pc/main
+      ```
+
+   3. If the hub got a merge, move `sssf-install` to the new `main` too:
+
+      ```bash
+      git -C ~/github/sssf-install pull --ff-only
+      ```
+
+   4. If `receive` also printed lines under `== other branches that come in or move`, do item 8 of "When you arrive at a machine".
+
+   Check: `./sssf-bundle.sh list` shows the newest bundle of each repo as `merged`.
+3. Run the tests of the scripts and of the chains:
 
    ```bash
    uv run --with pytest pytest tools/tests -q -p no:cacheprovider

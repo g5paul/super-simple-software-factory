@@ -9,7 +9,7 @@ If a tool is missing, go to "The first time on a machine" at the end of this gui
 | Item | Value |
 |---|---|
 | Root | The folder on each machine that holds the bundles and this guide. Google Drive syncs it |
-| Root on the PC | `/mnt/c/Users/georgepaul/projects/sssf` in WSL, which Windows shows as `C:\Users\gpaul\projects\sssf`. The root is under the Windows home because Google Drive for Windows syncs it |
+| Root on the PC | `/mnt/c/Users/gpaul/projects/sssf` in WSL, which Windows shows as `C:\Users\gpaul\projects\sssf`. The root is under the Windows home because Google Drive for Windows syncs it |
 | Root on the Mac | `/Users/georgepaul/projects/sssf` in the Lima VM, which macOS shows as `~/projects/sssf`. The VM sees it through a writable mount |
 | Folders under the root | `hub`, `agentsh` and `private` |
 | Bundle name | `<name>-<UTC time>-<pc|mac>-<commit>.bundle`. The name is `sssf-hub`, `agentsh` or `sssf-private` |
@@ -60,7 +60,7 @@ If a tool is missing, go to "The first time on a machine" at the end of this gui
 
       ```text
       === hub: /home/gpaul/github/super-simple-software-factory
-      made /mnt/c/Users/georgepaul/projects/sssf/hub/sssf-hub-20261215T042320Z-pc-b20083b.bundle
+      made /mnt/c/Users/gpaul/projects/sssf/hub/sssf-hub-20261215T042320Z-pc-b20083b.bundle
       commit b20083b7c73d783cc205c0e93c2a6ee9a266f534
       ```
 
@@ -70,7 +70,7 @@ If a tool is missing, go to "The first time on a machine" at the end of this gui
 
    Check: each repo shows a `made` line and a `commit` line, or `no new commits`, or `nothing to send`.
 4. Copy the new files.
-   1. The new files are in the folders `hub`, `agentsh` and `private` under the root. The root is `/mnt/c/Users/georgepaul/projects/sssf` on the PC, and `~/projects/sssf` in macOS on the Mac.
+   1. The new files are in the folders `hub`, `agentsh` and `private` under the root. The root is `/mnt/c/Users/gpaul/projects/sssf` on the PC, and `~/projects/sssf` in macOS on the Mac.
    2. Google Drive syncs the whole root, the guide and `private/` too. With a USB drive, copy each new `.bundle` file to the same folder under the root of the other machine.
    3. Keep each file name.
 
@@ -223,7 +223,7 @@ How to use this section:
 | Where steps 1 to 8 run | A WSL2 Ubuntu terminal | The Lima VM `sssf`: run `limactl shell sssf` in Terminal or in a cmux-tui pane |
 | User name | `gpaul` in WSL. The Windows user is `gpaul` too | `georgepaul` on macOS. Lima gives the VM user the same name |
 | Linux system | Ubuntu 24.04, `x86_64` | Ubuntu 24.04, `aarch64` |
-| Root: the folder with the bundles and this guide | `/mnt/c/Users/georgepaul/projects/sssf` in WSL. Windows shows it as `C:\Users\gpaul\projects\sssf` | `~/projects/sssf` on macOS. The VM sees the same folder at `/Users/georgepaul/projects/sssf`, through a writable mount |
+| Root: the folder with the bundles and this guide | `/mnt/c/Users/gpaul/projects/sssf` in WSL. Windows shows it as `C:\Users\gpaul\projects\sssf` | `~/projects/sssf` on macOS. The VM sees the same folder at `/Users/georgepaul/projects/sssf`, through a writable mount |
 | The hub | `~/github/super-simple-software-factory` | `~/github/super-simple-software-factory` in the VM |
 | The agentsh fork | `~/github/agentsh` | `~/github/agentsh` in the VM |
 | `sssf-private` | `~/github/sssf-private` | `~/github/sssf-private` in the VM |
@@ -353,7 +353,7 @@ In Linux.
    ```
 
    Check: `Ubuntu 24.04` with a point release, and `aarch64` in the VM on the Mac or `x86_64` on the PC.
-2. Check that you see the root and can write to it. The commands show the path in the VM on the Mac. On the PC, use `/mnt/c/Users/georgepaul/projects/sssf`:
+2. Check that you see the root and can write to it. The commands show the path in the VM on the Mac. On the PC, use `/mnt/c/Users/gpaul/projects/sssf`:
 
    ```bash
    ls /Users/georgepaul/projects/sssf
@@ -470,7 +470,7 @@ The settings file tells the script two things. `machine` is the name of this mac
 1. On the PC, the file is this. Nothing to do there:
 
    ```json
-   {"machine": "pc", "root": "/mnt/c/Users/georgepaul/projects/sssf"}
+   {"machine": "pc", "root": "/mnt/c/Users/gpaul/projects/sssf"}
    ```
 
 2. In the VM on the Mac, write it with this command:
@@ -494,7 +494,7 @@ Check: `cat ~/.config/sssf/bundle.json` prints the line for this machine.
 
 In Linux.
 
-1. Set the root, and the machine that the bundles come from. These values are for the VM on the Mac. On the PC, use `ROOT=/mnt/c/Users/georgepaul/projects/sssf` and `FROM=mac`:
+1. Set the root, and the machine that the bundles come from. These values are for the VM on the Mac. On the PC, use `ROOT=/mnt/c/Users/gpaul/projects/sssf` and `FROM=mac`:
 
    ```bash
    ROOT=/Users/georgepaul/projects/sssf
@@ -509,6 +509,7 @@ In Linux.
    git clone -b main "$B" ~/github/super-simple-software-factory
    ```
 
+   From here, Claude Code can do the rest of the steps with you. See "Let Claude do the rest" after this step.
 3. Clone the agentsh fork:
 
    ```bash
@@ -530,6 +531,41 @@ for r in super-simple-software-factory agentsh sssf-private; do git -C ~/github/
 ```
 
 For example, the bundle `sssf-hub-20261215T042320Z-pc-b20083b.bundle` gives a first line that starts with `b20083b`.
+
+### Let Claude do the rest
+
+You can do every step by hand. Or, from here, a Claude Code session in the hub can do items 3 and 4 of step 4 and steps 5 to 8 with you. It runs each command and each check, and you approve each one.
+
+1. Make sure that these are done. Do them by hand:
+   - Item 7 of step 2: Claude Code is installed in Linux, and you are logged in.
+   - Item 8 of step 2: the deny rules are in `~/.claude/settings.json`. Then the session cannot push, even once.
+   - Step 3: the settings file is written.
+   - Item 2 of step 4: the hub is cloned.
+2. Open a cmux-tui pane, and start Claude Code in the hub. On the Mac:
+
+   ```bash
+   limactl shell sssf
+   cd ~/github/super-simple-software-factory
+   claude
+   ```
+
+   On the PC, start `claude` in the hub, in WSL.
+3. In the Claude window, type:
+
+   ```text
+   Read docs/moving-machines.md. This is the first time on this machine. Steps Mac 1 to Mac 5, steps 1 to 3 and item 2 of step 4 are done. Do items 3 and 4 of step 4, then steps 5 to 8, one step at a time, and run each check. At item 3 of step 7, tell me which lines to paste into each .env and do not write the secrets yourself. Do not push anything.
+   ```
+
+4. When Claude Code asks for permission to run a command, read it, and choose Yes if it matches the step.
+5. After step 7, type `/exit`, and start `claude` again in the hub. Claude Code reads `CLAUDE.local.md` only when a session starts, and that file comes in item 1 of step 7. Until then the session does not have the rules of this machine, for example to never name the private repos. Then type:
+
+   ```text
+   Read docs/moving-machines.md. Steps up to 7 are done. Do step 8 and run each check.
+   ```
+
+In the VM, `sudo` asks for no password, so Claude Code can run `sudo apt install` with only your Yes. The VM sees only the root of the Mac, not the rest of your home folder.
+
+Check: step 8 passes.
 
 ### 5. Make every branch
 
@@ -679,6 +715,29 @@ In Linux.
    ```
 
    Check: each ends with `passed` and no `failed`. `just quality` runs the whole suite, and it needs agentsh in the VM. Run it after the later steps of [hub-on-mac.md](designs/hub-on-mac.md).
+
+### What comes next
+
+After step 8, the three repos are on this machine, and the move routine at the top of this guide works. This guide ends here.
+
+On the Mac, the next work is in [hub-on-mac.md](designs/hub-on-mac.md), "The plan". Steps 1 to 8 of this guide did part of its step 3: the VM, the mount and the repos. Do the rest in this order:
+
+| Order | Step of the plan | What | Where |
+|---|---|---|---|
+| 1 | The rest of 3 | Check that a bundle made in the VM lands in `~/projects/sssf` on macOS. Check that the hub session in the VM can send a message to a session on macOS. Build agentsh for arm64 three times, and record the SHA-256 | A Claude Code session in the hub, in the VM |
+| 2 | 2b | Run one small simple-sdlc run in OpenShell inside the VM, to check `/dev/kvm` and the OpenShell microVM | The same session |
+| 3 | 4 | Add the arm64 pins, so that SSSF picks the agentsh build and the agy version by `uname -m` | A guard run, on the machine that has the hub's newest work |
+| 4 | 5 | Install agentsh in the VM. Then run `just quality` and one guard run | You run the `sudo` lines. The session runs the rest |
+
+Step 2 of the plan, the same spike on macOS without the VM, is needed only for the project repos, which stay on macOS. It can wait.
+
+To start, in a cmux-tui pane, run `limactl shell sssf`, then `cd ~/github/super-simple-software-factory` and `claude`. In the Claude window, type:
+
+```text
+Read docs/designs/hub-on-mac.md and the "What comes next" part of docs/moving-machines.md. The repos are moved into the VM. Do the rest of step 3 of the plan, one check at a time, and stop before anything that needs sudo or a guard change.
+```
+
+Work on the hub on one machine at a time. Before you work on the PC again, make the bundles on the Mac and receive them on the PC. "When you leave a machine" and "When you arrive at a machine" say how.
 
 ### What stays on each machine
 

@@ -22,7 +22,7 @@ This fork changed or added:
 - the [operator session](docs/concepts.md#the-operator-session), the Claude Code session that launches and follows runs, in a container;
 - VM runs in an OpenShell microVM on your own machine, or in a Vercel or E2B remote VM. The engineer's projects all run in OpenShell; only this hub runs agents on the host;
 - rules each repo owns, checked on every shell command an agent runs;
-- agentsh, an opt-in sandbox for runs on the host with `sandbox: none`, described in [where a run runs](docs/concepts.md#where-a-run-runs). It needs the fork's patched agentsh build, whose patches aren't published;
+- agentsh, an opt-in sandbox for runs on the host with `sandbox: none`, described in [where a run runs](docs/concepts.md#where-a-run-runs). It needs the fork's patched agentsh build, whose patches aren't published, and runs on x86-64 only until a working arm64 build is pinned;
 - the guard-change chain, which reviews every change to the guard code, and a second, separate bypass review before each guard change merges;
 - a Google roster through Antigravity's `agy` CLI, still being built and paused until SSSF runs on the engineer's Mac: [agy-driver.md](docs/designs/agy-driver.md) says where it stands.
 

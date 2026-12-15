@@ -46,8 +46,6 @@ POLICY_DIR = "/etc/agentsh/policies"
 SERVER = "unix:///run/agentsh/agentsh.sock"
 API = "http://127.0.0.1:18080"
 PINNED_SHA256 = "4a47b236eb7b02558c081bd9222657d8a8c7bea57518198ec924ce64ccc3ab00"   # x86_64: build f04de696 on export/ae304995
-# aarch64: the same build f04de696 on export/ae304995, built on aarch64
-PINNED_SHA256_ARM64 = "e678f0fa3deb00bd2583a0242b7d64e0f5c35daeabc74a1dc0933257249568dd"
 ATTACH_SECONDS = 30
 PAGE = 5000
 PRUNE_STATUS = "/var/lib/sssf-agentsh-prune/status.json"
@@ -83,7 +81,9 @@ def pinned_sha256() -> str:
     if machine == "x86_64":
         return PINNED_SHA256
     if machine == "aarch64":
-        return PINNED_SHA256_ARM64
+        raise AgentshRefused("SSSF pins no aarch64 agentsh build: the pinned build has no working aarch64 "
+                             "binary yet. Set `local_guard: none` in adws/adw_sssf_config/repo.yaml to run "
+                             "without agentsh")
     raise AgentshRefused(f"SSSF pins no agentsh build for this machine ({machine!r}); it supports x86_64 and "
                          "aarch64. Set `local_guard: none` in adws/adw_sssf_config/repo.yaml to run without agentsh")
 

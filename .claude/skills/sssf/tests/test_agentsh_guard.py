@@ -5223,19 +5223,22 @@ def stand_in_sha(machine) -> str:
     return hashlib.sha256(Path(agentsh_guard.BINARY).read_bytes()).hexdigest()
 
 
-def test_on_aarch64_check_machine_accepts_the_arm64_pin(machine, monkeypatch):
+def test_on_aarch64_check_machine_refuses_the_arm64_build(machine, monkeypatch):
     on_machine(monkeypatch, "aarch64")
-    monkeypatch.setattr(agentsh_guard, "PINNED_SHA256_ARM64", stand_in_sha(machine))
-    monkeypatch.setattr(agentsh_guard, "PINNED_SHA256", "0" * 64)
-    machine.config.write_text(agentsh_guard.render_config(machine.guard.config_template,
-                                                          [p.name for p in machine.guard.policies.values()]))
-    agentsh_guard.check_machine(machine.guard)
+    monkeypatch.setattr(agentsh_guard, "hashlib", types.SimpleNamespace(
+        sha256=lambda data: types.SimpleNamespace(hexdigest=lambda: ARM_PIN)))
+    with pytest.raises(agentsh_guard.AgentshRefused, match="pins no aarch64 agentsh build"):
+        agentsh_guard.check_machine(machine.guard)
 
 
-def test_on_aarch64_render_config_names_the_arm64_pin(monkeypatch):
+def test_on_aarch64_render_config_refuses_and_writes_no_pin_line(monkeypatch):
     on_machine(monkeypatch, "aarch64")
-    last = agentsh_guard.render_config(TEMPLATE.read_text(), ["sssf-a", "sssf-b"]).splitlines()[-1]
-    assert f"sha256 {ARM_PIN} " in last and X86_PIN not in last
+    with pytest.raises(agentsh_guard.AgentshRefused, match="pins no aarch64 agentsh build"):
+        agentsh_guard.render_config(TEMPLATE.read_text(), ["sssf-a", "sssf-b"])
+
+
+def test_agentsh_guard_has_no_arm64_pin():
+    assert not hasattr(agentsh_guard, "PINNED_SHA256_ARM64")
 
 
 def test_on_aarch64_check_machine_refuses_the_x86_64_build(machine, monkeypatch):
@@ -5247,7 +5250,6 @@ def test_on_aarch64_check_machine_refuses_the_x86_64_build(machine, monkeypatch)
 
 def test_on_x86_64_check_machine_refuses_the_arm64_build(machine, monkeypatch):
     on_machine(monkeypatch, "x86_64")
-    monkeypatch.setattr(agentsh_guard, "PINNED_SHA256_ARM64", stand_in_sha(machine))
     monkeypatch.setattr(agentsh_guard, "PINNED_SHA256", "0" * 64)
     with pytest.raises(agentsh_guard.AgentshRefused, match="pinned"):
         agentsh_guard.check_machine(machine.guard)
@@ -5257,8 +5259,7 @@ def test_on_x86_64_render_config_bytes_are_main_s(monkeypatch):
     on_machine(monkeypatch, "x86_64")
     text = agentsh_guard.render_config(TEMPLATE.read_text(), ["sssf-a", "sssf-b"])
     assert hashlib.sha256(text.encode()).hexdigest() == "a64efd5c56fd73f2c3e61fda9a272de78ecf23f29475376584f44c32556f601c"
-    assert agentsh_guard.PINNED_SHA256 == X86_PIN and agentsh_guard.PINNED_SHA256_ARM64 == ARM_PIN
-
+    assert agentsh_guard.PINNED_SHA256 == X86_PIN
 
 def test_on_riscv64_render_config_and_check_machine_refuse(machine, monkeypatch):
     on_machine(monkeypatch, "riscv64")

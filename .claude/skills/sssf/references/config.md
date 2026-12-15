@@ -941,7 +941,7 @@ Install step, once per repo and again after those settings change:
 A run refuses to start, with a message, when:
 
 - the service isn't active;
-- the binary isn't the pinned build (the pin line in the rendered config names `BINARY`, `CONFIG`, `POLICY_DIR`, `SERVER`, `API` and the sha256 for this machine, so an edit to any of them in the checkout refuses as "differs"). The pin is chosen by `uname -m` (`agentsh_guard.pinned_sha256()`): `x86_64` `4a47b236eb7b02558c081bd9222657d8a8c7bea57518198ec924ce64ccc3ab00`, `aarch64` `e678f0fa3deb00bd2583a0242b7d64e0f5c35daeabc74a1dc0933257249568dd`, any other machine refuses. An `x86_64` install needs no reinstall after this update, since the rendered config's bytes are unchanged;
+- the binary isn't the pinned build (the pin line in the rendered config names `BINARY`, `CONFIG`, `POLICY_DIR`, `SERVER`, `API` and the sha256 for this machine, so an edit to any of them in the checkout refuses as "differs"). The pin is chosen by `uname -m` (`agentsh_guard.pinned_sha256()`): `x86_64` `4a47b236eb7b02558c081bd9222657d8a8c7bea57518198ec924ce64ccc3ab00`; `aarch64` refuses with "SSSF pins no aarch64 agentsh build" until a working arm64 build is pinned (the one built on 2026-12-15 is held back), and any other machine refuses. An `x86_64` install needs no reinstall after this update, since the rendered config's bytes are unchanged;
 - `BINARY` or `CONFIG` is a link. The install writes root-owned files there, never links;
 - the installed config differs from what the checkout renders, apart from `policies.allowed`, where other repos' names may sit;
 - an installed policy differs from the generated one;

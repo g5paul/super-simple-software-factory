@@ -133,7 +133,7 @@ In tools/tests/test_md_html.py, test_guide_prompts and test_guide_style fail on 
 
 | What | Effect | What was done |
 |---|---|---|
-| `.env` line `SSSF_CODEX_LIMITS=1` with the sample's trailing comment, which holds an apostrophe ("plan's") | `just` can't parse `.env`, so every recipe stops before it runs | The comment moved onto its own line in this machine's `.env`. The sample keeps the trap: open.md row |
+| `.env` line `SSSF_CODEX_LIMITS=1` with the sample's trailing comment, which holds an apostrophe ("plan's") | `just` can't parse `.env`, so every recipe stops before it runs | The comment moved onto its own line in this machine's `.env`. Fixed in `.env.sample` and the skill's `templates/env.sample` on 2026-12-15, by hand on the PC. The other trailing comments parse |
 | `just openshell-setup` doesn't register the gateway with the CLI | `openshell status` says "No gateway configured". On the PC the entry was made by hand in the first OpenShell test | Registered by hand: `openshell gateway add https://127.0.0.1:17670 --local --name openshell`. It now says Connected, mTLS, 0.1.7. open.md row |
 | The image's node is x86-64: `sandbox_openshell.py` downloads `node-v{NODE}-linux-x64.tar.xz` on every machine | The image build stops at `npm install -g @anthropic-ai/claude-code` with `/usr/local/bin/node: Syntax error: "(" unexpected`. No SSSF run can start in OpenShell on arm64 | Nothing: `sandbox_openshell.py` is guard code. It goes with step 4's guard run, on the PC, since a guard run here needs agentsh, which needs step 4's pin |
 

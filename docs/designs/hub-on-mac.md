@@ -1,6 +1,6 @@
 # Design: the hub on the Mac, moved by git bundles
 
-Status: plan, agreed with the engineer on 2026-12-14. Nothing is built yet. The Google roster is paused until step 5 passes ([agy-driver.md](agy-driver.md)). The steps under [The plan](#the-plan) are in order, and the open questions at the end are still open.
+Status: plan, agreed with the engineer on 2026-12-14. Step 1 is built: `tools/hub_bundle.py`, with its how-to in [moving-machines.md](../moving-machines.md). The Google roster is paused until step 5 passes ([agy-driver.md](agy-driver.md)). The steps under [The plan](#the-plan) are in order, and the open questions at the end are still open.
 
 The engineer works on two machines: a Windows PC running WSL2 Ubuntu on x86-64, and an Apple Silicon Mac with an M5 chip. The hub runs only on the PC today. This plan lets the engineer move the hub's work between the two with git bundles and run SSSF on the Mac.
 
@@ -46,16 +46,18 @@ The hub's local branches (`keep/*`, `guard/*`, unmerged work) aren't meant for t
 
 **Where bundles go.** A folder on each side that the engineer syncs or copies between machines. Lima mounts the Mac's home folder read-only by default, so the VM needs one writable mount for the bundle folder.
 
-**Two rules the script enforces:**
+`git bundle verify` passes a truncated bundle, because it doesn't read the pack. So `receive` also treats a failed fetch as a damaged copy.
+
+**Two rules `tools/hub_bundle.py` enforces:**
 
 - **No move during a run.** `make` refuses while an `adw_*.py` process runs or a worktree under `adws/adw_data/worktrees/` has uncommitted work. A run's worktree and its `sssf/<id>` branch stay on the machine that started it.
-- **No surprise sandbox change.** `receive` stops if the bundle changes the `sandbox` or `local_guard` lines of the hub's `repo.yaml`. The hub's `sandbox: none` with `local_guard: agentsh` holds on both machines.
+- **No surprise sandbox change.** `receive` fetches the bundle, prints STOP and exits 3 if it changes the `sandbox` or `local_guard` lines of the hub's `repo.yaml`, and never merges. The hub's `sandbox: none` with `local_guard: agentsh` holds on both machines.
 
 ## The plan
 
 | # | Step | Where | Who |
 |---|---|---|---|
-| 1 | `hub-bundle.sh` with `make`, `receive` and `list`, and its how-to | PC | A simple-sdlc run with `--worktree --sandbox openshell` |
+| 1 | `tools/hub_bundle.py` with `make`, `receive` and `list`, and its how-to ([moving-machines.md](../moving-machines.md)). **Built.** | PC | A simple-sdlc run with `--worktree --sandbox openshell` |
 | 2 | OpenShell spike: one small simple-sdlc run in OpenShell on macOS, to check its image builds for arm64 | Mac | A Claude session on the Mac, from a brief written here |
 | 2b | The same spike inside the Lima VM, made with nested virtualization on, to check `/dev/kvm` and OpenShell's microVM there | Mac | The same session, once the VM from step 3 exists |
 | 3 | Make the Lima VM, receive the hub from a bundle, and build agentsh for arm64 three times, recording its SHA-256 | Mac | The engineer and a session in the VM |

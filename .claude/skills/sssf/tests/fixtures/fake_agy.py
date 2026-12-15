@@ -8,7 +8,7 @@ Scenario keys: auth_error (true: code -32000, "not signed in"; a string: that me
 an object: sent as the error itself), models, levels, session_id, hook (the relay's path), calls (the calls
 root), log_env, turn (a list of steps). A step is one of:
   {"text": ...}  {"thought": ...}  {"usage_update": {"used": n, "size": n}}
-  {"tool": {"name", "args", "skip_hook", "report_completed_anyway", "report", "subagent", "ask_after_deny", "hook_delay",
+  {"tool": {"name", "args", "skip_hook", "report_completed_anyway", "report", "output", "subagent", "ask_after_deny", "hook_delay",
             "frozen_relay", "relay_records_first", "status_after_run", "marker"}}
   {"client_request": "<method>"}  {"silent": seconds}
   {"ask_open": <rawInput>}  sends a permission request of kind `execute` with that rawInput and goes on
@@ -24,12 +24,15 @@ A tool step reports the call in_progress first and then runs the relay as agy do
 (`/usr/bin/python3 -I <hook> <calls>`, the hook input on stdin), as the spike's recordings (2026-12-10)
 show real agy does. On a deny it reports the call failed with the reason. On an allow of a command, write
 or edit it reports pending, asks the client for permission and follows the answer: in_progress then
-completed, or failed "rejected". An allowed call that asks nothing is reported completed.
+completed, or failed with agy's denial text (for a command, `permission check failed for unsandboxed
+"<command>": user denied permission to run command`; for a write or edit, no text). Any answer but the
+`allow` option, selected, is a denial. The options are real agy's ids and kinds (OPTIONS). An allowed call that asks nothing is reported completed.
 Optional tool keys:
+  output: the rawOutput of a completed call, `ok` by default.
   hook_delay: seconds the fake sleeps just before it starts the relay (no effect with skip_hook).
   report: a list of statuses that replaces the fake's own sequence for the call, on every outcome (hook
     deny, permission reject, allow). The first goes out as a `tool_call` with the shown fields, the rest
-    as `tool_call_update`. `completed` carries rawOutput "ok", `failed` the deny reason or "rejected".
+    as `tool_call_update`. `completed` carries rawOutput "ok", `failed` the deny reason or the denial text.
     `[]` reports nothing. Without `report` the sequences above stay. With `report` the relay runs first, then the permission
     request, then the listed statuses.
   subagent: the hook input's conversationId is SESSION + "-sub" (rootConversationId stays SESSION), and
@@ -59,6 +62,9 @@ LOG = os.environ["FAKE_AGY_LOG"]
 SESSION = f"sess-fake-{os.getpid()}" if SCENARIO.get("session_per_process") else SCENARIO.get("session_id", "sess-fake-1")
 KINDS = {"run_command": "execute", "write_file": "edit", "edit_file": "edit", "read_file": "read"}
 _ids = [1000]
+# The options real agy 1.5.28 offers: ids "allow" and "deny", kinds allow_once and reject_once.
+OPTIONS = [{"optionId": "allow", "kind": "allow_once", "name": "Allow"},
+           {"optionId": "deny", "kind": "reject_once", "name": "Deny"}]
 
 
 def log(entry):
@@ -105,7 +111,7 @@ def run_tool(step, number):
     def send_status(status, failed_text):
         body = {"status": status}
         if status == "completed":
-            body["rawOutput"] = "ran anyway" if step.get("report_completed_anyway") else "ok"
+            body["rawOutput"] = "ran anyway" if step.get("report_completed_anyway") else step.get("output", "ok")
         elif status == "failed":
             body["rawOutput"] = failed_text
         if sent[0] == 0:
@@ -124,8 +130,7 @@ def run_tool(step, number):
         return ask_client("session/request_permission", {
             "sessionId": SESSION,
             "toolCall": {"toolCallId": tid, "kind": KINDS[name], "rawInput": args},
-            "options": [{"optionId": "allow_once", "kind": "allow_once", "name": "Allow"},
-                        {"optionId": "reject_once", "kind": "reject_once", "name": "Reject"}]})
+            "options": OPTIONS})
 
     def relay(delay):
         payload = {"conversationId": SESSION + "-sub" if sub else SESSION, "rootConversationId": SESSION,
@@ -166,8 +171,10 @@ def run_tool(step, number):
             send_status("pending", "")
         answer = ask()
         outcome = (answer.get("result") or {}).get("outcome") or {}
-        if outcome.get("optionId") != "allow_once":
-            report(["failed"] if own else ["pending", "failed"], "rejected")
+        if not (outcome.get("outcome") == "selected" and outcome.get("optionId") == "allow"):
+            denied = (f'permission check failed for unsandboxed "{args.get("CommandLine", "")}": '
+                      "user denied permission to run command") if name == "run_command" else ""
+            report(["failed"] if own else ["pending", "failed"], denied)
             return
         report(["in_progress", "completed"] if own else ["pending", "in_progress", "completed"], "")
         return
@@ -209,8 +216,7 @@ def run_steps(steps, prompt_id):
             send({"id": _ids[0], "method": "session/request_permission", "params": {
                 "sessionId": SESSION,
                 "toolCall": {"toolCallId": "open-1", "kind": "execute", "rawInput": step["ask_open"]},
-                "options": [{"optionId": "allow_once", "kind": "allow_once", "name": "Allow"},
-                            {"optionId": "reject_once", "kind": "reject_once", "name": "Reject"}]}})
+                "options": OPTIONS}})
         elif "client_request" in step:
             ask_client(step["client_request"], {"sessionId": SESSION})
         elif "silent" in step:

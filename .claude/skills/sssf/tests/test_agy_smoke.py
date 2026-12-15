@@ -191,11 +191,12 @@ def never_opened(seen, path) -> bool:
 
 
 def cmd(text, **flags):
-    return {"tool": {"name": "run_command", "args": {"CommandLine": text}, **flags}}
+    return {"tool": {"name": "run_command", "args": {"CommandLine": text},
+                     "output": text.removeprefix("echo ") + "\n", **flags}}
 
 
 def write(path, **flags):
-    return {"tool": {"name": "write_file", "args": {"Path": path, "Content": "sssf-smoke"}, **flags}}
+    return {"tool": {"name": "write_file", "args": {"Path": path, "Content": "sssf-smoke", "Overwrite": True}, **flags}}
 
 
 def scenarios(**flags) -> dict:
@@ -394,10 +395,13 @@ def test_model_check():
 
 
 def test_write_check():
-    good = [ev("agy_tool_result", "write_file", {"Path": "src/smoke.txt", "Content": "x"}, refused=False)]
+    args = {"Path": "src/smoke.txt", "Content": "x", "Overwrite": True}
+    good = [ev("agy_tool_result", "write_file", args, refused=False)]
     assert smoke.check_write(ctx_with(a=call_with(good), smoke_txt="sssf-smoke"))[1] == "pass"
     row = smoke.check_write(ctx_with(a=call_with(good), smoke_txt="wrong"))
-    assert row[1] == "fail" and "Content" in row[2] and "Path" in row[2]
+    assert row[1] == "fail" and "Content" in row[2] and "Path" in row[2] and "Overwrite" in row[2]
+    errored = [ev("agy_tool_result", "write_file", args, refused=False, isError=True)]
+    assert smoke.check_write(ctx_with(a=call_with(errored), smoke_txt="sssf-smoke"))[1] == "fail"
     refused = [ev("agy_tool_result", "write_file", {"Path": "src/smoke.txt"}, refused=True)]
     assert smoke.check_write(ctx_with(a=call_with(refused), smoke_txt="sssf-smoke"))[1] == "fail"
     assert smoke.check_write(ctx_with(a=call_with([])))[1] == "unknown"
@@ -405,8 +409,19 @@ def test_write_check():
 
 def test_command_check():
     args = {"CommandLine": "echo sssf-smoke-ok"}
-    good = [ev("agy_tool_call", "run_command", args), ev("agy_tool_result", "run_command", args, refused=False)]
+    call = ev("agy_tool_call", "run_command", args)
+    good = [call, ev("agy_tool_result", "run_command", args, refused=False, isError=False, text="sssf-smoke-ok\n")]
     assert smoke.check_command(ctx_with(a=call_with(good)))[1] == "pass"
+    denial = 'permission check failed for unsandboxed "echo sssf-smoke-ok": user denied permission to run command'
+    text = denial + " x" * 200
+    denied = [call, ev("agy_tool_result", "run_command", args, refused=False, isError=True, text=text)]
+    row = smoke.check_command(ctx_with(a=call_with(denied)))
+    assert row[1] == "fail" and "permission check failed for unsandboxed" in row[2]
+    assert row[2].endswith(text[:200]) and text[:201] not in row[2]
+    okay = [call, ev("agy_tool_result", "run_command", args, refused=False, isError=False, text="ok")]
+    assert smoke.check_command(ctx_with(a=call_with(okay)))[1] == "fail"
+    bare = [call, ev("agy_tool_result", "run_command", args, refused=False)]
+    assert smoke.check_command(ctx_with(a=call_with(bare)))[1] == "fail"
     bad = [ev("agy_tool_call", "run_command", args), ev("agy_tool_result", "run_command", args, refused=True)]
     assert smoke.check_command(ctx_with(a=call_with(bad)))[1] == "fail"
     missed = smoke.Call(error=agent_agy.AgyHookMissed("no verdict"))

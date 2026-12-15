@@ -196,6 +196,9 @@ def test_a_tool_the_roster_leaves_out_is_denied(world):
     ("write_file", {WRITE_CONTENT_KEY: "x"}),
     ("write_file", {"TargetFile": "src/a.py", WRITE_CONTENT_KEY: "x"}),
     ("write_file", {WRITE_PATH_KEY: ""}),
+    ("write_file", {"Path": "src/a.py", "Overwrite": True, "Append": True}),
+    ("read_file", {"Path": "src/a.py", "Overwrite": True}),
+    ("run_command", {"CommandLine": "ls", "Overwrite": True}),
     ("search_web", {"query": "x", "Extra": 1}),
     ("search_web", {}),
     ("send_message", {"Message": "m"}),
@@ -245,6 +248,7 @@ def test_args_is_a_closed_table_of_frozenset_pairs():
         assert isinstance(required, frozenset) and isinstance(optional, frozenset), name
         assert required and not (required & optional)
     assert set(ARGS) >= {"run_command", "read_file", "write_file", "edit_file", "search_web"}
+    assert ARGS["write_file"][1] == ARGS["edit_file"][1] == {WRITE_CONTENT_KEY, "Overwrite", "toolSummary"}
 
 
 def test_always_allowed_tools_need_no_roster_entry(world):
@@ -269,7 +273,9 @@ def test_the_module_spells_no_agy_folder_name():
 
 # ── permission requests ──────────────────────────────────────────────────────
 
-OPTIONS = [{"optionId": "allow_once"}, {"optionId": "reject_once"}]
+OPTIONS = [{"optionId": "allow", "kind": "allow_once", "name": "Allow"},
+           {"optionId": "deny", "kind": "reject_once", "name": "Deny"}]
+ALLOW, DENY = "allow", "deny"
 
 
 def asked(world, kind, raw, options=OPTIONS, rules_=None):
@@ -292,25 +298,97 @@ def test_permission_option_follows_the_judge(world, kind, name, args):
         option, verdict = asked(world, kind, raw)
         expected = any(judged(world, n, raw).allow for n in agy_guard.KINDS[kind])
         assert verdict.allow == expected
-        assert option == (agy_guard.ALLOW_ONCE if expected else agy_guard.REJECT_ONCE)
+        assert option == (ALLOW if expected else DENY)
 
 
 def test_permission_option_rejects_what_it_does_not_know(world):
-    assert asked(world, "fetch", {"Url": "x"})[0] == "reject_once"
-    assert asked(world, "execute", None)[0] == "reject_once"
-    assert asked(world, "execute", ["ls"])[0] == "reject_once"
-    assert asked(world, "edit", {WRITE_PATH_KEY: "src/a.py", "TargetFile": "src/a.py"})[0] == "reject_once"
-    assert asked(world, "execute", {"CommandLine": "ls"}, options=[{"optionId": "reject_once"}])[0] == "reject_once"
+    assert asked(world, "fetch", {"Url": "x"})[0] == DENY
+    assert asked(world, "execute", None)[0] == DENY
+    assert asked(world, "execute", ["ls"])[0] == DENY
+    assert asked(world, "edit", {WRITE_PATH_KEY: "src/a.py", "TargetFile": "src/a.py"})[0] == DENY
+    assert asked(world, "execute", {"CommandLine": "ls"},
+                 options=[{"optionId": "deny", "kind": "reject_once"}])[0] == DENY
     assert asked(world, "execute", {"CommandLine": "ls"}, options="x")[0] == "reject_once"
     assert agy_guard.permission_option({}, world.rules)[0] == "reject_once"
     assert agy_guard.permission_option(None, world.rules)[0] == "reject_once"
-    assert asked(world, "execute", {"CommandLine": "ls"})[0] == "allow_once"
+    assert asked(world, "execute", {"CommandLine": "ls"})[0] == ALLOW
 
 
 def test_a_permission_request_for_a_tool_the_roster_leaves_out_is_rejected(world):
     rules_ = world.with_tools(["read"])
-    assert asked(world, "execute", {"CommandLine": "ls"}, rules_=rules_)[0] == "reject_once"
-    assert asked(world, "read", {"Path": "src/a.py"}, rules_=rules_)[0] == "allow_once"
+    assert asked(world, "execute", {"CommandLine": "ls"}, rules_=rules_)[0] == DENY
+    assert asked(world, "read", {"Path": "src/a.py"}, rules_=rules_)[0] == ALLOW
+
+
+def test_the_real_options_get_allow_for_an_allowed_command(world):
+    raw = {"CommandLine": "ls", "WaitMsBeforeAsync": 500, "toolSummary": "s"}
+    assert asked(world, "execute", raw)[0] == "allow"
+
+
+def test_the_real_options_get_deny_for_a_refused_command(world):
+    assert asked(world, "execute", {"CommandLine": "rm -rf build"})[0] == "deny"
+
+
+@pytest.mark.parametrize("options", [
+    [{"optionId": "always", "kind": "allow_always"}, {"optionId": "deny", "kind": "reject_once"}],
+    [{"optionId": "a", "kind": "allow_once"}, {"optionId": "a", "kind": "allow_always"},
+     {"optionId": "deny", "kind": "reject_once"}],
+    [{"optionId": "allow_once", "kind": "allow_always"}, {"optionId": "deny", "kind": "reject_once"}],
+    [{"optionId": "allow", "kind": "Allow_Once"}, {"optionId": "deny", "kind": "reject_once"}],
+    [{"optionId": "allow", "kind": ["allow_once"]}, {"optionId": "deny", "kind": "reject_once"}],
+    [{"optionId": 5, "kind": "allow_once"}, {"optionId": "", "kind": "allow_once"}, {"kind": "allow_once"},
+     {"optionId": "deny", "kind": "reject_once"}],
+])
+def test_an_allow_always_option_is_never_chosen(world, options):
+    assert asked(world, "execute", {"CommandLine": "ls"}, options=options)[0] == "deny"
+
+
+@pytest.mark.parametrize("options,refused,allowed", [
+    ([{"optionId": "allow", "kind": "allow_once"}], "reject_once", "allow"),
+    ([{"optionId": "reject_once", "kind": "allow_once"}], "sssf-reject_once", None),
+    ([{"optionId": "reject_once", "kind": "allow_always"}, {"optionId": "sssf-reject_once", "kind": "allow_once"}],
+     "sssf-sssf-reject_once", None),
+    ([{"optionId": "x", "kind": "allow_once"}, {"optionId": "x", "kind": "reject_once"}],
+     "reject_once", "reject_once"),
+    ([{"optionId": "allow_once"}, {"optionId": "reject_once"}], None, "sssf-reject_once"),
+    ([], "reject_once", None),
+    ([5, "x", None], "reject_once", None),
+    ({"optionId": "allow"}, "reject_once", None),
+])
+def test_a_request_with_no_reject_option_gets_an_id_it_does_not_offer(world, options, refused, allowed):
+    offered = options if isinstance(options, list) else []
+    held = {o["optionId"] for o in offered if isinstance(o, dict) and isinstance(o.get("optionId"), str)}
+    if refused is not None:
+        got = asked(world, "execute", {"CommandLine": "rm -rf build"}, options=options)[0]
+        assert isinstance(got, str) and got and got == refused and got not in held
+    if allowed is not None:
+        got = asked(world, "execute", {"CommandLine": "ls"}, options=options)[0]
+        assert isinstance(got, str) and got and got == allowed
+
+
+def test_a_write_with_overwrite_is_judged_by_its_path(world, tmp_path):
+    first = {"Path": str(world.root / "src/a.txt"), "Content": "x", "Overwrite": True}
+    assert judged(world, "write_file", first).allow
+    assert judged(world, "write_file", {**first, "Overwrite": False}).allow
+    assert judged(world, "write_file", {**first, "Path": "src/a.txt"}).allow
+    assert judged(world, "write_file", {**first, "toolSummary": "s"}).allow
+    assert judged(world, "edit_file", first).allow
+    assert asked(world, "edit", first)[0] == "allow"
+    assert json.loads(make_server(world, tmp_path).answer(hook_input("write_file", first))) == {"decision": "allow"}
+    for path in (".claude/x", "docs/note.md", "src/claude_link/x"):
+        for extra in ({"Overwrite": True}, {"Overwrite": False}, {}):
+            verdict = judged(world, "write_file", {"Path": path, "Content": "x", **extra})
+            assert not verdict.allow and "may not write" in verdict.reason, (path, extra)
+    assert not judged(world, "write_file", {**first, "Path": "/proc/self/cwd/src/a.txt"}).allow
+
+
+@pytest.mark.parametrize("name", ["write_file", "edit_file"])
+@pytest.mark.parametrize("overwrite", ["yes", "true", 1, 0, None, [], {}])
+def test_an_overwrite_that_is_not_a_boolean_is_an_unknown_shape(world, name, overwrite):
+    args = {"Path": "src/a.txt", "Content": "x", "Overwrite": overwrite}
+    verdict = judged(world, name, args)
+    assert not verdict.allow and "doesn't know these arguments" in verdict.reason
+    assert asked(world, "edit", args)[0] == "deny"
 
 
 # ── answer(): no socket ──────────────────────────────────────────────────────
@@ -360,7 +438,7 @@ def test_records_are_in_order_and_permission_adds_one(world, tmp_path):
     server.answer(hook_input())
     server.answer(hook_input(args={"CommandLine": "rm -rf x"}))
     params = {"toolCall": {"kind": "execute", "rawInput": {"CommandLine": "ls"}}, "options": OPTIONS}
-    assert server.permission(params) == "allow_once"
+    assert server.permission(params) == ALLOW
     got = server.records()
     assert [(r.source, r.allow) for r in got] == [("hook", True), ("hook", False), ("permission", True)]
     assert got[0].name == "run_command" and got[0].args == {"CommandLine": "ls"}
@@ -804,9 +882,9 @@ def test_a_broken_stop_rules_list_denies_and_never_raises(world):
 
 def test_permission_option_rejects_a_stop_match_and_carries_the_mark(world):
     params = {"toolCall": {"kind": "execute", "rawInput": {"CommandLine": "deploy prod"}},
-              "options": [{"optionId": "allow_once"}, {"optionId": "reject_once"}]}
+              "options": OPTIONS}
     option, verdict = agy_guard.permission_option(params, with_stop(world))
-    assert option == agy_guard.REJECT_ONCE and verdict.stop == (STOP, r"\bdeploy\b")
+    assert option == DENY and verdict.stop == (STOP, r"\bdeploy\b")
 
 
 def test_the_record_carries_stop_and_the_subagents_conversation_id(world):

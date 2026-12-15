@@ -83,7 +83,7 @@ def test_each_command_is_denied_with_claude_codes_reason(review, command):
     assert expected is not None
     assert not verdict.allow and verdict.reason == expected
     option, _ = asked(review, "execute", {"CommandLine": command})
-    assert option == agy_guard.REJECT_ONCE
+    assert option == "deny"
 
 
 @pytest.mark.parametrize("command", COMMANDS)
@@ -184,7 +184,7 @@ def test_the_walk_follows_links_it_is_told_of(open_review, monkeypatch):
 def test_permission_requests_on_proc_paths_are_rejected(open_review):
     for kind, tool in (("edit", {"Path": "/proc/self/cwd/x"}), ("read", {"Path": "/proc/self/cwd/creds.pem"})):
         option, verdict = asked(open_review, kind, tool)
-        assert option == agy_guard.REJECT_ONCE and not verdict.allow
+        assert option == "deny" and not verdict.allow
 
 
 def test_ordinary_paths_still_pass(open_review):

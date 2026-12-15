@@ -1247,6 +1247,12 @@ Not installed. The bind fix comes with it, and SSSF's policies have no bind rule
 
 Guard run 50b3b9fa pinned the build, added no bind rule (the engineer chose to let the smoke run show whether a harness or a check needs one), and rendered the `agy` socket glob in clean form. The install and the smoke run are still to do.
 
+**The arm64 build, 2026-12-15.** For the hub in the Mac's Lima VM ([hub-on-mac.md](hub-on-mac.md#the-arm64-agentsh-build)), built in the VM, since the cgo link to libseccomp isn't cross-compiled. Not pinned and not installed: step 4 of that plan pins it, and step 5 installs it.
+
+| Build | Version | sha256 | Folder |
+|---|---|---|---|
+| `export/ae304995` at `f04de696`, arm64. Built three times with the same bytes, the same way as the x86-64 build ([agentsh/build.sh](agentsh/build.sh)) | `0.20.6-dev.fork+f04de696` | `e678f0fa3deb00bd2583a0242b7d64e0f5c35daeabc74a1dc0933257249568dd` | `~/.local/share/agentsh-builds/unix-sockets-arm64/out1/` in the VM |
+
 ### Status on 2026-11-09: published, opt-in
 
 The default stays `local_guard: text`, in the template and in `config.md`, so publishing the hub changes no repo's guard. A repo turns agentsh on itself, with `local_guard: agentsh` and the engineer's sudo install. Two repos have: the hub since dd07d8f, and sssf-sandbox. Both are Python with Claude Code rosters. Projects update from the local hub, not the fork, so they're one `sssf-update` from this code either way, and still on the text guard after it.

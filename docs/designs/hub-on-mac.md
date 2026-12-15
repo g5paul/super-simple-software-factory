@@ -1,6 +1,6 @@
 # Design: the hub on the Mac, moved by git bundles
 
-Status: plan, agreed with the engineer on 2026-12-14. Step 1 is built: `./sssf-bundle.sh` (which runs `tools/hub_bundle.py`), with its how-to in [moving-machines.md](../moving-machines.md). It follows the engineer's cmux routine (one folder per repo under a root, guide copies, stricter `receive`). One call covers the hub, the agentsh fork and `sssf-private`, and `receive` refuses a tree with uncommitted changes. The Google roster is paused until step 5 passes ([agy-driver.md](agy-driver.md)). The steps under [The plan](#the-plan) are in order, and the open questions at the end are still open.
+Status: plan, agreed with the engineer on 2026-12-14. Step 1 is built: `./sssf-bundle.sh` (which runs `tools/hub_bundle.py`), with its how-to in [moving-machines.md](../moving-machines.md). It follows the engineer's cmux routine (one folder per repo under a root, guide copies, stricter `receive`). One call covers the hub, the agentsh fork and `sssf-private`, and `receive` refuses a tree with uncommitted changes. Step 3 is done (2026-12-15): the VM, the moves and the arm64 agentsh build. The Google roster is paused until step 5 passes ([agy-driver.md](agy-driver.md)). The steps under [The plan](#the-plan) are in order, and the open questions at the end are still open.
 
 The engineer works on two machines: a Windows PC running WSL2 Ubuntu on x86-64, and an Apple Silicon Mac with an M5 chip. The hub runs only on the PC today. This plan lets the engineer move the hub's work between the two with git bundles and run SSSF on the Mac.
 
@@ -62,7 +62,7 @@ The hub's local branches (`keep/*`, `guard/*`, unmerged work) aren't meant for t
 | 1 | `./sssf-bundle.sh`, which runs `tools/hub_bundle.py` (with `tools/md_html.py`): `make`, `receive` and `list` over the hub, the agentsh fork and `sssf-private`, and its how-to ([moving-machines.md](../moving-machines.md)). **Built.** | PC | A simple-sdlc run with `--worktree --sandbox openshell` |
 | 2 | OpenShell spike: one small simple-sdlc run in OpenShell on macOS, to check its image builds for arm64 | Mac | A Claude session on the Mac, from a brief written here |
 | 2b | The same spike inside the Lima VM, made with nested virtualization on, to check `/dev/kvm` and OpenShell's microVM there | Mac | The same session, once the VM from step 3 exists |
-| 3 | Make the Lima VM with a writable mount of `~/projects/sssf` (the commands are steps Mac 1 to Mac 5 of [moving-machines.md](../moving-machines.md)) (checked by making a bundle from inside the VM), receive the hub from a bundle, check that Claude Code runs in the VM from a cmux-tui pane and whether it can message a session on macOS, and build agentsh for arm64 three times, recording its SHA-256. **The VM, the mount and the three repos done on 2026-12-15**, by steps Mac 1 to 8 of the guide; the rest is next | Mac | The engineer and a session in the VM |
+| 3 | Make the Lima VM with a writable mount of `~/projects/sssf` (the commands are steps Mac 1 to Mac 5 of [moving-machines.md](../moving-machines.md)) (checked by making a bundle from inside the VM), receive the hub from a bundle, check that Claude Code runs in the VM from a cmux-tui pane and whether it can message a session on macOS, and build agentsh for arm64 three times, recording its SHA-256. **Done on 2026-12-15.** The VM, the mount and the three repos came by steps Mac 1 to 8 of the guide. A bundle written in the VM showed on macOS with the same size and sha256. The hub session messages a macOS session over Remote Control. The arm64 build is under [The arm64 agentsh build](#the-arm64-agentsh-build) | Mac | The engineer and a session in the VM |
 | 4 | arm64 pins: SSSF picks the agentsh and agy pins by `uname -m` | PC | A guard run |
 | 5 | Install agentsh in the VM, then run the hub's checks and one guard run | Mac | The engineer runs the `sudo` lines; a session in the VM runs the rest |
 
@@ -70,8 +70,23 @@ Steps 1 and 2 don't depend on each other. Step 2b needs the VM from step 3. Step
 
 **The pins today.** `agy_guard.py` pins agy 1.5.28 for linux-x64 (`AGY_VERSION`, `AGY_SHA256`, `AGY_URL`), and `agentsh_guard.py` pins one agentsh build (`PINNED_SHA256`). agy's installer manifest has a `linux_arm64` build: on 2026-12-14 it served 1.5.30 for `linux_arm64`, `linux_amd64` and `darwin_arm64`. 1.5.28's arm64 build is still served, at the pinned URL with `linux-x64/cli_linux_x64.tar.gz` changed to `linux-arm/cli_linux_arm64.tar.gz`. So step 4 adds a 1.5.28 arm64 pin and keeps the version (the engineer, 2026-12-14). A version bump would mean checking agy's ACP behaviour again.
 
+### The arm64 agentsh build
+
+Built in the VM on 2026-12-15, for step 3. Step 4 pins it, and step 5 installs it.
+
+| Item | Value |
+|---|---|
+| Source | `f04de696`, the tip of `export/ae304995` in `~/github/agentsh`, taken with `git archive`. The same commit as the x86-64 pin |
+| Recipe | [agentsh/build.sh](agentsh/build.sh): the PC's script for `f04de696`, with the build folder as its argument. `golang:1.25.4-bookworm` under rootless podman 4.9.3, CGO on, linked to libseccomp, `-trimpath` |
+| Version | `agentsh 0.20.6-dev.fork+f04de696` |
+| sha256 | `e678f0fa3deb00bd2583a0242b7d64e0f5c35daeabc74a1dc0933257249568dd`, the same in all three builds, 45,319,992 bytes each |
+| Links | `libseccomp.so.2` and `libc.so.6` from `/lib/aarch64-linux-gnu` |
+| Folder | `~/.local/share/agentsh-builds/unix-sockets-arm64/` in the VM, with `out1` to `out3`, the script and its log |
+
+Its first try stopped at exit 100 in the container's `apt-get update`, before anything compiled. The same update then passed alone, and the rerun built all three. The VM reached Debian's mirror at about 80 kB/s.
+
 ## Open questions
 
 - **The project repos.** They live on macOS, so they need their own bundles or `origin` pushes. This plan covers only the hub and its two private companions.
-- **Sessions across the VM boundary.** Whether the hub session in the VM can message the sessions on macOS. Step 3 tests it.
+- **Sessions across the VM boundary.** Settled on 2026-12-15, in step 3. `ListAgents` in the VM sees no session on macOS, because peer messaging reaches only sessions on the same machine, and macOS is another machine. With Remote Control on in both sessions, the hub session listed the cmux session on macOS, sent it a message, and got its reply. So a session that the hub session messages needs Remote Control on, and the engineer turns it on with `/remote-control`.
 - **`sssf-private` on Google Drive.** The bundles cross by Google Drive. If Drive syncs the whole root, the private records go there too. The engineer decides whether `private/` stays in the synced root or moves by USB with `--dir`.

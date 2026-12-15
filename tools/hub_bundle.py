@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Move a git repo between the PC and the Mac in git bundles.
+"""Move the hub, the agentsh fork and sssf-private between the PC and the Mac in git bundles.
 
-Run as `python3 -I tools/hub_bundle.py <command>`. Commands:
+Run it in the hub as `./sssf-bundle.sh <command>`. That runs
+`python3 -I tools/hub_bundle.py <command>` from the hub, so every bundle
+carries the version of the script that made it. Commands:
 
   make     Leave a machine: write a full bundle of every local branch except
            sssf/*, and every tag, into the repo's bundle folder. For the hub
@@ -9,20 +11,30 @@ Run as `python3 -I tools/hub_bundle.py <command>`. Commands:
            tools/md_html.py) to the root.
   receive  Arrive at a machine: fetch the other machine's newest bundle into
            refs/remotes/<other>/*, print what comes in and the merge command.
-           It never merges and changes no local branch, file or index entry.
+           It refuses a repo with uncommitted changes to tracked files, before
+           it fetches anything. It never merges and changes no local branch,
+           file or index entry.
   list     List the bundles in the folder, newest first.
+
+With no --repo, each command works on the hub first, then on the agentsh fork,
+then on sssf-private, under a header line for each. By default the two
+companions are the hub's siblings: <hub's parent>/agentsh and
+<hub's parent>/sssf-private. bundle.json may name other paths:
+{"repos": {"agentsh": "<path>", "private": "<path>"}}. A companion that is not
+on this machine is skipped and named. Nothing is cloned.
 
 Settings come from ~/.config/sssf/bundle.json, for example
 {"machine": "pc", "root": "/path/to/sssf"}. The root has no default and must
-already exist. Each repo has a folder under it: `hub` for the hub, else the
-repo folder's name without a leading `sssf-` (agentsh, private). `--folder`
-overrides that subfolder name; `--dir` names the whole bundle folder and then
-the root is not used. `--machine` overrides the file. `--repo` picks the repo
-(default: the git top level of the current folder) and `--name` the bundle's
-name (default `sssf-hub` for the hub, else the repo folder's name).
+already exist. Each repo has a folder under it: hub, agentsh and private.
+--repo <path> works on that one repo only. With --repo, --folder overrides the
+subfolder name; --dir names the whole bundle folder and then the root is not
+used; --name sets the bundle's name (default sssf-hub for the hub, else the
+repo folder's name). --dir, --folder, --name and --bundle need --repo.
+--machine overrides the file.
 
 Exit codes: 0 done, 1 a refusal or an error, 2 a usage or settings problem,
-3 `receive` printed STOP.
+3 `receive` printed STOP. Across several repos the worst result wins: 3 if any
+repo printed STOP, else 1 if any repo was refused or failed, else 0.
 
 Test seams (environment variables): HUB_BUNDLE_PROC names a folder to read
 instead of /proc; HUB_BUNDLE_NOW gives the bundle time (20261214T200415Z)
@@ -51,7 +63,13 @@ BUNDLE_RE = re.compile(
 )
 EXAMPLE = '{"machine": "pc", "root": "/path/to/sssf"}'
 GUIDE = "moving-machines.md"
-SCRIPT = "python3 -I tools/hub_bundle.py"
+REPOS_EXAMPLE = '{"machine": "pc", "root": "/path/to/sssf", "repos": {"agentsh": "/path/to/agentsh", "private": "/path/to/sssf-private"}}'
+SCRIPT = "./sssf-bundle.sh"
+# key -> (default folder name beside the hub, folder under the root, bundle name)
+COMPANIONS = {
+    "agentsh": ("agentsh", "agentsh", "agentsh"),
+    "private": ("sssf-private", "private", "sssf-private"),
+}
 
 
 class Fail(Exception):
@@ -89,14 +107,14 @@ def subfolder(repo: Path, override=None) -> str:
     return n[len("sssf-"):] if n.startswith("sssf-") and len(n) > len("sssf-") else n
 
 
-def resolve_settings(args, repo: Path):
-    """(machine, other, root or None, folder). Creates nothing."""
+def read_settings(args):
+    """(machine, other, root or None, dir folder or None, repos map). Creates nothing."""
     if args.folder is not None:
         if args.dir:
             raise Fail("--folder and --dir cannot be used together; --dir names the whole bundle folder", 2)
         if args.folder in ("", ".", "..") or "/" in args.folder or "\\" in args.folder:
             raise Fail("--folder must be one folder name, not a path", 2)
-    machine, root = args.machine, None
+    machine, root, repos = args.machine, None, {}
     if machine is None or not args.dir:
         path = settings_path()
         data = {}
@@ -111,6 +129,20 @@ def resolve_settings(args, repo: Path):
         machine = machine or data.get("machine")
         if not args.dir:
             root = data.get("root")
+        raw = data.get("repos")
+        if raw is not None:
+            bad = (
+                not isinstance(raw, dict)
+                or any(k not in COMPANIONS for k in raw)
+                or any(not isinstance(v, str) or not v.strip() or not Path(v).expanduser().is_absolute() for v in raw.values())
+            )
+            if bad:
+                raise Fail(
+                    f'"repos" in {path} must be an object with the keys agentsh and private, '
+                    f"each an absolute path. Write it like this:\n{REPOS_EXAMPLE}",
+                    2,
+                )
+            repos = {k: Path(v).expanduser() for k, v in raw.items()}
     if machine not in ("pc", "mac") or not (args.dir or root):
         raise Fail(
             f"Missing or bad settings. Write {settings_path()} like this:\n{EXAMPLE}\n"
@@ -122,15 +154,45 @@ def resolve_settings(args, repo: Path):
         folder = Path(args.dir).expanduser()
         if not folder.is_dir():
             raise Fail(f"the bundle folder {folder} does not exist; create it or mount it first")
-        return machine, other, None, folder.resolve()
+        return machine, other, None, folder.resolve(), repos
     rootp = Path(str(root)).expanduser()
     if not rootp.is_dir():
         raise Fail(
             f"the bundle root {rootp} does not exist; create it or mount it first. "
             "On the Mac this usually means the Lima mount isn't there."
         )
-    rootp = rootp.resolve()
-    return machine, other, rootp, rootp / subfolder(repo, args.folder)
+    return machine, other, rootp.resolve(), None, repos
+
+
+def resolve_settings(args, repo: Path):
+    """(machine, other, root or None, folder). Creates nothing."""
+    machine, other, root, folder, repos = read_settings(args)
+    if root is None:
+        return machine, other, None, folder
+    sub = args.folder
+    if sub is None:
+        for key, path in repos.items():
+            if same_path(path, repo):
+                sub = COMPANIONS[key][1]
+    return machine, other, root, root / subfolder(repo, sub)
+
+
+def same_path(a: Path, b: Path) -> bool:
+    try:
+        return a.resolve() == b.resolve()
+    except OSError:
+        return False
+
+
+def companion_path(hub: Path, key: str, repos) -> Path:
+    return repos.get(key) or hub.parent / COMPANIONS[key][0]
+
+
+def companion_there(path: Path) -> bool:
+    if not path.is_dir():
+        return False
+    r = git(path, "rev-parse", "--show-toplevel")
+    return r.returncode == 0 and same_path(Path(r.stdout.strip()), path)
 
 
 def resolve_repo(args) -> Path:
@@ -296,7 +358,7 @@ def write_guide(repo, root) -> None:
                 pass
 
 
-def cmd_make(repo, name, machine, other, root, folder, args) -> int:
+def cmd_make(repo, name, machine, other, root, folder, args, all_repos=False) -> int:
     require_main(repo)
     if (repo / "adws").is_dir():
         procs = running_adws(repo)
@@ -388,13 +450,16 @@ def cmd_make(repo, name, machine, other, root, folder, args) -> int:
     else:
         print(f"Copy it to the {other}'s bundle folder for this repo.")
     cmd = f"{SCRIPT} receive"
-    if not is_hub(repo):
-        cmd += f" --repo <the {other}'s copy of {repo.name}>"
-    if args.folder is not None:
-        cmd += f" --folder {args.folder}"
-    if args.name:
-        cmd += f" --name {args.name}"
-    print(f"Then on the {other} run: {cmd}")
+    if all_repos:
+        print(f"Then on the {other} run, in the hub: {cmd}")
+    else:
+        if not is_hub(repo):
+            cmd += f" --repo <the {other}'s copy of {repo.name}>"
+        if args.folder is not None:
+            cmd += f" --folder {args.folder}"
+        if args.name:
+            cmd += f" --name {args.name}"
+        print(f"Then on the {other} run: {cmd}")
 
     if root is not None and is_hub(repo) and (repo / "docs" / GUIDE).is_file():
         try:
@@ -420,8 +485,8 @@ def cmd_make(repo, name, machine, other, root, folder, args) -> int:
 
 def damaged(path, stderr="") -> int:
     print(
-        f"{path} is damaged or incomplete. The copy may not have finished: "
-        "copy it again, then run receive again.",
+        f"{path} is damaged or incomplete. The copy did not finish. "
+        "Wait for Google Drive to finish, or copy the file again. Then run receive again.",
         file=sys.stderr,
     )
     if stderr.strip():
@@ -431,6 +496,12 @@ def damaged(path, stderr="") -> int:
 
 def cmd_receive(repo, name, machine, other, root, folder, bundle_arg) -> int:
     require_main(repo)
+    dirty = dirty_tracked(repo)
+    if dirty:
+        print(f"Refusing: {repo} has uncommitted changes to tracked files:", file=sys.stderr)
+        print(dirty, file=sys.stderr)
+        print("Commit them first, then run receive again.", file=sys.stderr)
+        return 1
     if bundle_arg:
         path = Path(bundle_arg).expanduser().resolve()
         if not path.is_file():
@@ -558,12 +629,6 @@ def cmd_receive(repo, name, machine, other, root, folder, bundle_arg) -> int:
         for t in diff_tags:
             print(f"  {t}")
 
-    dirty = dirty_tracked(repo)
-    if dirty:
-        print()
-        print("== uncommitted changes here: commit them before merging")
-        print(dirty)
-
     if to_merge:
         print()
         print("== merge")
@@ -629,14 +694,15 @@ def cmd_list(repo, name, folder) -> int:
 
 def build_parser():
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--repo", help="the repo (default: git top level of the current folder)")
+    common.add_argument("--repo", help="work on this one repo only (default: the hub, the agentsh fork and sssf-private)")
     common.add_argument("--machine", choices=["pc", "mac"], help="this machine (overrides bundle.json)")
     common.add_argument("--folder", help="the repo's subfolder name under the root (default: hub, or the repo folder's name without a leading sssf-)")
     common.add_argument("--dir", help="the whole bundle folder; the root is then not used and no guide copies are written")
     common.add_argument("--name", help="the bundle name (default: sssf-hub for the hub, else the repo folder's name)")
     p = argparse.ArgumentParser(
-        prog="hub_bundle.py",
-        description="Move a git repo between the PC and the Mac in git bundles. Settings: ~/.config/sssf/bundle.json. See docs/moving-machines.md.",
+        prog="sssf-bundle.sh",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     sub = p.add_subparsers(dest="command", required=True)
     sub.add_parser("make", parents=[common], help="leave a machine: write a full bundle into the folder")
@@ -646,13 +712,71 @@ def build_parser():
     return p
 
 
+def top_level():
+    r = subprocess.run(
+        ["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True,
+        env={k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")},
+    )
+    return Path(r.stdout.strip()).resolve() if r.returncode == 0 else None
+
+
+def run_all(args, hub: Path) -> int:
+    if args.dir or args.folder is not None or args.name or getattr(args, "bundle", None):
+        raise Fail("--dir, --folder, --name and --bundle work on one repo; add --repo <path>", 2)
+    machine, other, root, _, repos = read_settings(args)
+    targets = [("hub", hub, "hub", "sssf-hub")]
+    for key, (_, folder, bname) in COMPANIONS.items():
+        targets.append((key, companion_path(hub, key, repos), folder, bname))
+    results = []
+    for idx, (key, path, folder, bname) in enumerate(targets):
+        if idx:
+            print()
+        print(f"=== {key}: {path}")
+        sys.stdout.flush()
+        fdir = root / folder
+        try:
+            if key != "hub" and not companion_there(path):
+                print(f"skipped: {key} is not on this machine")
+                if args.command == "receive":
+                    theirs = bundles(fdir, bname, other)
+                    if theirs:
+                        print(f"newest bundle for it: {theirs[0][2]}")
+                    print('See "The first time on a machine" in docs/moving-machines.md.')
+                code = 0
+            elif args.command == "make":
+                code = cmd_make(path, bname, machine, other, root, fdir, args, all_repos=True)
+            elif args.command == "receive":
+                code = cmd_receive(path, bname, machine, other, root, fdir, None)
+            else:
+                code = cmd_list(path, bname, fdir)
+        except Fail as e:
+            sys.stdout.flush()
+            print(str(e), file=sys.stderr)
+            code = e.code
+        sys.stdout.flush()
+        sys.stderr.flush()
+        results.append(code)
+    if 3 in results:
+        return 3
+    return 1 if any(results) else 0
+
+
 def run(argv) -> int:
     args = build_parser().parse_args(argv)
     if not sys.platform.startswith("linux"):
         raise Fail("the hub lives in Linux on both machines (WSL2 on the PC, the Lima VM on the Mac); run this there")
+    if not args.repo:
+        top = top_level()
+        if top is not None and is_hub(top):
+            return run_all(args, top)
     repo = resolve_repo(args)
     machine, other, root, folder = resolve_settings(args, repo)
     name = args.name or ("sssf-hub" if is_hub(repo) else repo.name)
+    if args.repo and root is not None and not args.name:
+        _, _, _, _, repos = read_settings(args)
+        for key, path in repos.items():
+            if same_path(path, repo):
+                name = COMPANIONS[key][2]
     if args.command == "make":
         return cmd_make(repo, name, machine, other, root, folder, args)
     if args.command == "receive":

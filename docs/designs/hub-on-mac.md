@@ -1,6 +1,6 @@
 # Design: the hub on the Mac, moved by git bundles
 
-Status: plan, agreed with the engineer on 2026-12-14. Step 1 is built: `tools/hub_bundle.py`, with its how-to in [moving-machines.md](../moving-machines.md), and now follows the engineer's cmux routine (one folder per repo under a root, guide copies, stricter `receive`). The Google roster is paused until step 5 passes ([agy-driver.md](agy-driver.md)). The steps under [The plan](#the-plan) are in order, and the open questions at the end are still open.
+Status: plan, agreed with the engineer on 2026-12-14. Step 1 is built: `./sssf-bundle.sh` (which runs `tools/hub_bundle.py`), with its how-to in [moving-machines.md](../moving-machines.md). It follows the engineer's cmux routine (one folder per repo under a root, guide copies, stricter `receive`). One call covers the hub, the agentsh fork and `sssf-private`, and `receive` refuses a tree with uncommitted changes. The Google roster is paused until step 5 passes ([agy-driver.md](agy-driver.md)). The steps under [The plan](#the-plan) are in order, and the open questions at the end are still open.
 
 The engineer works on two machines: a Windows PC running WSL2 Ubuntu on x86-64, and an Apple Silicon Mac with an M5 chip. The hub runs only on the PC today. This plan lets the engineer move the hub's work between the two with git bundles and run SSSF on the Mac.
 
@@ -50,7 +50,7 @@ The hub's local branches (`keep/*`, `guard/*`, unmerged work) aren't meant for t
 
 `git bundle verify` passes a truncated bundle, because it doesn't read the pack. So `receive` also treats a failed fetch as a damaged copy.
 
-**Two rules `tools/hub_bundle.py` enforces:**
+**Two rules `tools/hub_bundle.py` enforces,** run as `./sssf-bundle.sh`:
 
 - **No move during a run.** `make` refuses while an `adw_*.py` process runs or a worktree under `adws/adw_data/worktrees/` has uncommitted work. A run's worktree and its `sssf/<id>` branch stay on the machine that started it.
 - **No surprise sandbox change.** `receive` fetches the bundle, prints STOP and exits 3 if it changes the `sandbox` or `local_guard` lines of the hub's `repo.yaml`, and never merges. The hub's `sandbox: none` with `local_guard: agentsh` holds on both machines.
@@ -59,7 +59,7 @@ The hub's local branches (`keep/*`, `guard/*`, unmerged work) aren't meant for t
 
 | # | Step | Where | Who |
 |---|---|---|---|
-| 1 | `tools/hub_bundle.py` (with `tools/md_html.py`) with `make`, `receive` and `list`, and its how-to ([moving-machines.md](../moving-machines.md)). **Built.** | PC | A simple-sdlc run with `--worktree --sandbox openshell` |
+| 1 | `./sssf-bundle.sh`, which runs `tools/hub_bundle.py` (with `tools/md_html.py`): `make`, `receive` and `list` over the hub, the agentsh fork and `sssf-private`, and its how-to ([moving-machines.md](../moving-machines.md)). **Built.** | PC | A simple-sdlc run with `--worktree --sandbox openshell` |
 | 2 | OpenShell spike: one small simple-sdlc run in OpenShell on macOS, to check its image builds for arm64 | Mac | A Claude session on the Mac, from a brief written here |
 | 2b | The same spike inside the Lima VM, made with nested virtualization on, to check `/dev/kvm` and OpenShell's microVM there | Mac | The same session, once the VM from step 3 exists |
 | 3 | Make the Lima VM with a writable mount of `~/projects/sssf` (checked by making a bundle from inside the VM), receive the hub from a bundle, check that Claude Code runs in the VM from a cmux-tui pane and whether it can message a session on macOS, and build agentsh for arm64 three times, recording its SHA-256 | Mac | The engineer and a session in the VM |

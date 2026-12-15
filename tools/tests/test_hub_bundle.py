@@ -7,6 +7,7 @@ import itertools
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -277,16 +278,12 @@ def test_receive_changes_nothing(ctx):
     assert ctx.run(mac, "mac", "make", "--name", "h").returncode == 0
     ctx.commit(pc, "p.txt", "p")
     ctx.git(pc, "branch", "other")
-    (pc / "README").write_text("modified")
-    (pc / "staged.txt").write_text("s")
-    ctx.git(pc, "add", "staged.txt")
     (pc / "untracked.txt").write_text("u")
     before = snapshot(ctx, pc)
     r = ctx.run(pc, "pc", "receive", "--name", "h")
     assert r.returncode == 0, text(r)
     assert snapshot(ctx, pc) == before
     assert not (pc / ".git" / "FETCH_HEAD").exists() and not (pc / ".git" / "MERGE_HEAD").exists()
-    assert "README" in r.stdout and "commit them" in r.stdout
 
 
 @pytest.mark.parametrize("keep", [0.5, 20])
@@ -585,3 +582,229 @@ def test_settings(ctx):
     assert r.returncode == 0 and any("-mac-" in p.name for p in (ctx.root / pc.name).iterdir())
     r = subprocess.run(base + ["--dir", str(ctx.tmp / "nope")], capture_output=True, text=True, env=ctx.env)
     assert r.returncode == 1 and "does not exist" in text(r)
+
+
+# ------------------------------------------------- three repos, one call
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+NAMES = ("hub", "agentsh", "sssf-private")
+FOLDERS = ("hub", "agentsh", "private")
+
+
+def trio(ctx, with_script=False):
+    """tmp/pc and tmp/mac, each with hub, agentsh and sssf-private cloned from shared origins."""
+    origins = {}
+    for n in NAMES:
+        o = ctx.tmp / "trio_origin" / n
+        o.mkdir(parents=True)
+        ctx.git(o, "init", "-q", "-b", "main")
+        ctx.commit(o, "README", n, "init")
+        origins[n] = o
+    h = origins["hub"]
+    ctx.commit(h, "adws/adw_guard_change.py", "x")
+    ctx.commit(h, ".claude/skills/sssf/.keep", "")
+    ctx.commit(h, "adws/adw_sssf_config/repo.yaml", YAML)
+    ctx.commit(h, ".gitignore", "adws/adw_data/\n")
+    ctx.commit(h, "docs/moving-machines.md", GUIDE_MD)
+    if with_script:
+        (h / "tools").mkdir()
+        for rel in ("sssf-bundle.sh", "tools/hub_bundle.py", "tools/md_html.py"):
+            shutil.copy2(REPO_ROOT / rel, h / rel)
+            ctx.git(h, "add", rel)
+        ctx.git(h, "commit", "-qm", "scripts")
+    out = {}
+    for side in ("pc", "mac"):
+        (ctx.tmp / side).mkdir()
+        out[side] = {}
+        for n in NAMES:
+            d = ctx.tmp / side / n
+            subprocess.run(["git", "clone", "-q", str(origins[n]), str(d)], check=True, env=ctx.env)
+            out[side][n] = d
+    return out
+
+
+def run_all(ctx, hub, machine, *args, settings=None, cwd=None, now=None, via_script=False):
+    cfg = Path(ctx.env["HOME"]) / ".config" / "sssf"
+    cfg.mkdir(parents=True, exist_ok=True)
+    data = {"machine": machine, "root": str(ctx.root)}
+    data.update(settings or {})
+    (cfg / "bundle.json").write_text(json.dumps(data))
+    e = dict(ctx.env)
+    e["HUB_BUNDLE_NOW"] = now or f"20261214T2100{next(ctx.clock):02d}Z"
+    cmd = [str(hub / "sssf-bundle.sh")] if via_script else [sys.executable, "-I", str(SCRIPT)]
+    return subprocess.run(cmd + list(args), capture_output=True, text=True, env=e, cwd=cwd or hub)
+
+
+def commit_all(ctx, side):
+    for n in NAMES:
+        ctx.commit(side[n], f"{n}.txt", n)
+
+
+def headers(r):
+    return re.findall(r"^=== (\w+): ", r.stdout, re.M)
+
+
+def test_all_repos_make_and_receive(ctx):
+    t = trio(ctx)
+    commit_all(ctx, t["pc"])
+    r = run_all(ctx, t["pc"]["hub"], "pc", "make")
+    assert r.returncode == 0, text(r)
+    assert headers(r) == ["hub", "agentsh", "private"]
+    assert "./sssf-bundle.sh receive" in r.stdout
+    for folder, prefix in zip(FOLDERS, ("sssf-hub-", "agentsh-", "sssf-private-")):
+        files = [p.name for p in (ctx.root / folder).glob("*.bundle")]
+        assert len(files) == 1 and files[0].startswith(prefix), files
+    r = run_all(ctx, t["mac"]["hub"], "mac", "receive")
+    assert r.returncode == 0, text(r)
+    assert headers(r) == ["hub", "agentsh", "private"]
+    assert r.stdout.count("received ") == 3
+    for n in NAMES:
+        assert ctx.git(t["mac"][n], "rev-parse", "refs/remotes/pc/main")
+    r = run_all(ctx, t["mac"]["hub"], "mac", "list")
+    assert r.returncode == 0 and headers(r) == ["hub", "agentsh", "private"]
+    assert r.stdout.count(".bundle") == 3
+
+
+def test_all_repos_missing_companion(ctx):
+    t = trio(ctx)
+    commit_all(ctx, t["pc"])
+    shutil.rmtree(t["mac"]["sssf-private"])
+    r = run_all(ctx, t["mac"]["hub"], "mac", "make")
+    assert r.returncode == 0, text(r)
+    assert "skipped: private is not on this machine" in r.stdout
+    assert not (ctx.root / "private").exists()
+    assert run_all(ctx, t["pc"]["hub"], "pc", "make").returncode == 0
+    r = run_all(ctx, t["mac"]["hub"], "mac", "receive")
+    assert r.returncode == 0, text(r)
+    assert "skipped: private is not on this machine" in r.stdout
+    assert re.search(r"newest bundle for it: \S*sssf-private-\S*-pc-\w+\.bundle", r.stdout)
+    assert "The first time on a machine" in r.stdout
+    assert not t["mac"]["sssf-private"].exists()
+    assert r.stdout.count("received ") == 2
+
+
+def test_all_repos_settings_paths(ctx):
+    t = trio(ctx)
+    elsewhere = ctx.tmp / "elsewhere" / "fork"
+    elsewhere.parent.mkdir()
+    shutil.move(str(t["pc"]["agentsh"]), str(elsewhere))
+    commit_all(ctx, {**t["pc"], "agentsh": elsewhere})
+    r = run_all(ctx, t["pc"]["hub"], "pc", "make", settings={"repos": {"agentsh": str(elsewhere)}})
+    assert r.returncode == 0, text(r)
+    assert "skipped" not in r.stdout
+    files = [p.name for p in (ctx.root / "agentsh").glob("*.bundle")]
+    assert len(files) == 1 and files[0].startswith("agentsh-")
+    for bad in ([1], {"other": "/x"}, {"agentsh": "rel/path"}, {"agentsh": ""}):
+        r = run_all(ctx, t["pc"]["hub"], "pc", "make", settings={"repos": bad})
+        assert r.returncode == 2 and "bundle.json" in r.stderr, (bad, text(r))
+
+
+def test_all_repos_one_refusal(ctx):
+    t = trio(ctx)
+    commit_all(ctx, t["pc"])
+    assert run_all(ctx, t["pc"]["hub"], "pc", "make").returncode == 0
+    (t["mac"]["agentsh"] / "README").write_text("changed")
+    r = run_all(ctx, t["mac"]["hub"], "mac", "receive")
+    assert r.returncode == 1, text(r)
+    assert "README" in r.stderr
+    for n in ("hub", "sssf-private"):
+        assert ctx.git(t["mac"][n], "rev-parse", "refs/remotes/pc/main")
+    assert ctx.git(t["mac"]["agentsh"], "for-each-ref", "refs/remotes/pc") == ""
+
+
+def _stop_trio(ctx):
+    t = trio(ctx)
+    commit_all(ctx, t["pc"])
+    y = t["pc"]["hub"] / "adws" / "adw_sssf_config" / "repo.yaml"
+    y.write_text(y.read_text().replace("sandbox: none", "sandbox: openshell"))
+    ctx.git(t["pc"]["hub"], "commit", "-qam", "change yaml")
+    assert run_all(ctx, t["pc"]["hub"], "pc", "make").returncode == 0
+    return t
+
+
+def test_all_repos_stop(ctx):
+    t = _stop_trio(ctx)
+    r = run_all(ctx, t["mac"]["hub"], "mac", "receive")
+    assert r.returncode == 3 and "STOP" in r.stdout, text(r)
+    for n in NAMES:
+        assert ctx.git(t["mac"][n], "rev-parse", "refs/remotes/pc/main")
+
+
+def test_all_repos_stop_beats_refusal(ctx):
+    t = _stop_trio(ctx)
+    (t["mac"]["sssf-private"] / "README").write_text("changed")
+    r = run_all(ctx, t["mac"]["hub"], "mac", "receive")
+    assert r.returncode == 3, text(r)
+
+
+def test_all_repos_one_repo_flags(ctx):
+    t = trio(ctx)
+    hub = t["pc"]["hub"]
+    for args in (("make", "--name", "x"), ("make", "--dir", str(ctx.root)), ("make", "--folder", "x"),
+                 ("receive", "--bundle", "x.bundle")):
+        r = run_all(ctx, hub, "pc", *args)
+        assert r.returncode == 2 and "--repo" in r.stderr, (args, text(r))
+    assert list(ctx.root.rglob("*.bundle")) == []
+
+
+def test_receive_refuses_dirty_tree(ctx):
+    pc, mac = ctx.repos()
+    ctx.commit(mac, "m.txt", "m")
+    assert ctx.run(mac, "mac", "make", "--name", "h").returncode == 0
+    (pc / "README").write_text("modified")
+    r = ctx.run(pc, "pc", "receive", "--name", "h")
+    assert r.returncode == 1 and "README" in text(r) and "Commit them first" in text(r)
+    assert ctx.git(pc, "for-each-ref", "refs/remotes/mac") == ""
+    ctx.git(pc, "checkout", "README")
+    (pc / "new.txt").write_text("n")
+    ctx.git(pc, "add", "new.txt")
+    r = ctx.run(pc, "pc", "receive", "--name", "h")
+    assert r.returncode == 1 and "new.txt" in text(r)
+    ctx.git(pc, "reset", "-q")
+    r = ctx.run(pc, "pc", "receive", "--name", "h")
+    assert r.returncode == 0, text(r)
+    assert ctx.git(pc, "rev-parse", "refs/remotes/mac/main")
+
+
+def test_damage_message_names_google_drive(ctx):
+    pc, mac = ctx.repos()
+    ctx.commit(pc, "big.bin", os.urandom(400_000), "big")
+    assert ctx.run(pc, "pc", "make", "--name", "h").returncode == 0
+    f = ctx.bundles / ctx.files()[0]
+    f.write_bytes(f.read_bytes()[:1000])
+    r = ctx.run(mac, "mac", "receive", "--name", "h")
+    assert r.returncode == 1
+    assert "The copy did not finish. Wait for Google Drive to finish, or copy the file again. Then run receive again." in r.stderr
+
+
+def test_wrapper_script(ctx, tmp_path):
+    real = REPO_ROOT / "sssf-bundle.sh"
+    assert os.access(real, os.X_OK)
+    t = trio(ctx, with_script=True)
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    pc, mac = t["pc"]["hub"], t["mac"]["hub"]
+
+    r = run_all(ctx, pc, "pc", "--help", via_script=True, cwd=outside)
+    assert r.returncode == 0 and "Exit codes:" in r.stdout, text(r)
+    r = run_all(ctx, pc, "pc", via_script=True, cwd=outside)
+    assert r.returncode == 2
+    commit_all(ctx, t["pc"])
+    r = run_all(ctx, pc, "pc", "make", via_script=True, cwd=outside)
+    assert r.returncode == 0, text(r)
+    assert headers(r) == ["hub", "agentsh", "private"]
+    assert len(list(ctx.root.rglob("*.bundle"))) == 3
+    r = run_all(ctx, pc, "pc", "list", via_script=True, cwd=outside)
+    assert r.returncode == 0 and r.stdout.count(".bundle") == 3
+    (t["mac"]["agentsh"] / "README").write_text("dirty")
+    r = run_all(ctx, mac, "mac", "receive", via_script=True, cwd=outside)
+    assert r.returncode == 1, text(r)
+    ctx.git(t["mac"]["agentsh"], "checkout", "README")
+    r = run_all(ctx, mac, "mac", "receive", via_script=True, cwd=outside)
+    assert r.returncode == 0, text(r)
+    y = pc / "adws" / "adw_sssf_config" / "repo.yaml"
+    y.write_text(y.read_text().replace("sandbox: none", "sandbox: openshell"))
+    ctx.git(pc, "commit", "-qam", "change yaml")
+    assert run_all(ctx, pc, "pc", "make", via_script=True, cwd=outside).returncode == 0
+    r = run_all(ctx, mac, "mac", "receive", via_script=True, cwd=outside)
+    assert r.returncode == 3 and "STOP" in r.stdout, text(r)

@@ -1,6 +1,6 @@
 # Design: the hub on the Mac, moved by git bundles
 
-Status: plan, agreed with the engineer on 2026-12-14. Step 1 is built: `./sssf-bundle.sh` (which runs `tools/hub_bundle.py`), with its how-to in [moving-machines.md](../moving-machines.md). It follows the engineer's cmux routine (one folder per repo under a root, guide copies, stricter `receive`). One call covers the hub, the agentsh fork and `sssf-private`, and `receive` refuses a tree with uncommitted changes. Step 3 is done (2026-12-15): the VM, the moves and the arm64 agentsh build. Step 2b is under way: OpenShell is installed in the VM, and the run waits on the restart in [OpenShell in the VM](#openshell-in-the-vm). The Google roster is paused until step 5 passes ([agy-driver.md](agy-driver.md)). The steps under [The plan](#the-plan) are in order, and the open questions at the end are still open.
+Status: plan, agreed with the engineer on 2026-12-14. Step 1 is built: `./sssf-bundle.sh` (which runs `tools/hub_bundle.py`), with its how-to in [moving-machines.md](../moving-machines.md). It follows the engineer's cmux routine (one folder per repo under a root, guide copies, stricter `receive`). One call covers the hub, the agentsh fork and `sssf-private`, and `receive` refuses a tree with uncommitted changes. Step 3 is done (2026-12-15): the VM, the moves and the arm64 agentsh build. Step 2b is under way: OpenShell's microVM runs in the VM, and the SSSF run waits on an arm64 node in the image, which goes with step 4 ([OpenShell in the VM](#openshell-in-the-vm)). The Google roster is paused until step 5 passes ([agy-driver.md](agy-driver.md)). The steps under [The plan](#the-plan) are in order, and the open questions at the end are still open.
 
 The engineer works on two machines: a Windows PC running WSL2 Ubuntu on x86-64, and an Apple Silicon Mac with an M5 chip. The hub runs only on the PC today. This plan lets the engineer move the hub's work between the two with git bundles and run SSSF on the Mac.
 
@@ -128,6 +128,23 @@ The state on 2026-12-15, written before the Lima VM restarts to grow it. The ses
 ```text
 In tools/tests/test_md_html.py, test_guide_prompts and test_guide_style fail on main. Since commit 24851509, "When you leave a machine" in docs/moving-machines.md has four numbered steps, with "Save the local files" as the new step 1, and its leaving prompt reads "Commit what is done, save the local files, then run ./sssf-bundle.sh make and tell me what to copy." The tests still expect three steps and the old prompt. Update the two tests to match the guide, and leave the guide as it is. The hub's quality checks don't run tools/tests, so run `uv run --with pytest pytest tools/tests -q -p no:cacheprovider` and make it pass.
 ```
+
+**After the restart, 2026-12-15.** Steps 1 to 3 above passed: the user is in `kvm`, `/dev/kvm` is readable and writable, 11 GiB and 8 CPUs, and the token file is mode 600. `.env` is now mode 600 too; it was 664. Then three things came up:
+
+| What | Effect | What was done |
+|---|---|---|
+| `.env` line `SSSF_CODEX_LIMITS=1` with the sample's trailing comment, which holds an apostrophe ("plan's") | `just` can't parse `.env`, so every recipe stops before it runs | The comment moved onto its own line in this machine's `.env`. The sample keeps the trap: open.md row |
+| `just openshell-setup` doesn't register the gateway with the CLI | `openshell status` says "No gateway configured". On the PC the entry was made by hand in the first OpenShell test | Registered by hand: `openshell gateway add https://127.0.0.1:17670 --local --name openshell`. It now says Connected, mTLS, 0.1.7. open.md row |
+| The image's node is x86-64: `sandbox_openshell.py` downloads `node-v{NODE}-linux-x64.tar.xz` on every machine | The image build stops at `npm install -g @anthropic-ai/claude-code` with `/usr/local/bin/node: Syntax error: "(" unexpected`. No SSSF run can start in OpenShell on arm64 | Nothing: `sandbox_openshell.py` is guard code. It goes with step 4's guard run, on the PC, since a guard run here needs agentsh, which needs step 4's pin |
+
+**The microVM works.** With the gateway registered, `openshell sandbox create --from nvcr.io/nvidia/base/ubuntu:24.04 --no-keep` started a sandbox on nested KVM in about 3 seconds: `aarch64`, 4 vCPUs, 4 GiB, deleted after. So 2b's question, whether `/dev/kvm` and OpenShell's microVM work in the Lima VM, is answered yes. The SSSF run waits on the node fix.
+
+**The new order:**
+
+1. On the Mac: make the bundles, as "When you leave a machine" says.
+2. On the PC: receive them. Then step 4's guard run takes the arm64 agentsh pin (`e678f0fa…68dd`, above), the agy arm64 pin, and the image's node by architecture (`linux-arm64` on `aarch64`). It has the bypass-reviewer and the engineer's merge, as every guard change does. The setup's gateway registration and the sample's comment are not guard code: a simple-sdlc run, or the same session by hand for the comment.
+3. Make the bundles on the PC, and receive them on the Mac.
+4. On the Mac: `just openshell-setup`, then the run in step 4 of the list above. That finishes 2b. Then step 5.
 
 **Before the PC.** The Mac's `main` has commits the PC lacks, this note among them. Make the bundles here before working on the PC, as "When you leave a machine" in [moving-machines.md](../moving-machines.md) says.
 

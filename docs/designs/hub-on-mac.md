@@ -1,6 +1,6 @@
 # Design: the hub on the Mac, moved by git bundles
 
-Status: plan, agreed with the engineer on 2026-12-14. Step 1 is built: `./sssf-bundle.sh` (which runs `tools/hub_bundle.py`), with its how-to in [moving-machines.md](../moving-machines.md). It follows the engineer's cmux routine (one folder per repo under a root, guide copies, stricter `receive`). One call covers the hub, the agentsh fork and `sssf-private`, and `receive` refuses a tree with uncommitted changes. The Google roster is paused until step 5 passes ([agy-driver.md](agy-driver.md)). The steps under [The plan](#the-plan) are in order, and the open questions at the end are still open.
+Status: plan, agreed with the engineer on 2026-12-14. Step 1 is built: `./sssf-bundle.sh` (which runs `tools/hub_bundle.py`), with its how-to in [moving-machines.md](../moving-machines.md). It follows the engineer's cmux routine (one folder per repo under a root, guide copies, stricter `receive`). One call covers the hub, the agentsh fork and `sssf-private`, and `receive` refuses a tree with uncommitted changes. Step 3 is done (2026-12-15): the VM, the moves and the arm64 agentsh build. Step 2b is under way: OpenShell's microVM runs in the VM, and the SSSF run waits on an arm64 node in the image, which goes with step 4 ([OpenShell in the VM](#openshell-in-the-vm)). The Google roster is paused until step 5 passes ([agy-driver.md](agy-driver.md)). The steps under [The plan](#the-plan) are in order, and the open questions at the end are still open.
 
 The engineer works on two machines: a Windows PC running WSL2 Ubuntu on x86-64, and an Apple Silicon Mac with an M5 chip. The hub runs only on the PC today. This plan lets the engineer move the hub's work between the two with git bundles and run SSSF on the Mac.
 
@@ -61,8 +61,8 @@ The hub's local branches (`keep/*`, `guard/*`, unmerged work) aren't meant for t
 |---|---|---|---|
 | 1 | `./sssf-bundle.sh`, which runs `tools/hub_bundle.py` (with `tools/md_html.py`): `make`, `receive` and `list` over the hub, the agentsh fork and `sssf-private`, and its how-to ([moving-machines.md](../moving-machines.md)). **Built.** | PC | A simple-sdlc run with `--worktree --sandbox openshell` |
 | 2 | OpenShell spike: one small simple-sdlc run in OpenShell on macOS, to check its image builds for arm64 | Mac | A Claude session on the Mac, from a brief written here |
-| 2b | The same spike inside the Lima VM, made with nested virtualization on, to check `/dev/kvm` and OpenShell's microVM there | Mac | The same session, once the VM from step 3 exists |
-| 3 | Make the Lima VM with a writable mount of `~/projects/sssf` (the commands are steps Mac 1 to Mac 5 of [moving-machines.md](../moving-machines.md)) (checked by making a bundle from inside the VM), receive the hub from a bundle, check that Claude Code runs in the VM from a cmux-tui pane and whether it can message a session on macOS, and build agentsh for arm64 three times, recording its SHA-256. **The VM, the mount and the three repos done on 2026-12-15**, by steps Mac 1 to 8 of the guide; the rest is next | Mac | The engineer and a session in the VM |
+| 2b | The same spike inside the Lima VM, made with nested virtualization on, to check `/dev/kvm` and OpenShell's microVM there. **Under way:** see [OpenShell in the VM](#openshell-in-the-vm) | Mac | The same session, once the VM from step 3 exists |
+| 3 | Make the Lima VM with a writable mount of `~/projects/sssf` (the commands are steps Mac 1 to Mac 5 of [moving-machines.md](../moving-machines.md)) (checked by making a bundle from inside the VM), receive the hub from a bundle, check that Claude Code runs in the VM from a cmux-tui pane and whether it can message a session on macOS, and build agentsh for arm64 three times, recording its SHA-256. **Done on 2026-12-15.** The VM, the mount and the three repos came by steps Mac 1 to 8 of the guide. A bundle written in the VM showed on macOS with the same size and sha256. The hub session messages a macOS session over Remote Control. The arm64 build is under [The arm64 agentsh build](#the-arm64-agentsh-build) | Mac | The engineer and a session in the VM |
 | 4 | arm64 pins: SSSF picks the agentsh and agy pins by `uname -m` | PC | A guard run |
 | 5 | Install agentsh in the VM, then run the hub's checks and one guard run | Mac | The engineer runs the `sudo` lines; a session in the VM runs the rest |
 
@@ -70,8 +70,86 @@ Steps 1 and 2 don't depend on each other. Step 2b needs the VM from step 3. Step
 
 **The pins today.** `agy_guard.py` pins agy 1.5.28 for linux-x64 (`AGY_VERSION`, `AGY_SHA256`, `AGY_URL`), and `agentsh_guard.py` pins one agentsh build (`PINNED_SHA256`). agy's installer manifest has a `linux_arm64` build: on 2026-12-14 it served 1.5.30 for `linux_arm64`, `linux_amd64` and `darwin_arm64`. 1.5.28's arm64 build is still served, at the pinned URL with `linux-x64/cli_linux_x64.tar.gz` changed to `linux-arm/cli_linux_arm64.tar.gz`. So step 4 adds a 1.5.28 arm64 pin and keeps the version (the engineer, 2026-12-14). A version bump would mean checking agy's ACP behaviour again.
 
+### The arm64 agentsh build
+
+Built in the VM on 2026-12-15, for step 3. Step 4 pins it, and step 5 installs it.
+
+| Item | Value |
+|---|---|
+| Source | `f04de696`, the tip of `export/ae304995` in `~/github/agentsh`, taken with `git archive`. The same commit as the x86-64 pin |
+| Recipe | [agentsh/build.sh](agentsh/build.sh): the PC's script for `f04de696`, with the build folder as its argument. `golang:1.25.4-bookworm` under rootless podman 4.9.3, CGO on, linked to libseccomp, `-trimpath` |
+| Version | `agentsh 0.20.6-dev.fork+f04de696` |
+| sha256 | `e678f0fa3deb00bd2583a0242b7d64e0f5c35daeabc74a1dc0933257249568dd`, the same in all three builds, 45,319,992 bytes each |
+| Links | `libseccomp.so.2` and `libc.so.6` from `/lib/aarch64-linux-gnu` |
+| Folder | `~/.local/share/agentsh-builds/unix-sockets-arm64/` in the VM, with `out1` to `out3`, the script and its log |
+
+Its first try stopped at exit 100 in the container's `apt-get update`, before anything compiled. The same update then passed alone, and the rerun built all three. The VM reached Debian's mirror at about 80 kB/s.
+
+### OpenShell in the VM
+
+The state on 2026-12-15, written before the Lima VM restarts to grow it. The session that did step 3 ends at the restart, so a new session in the hub picks up here.
+
+**Done in the VM:**
+
+| What | State |
+|---|---|
+| OpenShell 0.1.7 | The arm64 tarballs from the v0.1.7 release: the CLI (`aarch64-unknown-linux-musl`), and the gateway, supervisor and VM driver (`aarch64-unknown-linux-gnu`). Each was checked against NVIDIA's `*-checksums-sha256.txt`, unpacked into `~/.local/opt/openshell/bin`, and linked from `~/.local/bin`. No root, as [config.md](../../.claude/skills/sssf/references/config.md#a-local-sandbox---sandbox-openshell) says. The PC runs the same version |
+| podman | 4.9.3 from apt, rootless. It also holds `golang:1.25.4-bookworm` (838 MB) and the volumes `agentsh-gomod` and `agentsh-gocache` from the agentsh build, kept for a rebuild |
+| `/dev/kvm` | The user is in the `kvm` group (`sudo usermod -aG kvm`), which holds from the restart on. The `sudo chgrp` made before it lasts only until the restart |
+| Messaging | A session on macOS is reached only with Remote Control on in both sessions (`/remote-control`) |
+| Not started | `just openshell-setup`: no gateway service, TLS keys, `gateway.toml` or image yet. No run |
+
+**Memory.** Before the restart the Lima VM had 5 CPUs and 7.7 GB. A verify round runs a second OpenShell VM beside the build VM, at 4 vCPUs and 4096 MiB each (the gateway's default), so 8 GiB, more than the VM had. The base measured about 620 MB in use, Claude Code 290 MB of it. Step 5's guard runs put Claude agents on the base, a few hundred MB each. So the engineer chose 12 GB: about 4 for the base and 8 for two OpenShell VMs. 8 CPUs, so two VMs don't share 5.
+
+**Still to do, in order:**
+
+1. The engineer, on macOS:
+
+   ```bash
+   limactl stop sssf && limactl edit sssf --memory 12 --cpus 8 && limactl start sssf
+   ```
+
+2. The engineer, in a VM shell (`limactl shell sssf`): save the Claude token for agents in a VM. Every repo on a machine shares it, and it lasts about a year.
+   1. Get a token. Take the PC's from the password manager, or make a new one: run `claude setup-token` in the VM shell. The VM has no browser, so it prints a sign-in link. Open the link in a browser on macOS and sign in with the Claude account the hub uses. If the page shows a code, paste it back into the VM shell. The command then prints a token that starts `sk-ant-oat`. Keep the token in the password manager.
+   2. Save it without echoing it. Run this, paste the token at the prompt, and press Enter:
+
+      ```bash
+      mkdir -p ~/.config/sssf-sandbox && read -rs -p "Paste token, then Enter: " T && printf 'CLAUDE_CODE_OAUTH_TOKEN=%s\n' "$T" > ~/.config/sssf-sandbox/token.env && unset T && chmod 600 ~/.config/sssf-sandbox/token.env
+      ```
+
+   Check: `ls -l ~/.config/sssf-sandbox/token.env` shows `-rw-------`, and `grep -c '^CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat' ~/.config/sssf-sandbox/token.env` prints `1`. Neither prints the token.
+
+3. The session: check that `id` lists `kvm`, that `/dev/kvm` is readable and writable, that `free -g` shows about 12 GB and `nproc` 8, and that `~/.config/sssf-sandbox/token.env` exists, without printing it. Then run `just openshell-setup` and check `openshell status`.
+4. The session: one run, `just simple-sdlc "<request>" --worktree --sandbox openshell`, with the request below. Its verify rounds run the skill suite in a VM, about 25 minutes a round on the PC, so the run takes an hour or more. Watch the trace for `/dev/kvm` or microVM errors, which are what 2b checks.
+5. The session reports the adw_id, status, cost, review findings and commits. It merges only on the engineer's yes, then marks 2b done here.
+
+**The request.** The two tests fail on `main`, on the PC as well. Fixing them is a hub code change, so it goes through a run:
+
+```text
+In tools/tests/test_md_html.py, test_guide_prompts and test_guide_style fail on main. Since commit 24851509, "When you leave a machine" in docs/moving-machines.md has four numbered steps, with "Save the local files" as the new step 1, and its leaving prompt reads "Commit what is done, save the local files, then run ./sssf-bundle.sh make and tell me what to copy." The tests still expect three steps and the old prompt. Update the two tests to match the guide, and leave the guide as it is. The hub's quality checks don't run tools/tests, so run `uv run --with pytest pytest tools/tests -q -p no:cacheprovider` and make it pass.
+```
+
+**After the restart, 2026-12-15.** Steps 1 to 3 above passed: the user is in `kvm`, `/dev/kvm` is readable and writable, 11 GiB and 8 CPUs, and the token file is mode 600. `.env` is now mode 600 too; it was 664. Then three things came up:
+
+| What | Effect | What was done |
+|---|---|---|
+| `.env` line `SSSF_CODEX_LIMITS=1` with the sample's trailing comment, which holds an apostrophe ("plan's") | `just` can't parse `.env`, so every recipe stops before it runs | The comment moved onto its own line in this machine's `.env`. The sample keeps the trap: open.md row |
+| `just openshell-setup` doesn't register the gateway with the CLI | `openshell status` says "No gateway configured". On the PC the entry was made by hand in the first OpenShell test | Registered by hand: `openshell gateway add https://127.0.0.1:17670 --local --name openshell`. It now says Connected, mTLS, 0.1.7. open.md row |
+| The image's node is x86-64: `sandbox_openshell.py` downloads `node-v{NODE}-linux-x64.tar.xz` on every machine | The image build stops at `npm install -g @anthropic-ai/claude-code` with `/usr/local/bin/node: Syntax error: "(" unexpected`. No SSSF run can start in OpenShell on arm64 | Nothing: `sandbox_openshell.py` is guard code. It goes with step 4's guard run, on the PC, since a guard run here needs agentsh, which needs step 4's pin |
+
+**The microVM works.** With the gateway registered, `openshell sandbox create --from nvcr.io/nvidia/base/ubuntu:24.04 --no-keep` started a sandbox on nested KVM in about 3 seconds: `aarch64`, 4 vCPUs, 4 GiB, deleted after. So 2b's question, whether `/dev/kvm` and OpenShell's microVM work in the Lima VM, is answered yes. The SSSF run waits on the node fix.
+
+**The new order:**
+
+1. On the Mac: make the bundles, as "When you leave a machine" says.
+2. On the PC: receive them. Then step 4's guard run takes the arm64 agentsh pin (`e678f0fa…68dd`, above), the agy arm64 pin, and the image's node by architecture (`linux-arm64` on `aarch64`). It has the bypass-reviewer and the engineer's merge, as every guard change does. The setup's gateway registration and the sample's comment are not guard code: a simple-sdlc run, or the same session by hand for the comment.
+3. Make the bundles on the PC, and receive them on the Mac.
+4. On the Mac: `just openshell-setup`, then the run in step 4 of the list above. That finishes 2b. Then step 5.
+
+**Before the PC.** The Mac's `main` has commits the PC lacks, this note among them. Make the bundles here before working on the PC, as "When you leave a machine" in [moving-machines.md](../moving-machines.md) says.
+
 ## Open questions
 
 - **The project repos.** They live on macOS, so they need their own bundles or `origin` pushes. This plan covers only the hub and its two private companions.
-- **Sessions across the VM boundary.** Whether the hub session in the VM can message the sessions on macOS. Step 3 tests it.
+- **Sessions across the VM boundary.** Settled on 2026-12-15, in step 3. `ListAgents` in the VM sees no session on macOS, because peer messaging reaches only sessions on the same machine, and macOS is another machine. With Remote Control on in both sessions, the hub session listed the cmux session on macOS, sent it a message, and got its reply. So a session that the hub session messages needs Remote Control on, and the engineer turns it on with `/remote-control`.
 - **`sssf-private` on Google Drive.** The bundles cross by Google Drive. If Drive syncs the whole root, the private records go there too. The engineer decides whether `private/` stays in the synced root or moves by USB with `--dir`.

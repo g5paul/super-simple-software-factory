@@ -724,8 +724,8 @@ On the Mac, the next work is in [hub-on-mac.md](designs/hub-on-mac.md), "The pla
 
 | Order | Step of the plan | What | Where |
 |---|---|---|---|
-| 1 | The rest of 3 | Check that a bundle made in the VM lands in `~/projects/sssf` on macOS. Check that the hub session in the VM can send a message to a session on macOS. Build agentsh for arm64 three times, and record the SHA-256 | A Claude Code session in the hub, in the VM |
-| 2 | 2b | Run one small simple-sdlc run in OpenShell inside the VM, to check `/dev/kvm` and the OpenShell microVM | The same session |
+| 1 | The rest of 3. **Done on 2026-12-15** | Check that a bundle made in the VM lands in `~/projects/sssf` on macOS. Check that the hub session in the VM can send a message to a session on macOS. Build agentsh for arm64 three times, and record the SHA-256 | A Claude Code session in the hub, in the VM |
+| 2 | 2b. **Under way:** "OpenShell in the VM" in [hub-on-mac.md](designs/hub-on-mac.md) says where it stopped | Run one small simple-sdlc run in OpenShell inside the VM, to check `/dev/kvm` and the OpenShell microVM | The same session |
 | 3 | 4 | Add the arm64 pins, so that SSSF picks the agentsh build and the agy version by `uname -m` | A guard run, on the machine that has the hub's newest work |
 | 4 | 5 | Install agentsh in the VM. Then run `just quality` and one guard run | You run the `sudo` lines. The session runs the rest |
 
@@ -748,5 +748,7 @@ Work on the hub on one machine at a time. Before you work on the PC again, make 
 | `~/.config/sssf/bundle.json` | Step 3 |
 | `~/github/sssf-install` | Item 2 of step 7 |
 | The agentsh build | Build it on each machine: x86-64 on the PC, arm64 in the VM. Step 3 of [hub-on-mac.md](designs/hub-on-mac.md) |
+| OpenShell, podman and `/dev/kvm` access | Install them on each machine, for `--sandbox openshell`. In the VM: "OpenShell in the VM" in [hub-on-mac.md](designs/hub-on-mac.md) |
+| `~/.config/sssf-sandbox/token.env` | The Claude token for agents in a VM. Save it on each machine, from the password manager. "OpenShell in the VM" in [hub-on-mac.md](designs/hub-on-mac.md) has the line |
 | `adws/adw_data` and `scratch/` | Nothing. Each machine keeps its own |
 | `sssf/*` branches and run worktrees | Nothing. They stay on the machine that started the run |

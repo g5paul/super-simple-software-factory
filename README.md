@@ -24,7 +24,7 @@ This fork changed or added:
 - rules each repo owns, checked on every shell command an agent runs;
 - agentsh, an opt-in sandbox for runs on the host with `sandbox: none`, described in [where a run runs](docs/concepts.md#where-a-run-runs). It needs the fork's patched agentsh build, whose patches aren't published;
 - the guard-change chain, which reviews every change to the guard code, and a second, separate bypass review before each guard change merges;
-- a Google roster through Antigravity's `agy` CLI, still being built: [agy-driver.md](docs/designs/agy-driver.md) says where it stands.
+- a Google roster through Antigravity's `agy` CLI, still being built and paused until SSSF runs on the engineer's Mac: [agy-driver.md](docs/designs/agy-driver.md) says where it stands.
 
 Every run behind these docs started on one engineer's machine, under WSL2 on Windows, in this hub and a few project repos. [projects.md](docs/projects.md) lists the public ones. agentsh is tested on Python repos and one TypeScript repo with Bun, with Claude Code and pi rosters, and SSSF pins a build of a patched agentsh fork whose patches aren't published: the build exists only on that machine, so agentsh works only where it's installed. [open.md](docs/open.md) lists what's still open.
 

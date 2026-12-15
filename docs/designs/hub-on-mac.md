@@ -1,6 +1,6 @@
 # Design: the hub on the Mac, moved by git bundles
 
-Status: plan, agreed with the engineer on 2026-12-14. Nothing is built yet. The steps under [The plan](#the-plan) are in order, and the open questions at the end are still open.
+Status: plan, agreed with the engineer on 2026-12-14. Nothing is built yet. The Google roster is paused until step 5 passes ([agy-driver.md](agy-driver.md)). The steps under [The plan](#the-plan) are in order, and the open questions at the end are still open.
 
 The engineer works on two machines: a Windows PC running WSL2 Ubuntu on x86-64, and an Apple Silicon Mac with an M5 chip. The hub runs only on the PC today. This plan lets the engineer move the hub's work between the two with git bundles and run SSSF on the Mac.
 
@@ -64,9 +64,8 @@ The hub's local branches (`keep/*`, `guard/*`, unmerged work) aren't meant for t
 
 Steps 1 and 2 don't depend on each other. Step 2b needs the VM from step 3. Step 4 needs step 3's SHA-256. The agentsh build links libseccomp through cgo, so it's built inside the arm64 VM rather than cross-compiled.
 
-**The pins today.** `agy_guard.py` pins agy 1.5.28 for linux-x64 (`AGY_VERSION`, `AGY_SHA256`, `AGY_URL`), and `agentsh_guard.py` pins one agentsh build (`PINNED_SHA256`). agy's installer manifest has a `linux_arm64` build: on 2026-12-14 it served 1.5.30 for `linux_arm64`, `linux_amd64` and `darwin_arm64`.
+**The pins today.** `agy_guard.py` pins agy 1.5.28 for linux-x64 (`AGY_VERSION`, `AGY_SHA256`, `AGY_URL`), and `agentsh_guard.py` pins one agentsh build (`PINNED_SHA256`). agy's installer manifest has a `linux_arm64` build: on 2026-12-14 it served 1.5.30 for `linux_arm64`, `linux_amd64` and `darwin_arm64`. 1.5.28's arm64 build is still served, at the pinned URL with `linux-x64/cli_linux_x64.tar.gz` changed to `linux-arm/cli_linux_arm64.tar.gz`. So step 4 adds a 1.5.28 arm64 pin and keeps the version (the engineer, 2026-12-14). A version bump would mean checking agy's ACP behaviour again.
 
 ## Open questions
 
-- **agy's version.** Step 4 could move agy to 1.5.30 for both CPU types at once, or keep 1.5.28 and add only its arm64 build if the manifest still serves it.
 - **The project repos.** They live on macOS, so they need their own bundles or `origin` pushes. This plan covers only the hub and its two private companions.

@@ -1,6 +1,6 @@
 # Move between machines
 
-The hub, the agentsh fork and `sssf-private` move between the PC and the Mac in git bundles. The command `./sssf-bundle.sh make` writes a copy of this guide beside the bundles, as `moving-machines.md` and `moving-machines.html`. The script runs on Linux only: WSL2 on the PC, the Lima VM on the Mac. The plan is in [hub-on-mac.md](designs/hub-on-mac.md).
+The hub, the agentsh fork and `sssf-private` move between the PC and the Mac in git bundles. The command `./sssf-bundle.sh make` writes a copy of this guide beside the bundles, as `moving-machines.md` and `moving-machines.html`. The script runs on Linux only: WSL2 on the PC, the Lima VM on the Mac. Run every command in this guide in that Linux shell, except steps Mac 1 to Mac 5 of "The first time on a machine", which run on macOS. Copying files with Google Drive or a USB drive is done in Windows or macOS. The plan is in [hub-on-mac.md](designs/hub-on-mac.md).
 
 **The daily rule.** Receive and merge when you arrive at a machine, before you change anything. Make a bundle when you leave it. Then only one machine at a time has new work.
 
@@ -203,27 +203,146 @@ If a tool is missing, go to "The first time on a machine" at the end of this gui
 
 ## The first time on a machine
 
-This section copies the three repos to a machine that does not have them, as they are on the PC. The copy has every branch and tag, the same remotes, the same git settings and the local files that git does not carry. The new machine is the Mac. On the Mac, everything goes into the Lima VM, not into macOS.
+This section copies the three repos to a machine that does not have them, as they are on the PC. The copy has every branch and tag, the same remotes, the same git settings and the local files that git does not carry. The new machine is the Mac.
+
+The repos never go into macOS itself. They go into a Linux VM on the Mac, made with Lima. So this section has two parts:
+
+- **Steps Mac 1 to Mac 5 run on macOS, in Terminal.** They install Lima and make the VM. Skip them on the PC: there, WSL is the Linux.
+- **Steps 1 to 8 run in Linux.** On the Mac that is a shell in the VM, which `limactl shell sssf` opens. On the PC it is a WSL2 Ubuntu terminal. The commands are the same on both. `apt`, `sudo` and `uname` there are Linux commands, and do not work in Terminal on macOS.
 
 How to use this section:
 
 - Do the steps in order. A later step uses what an earlier step made.
+- The first line of each step says where to run it: **On macOS, in Terminal** or **In Linux**.
 - Each tool has a **Check** command. If the check passes, go to the next item. If it fails, do the **If missing** commands, then run the check again.
-- Run every command in a shell in the VM. To open one, run `limactl shell sssf` in a Mac terminal or a cmux-tui pane. Step 3 of [hub-on-mac.md](designs/hub-on-mac.md) makes the VM. The examples call it `sssf`. If yours has another name, use that name in place of `sssf`.
-- In the VM, `~` is the home folder of the VM, not the home folder of the Mac.
+- In the VM, `~` is the home folder of the VM, `/home/gpaul.guest` or `/home/gpaul.linux`, not the home folder of the Mac.
 - If a check fails and this guide does not say what to do, stop and ask Claude.
 
-| Item | On the PC, as it is | On the Mac, in the Lima VM |
+| Item | On the PC, as it is | On the Mac |
 |---|---|---|
-| Shell | A WSL2 Ubuntu terminal | `limactl shell sssf` |
-| CPU, from `uname -m` | `x86_64` | `aarch64` |
-| Root: the folder with the bundles and this guide | `/mnt/c/Users/gpaul/projects/sssf`, which Windows shows as `C:\Users\gpaul\projects\sssf` | `/Users/gpaul/projects/sssf`, which macOS shows as `~/projects/sssf`. The VM sees it through a writable mount |
-| The hub | `~/github/super-simple-software-factory` | `~/github/super-simple-software-factory` |
-| The agentsh fork | `~/github/agentsh` | `~/github/agentsh` |
-| `sssf-private` | `~/github/sssf-private` | `~/github/sssf-private` |
-| Settings file | `~/.config/sssf/bundle.json` | `~/.config/sssf/bundle.json` |
+| Where steps 1 to 8 run | A WSL2 Ubuntu terminal | The Lima VM `sssf`: run `limactl shell sssf` in Terminal or in a cmux-tui pane |
+| Linux system | Ubuntu 24.04, `x86_64` | Ubuntu 24.04, `aarch64` |
+| Root: the folder with the bundles and this guide | `/mnt/c/Users/gpaul/projects/sssf` in WSL. Windows shows it as `C:\Users\gpaul\projects\sssf` | `~/projects/sssf` on macOS. The VM sees the same folder at `/Users/gpaul/projects/sssf`, through a writable mount |
+| The hub | `~/github/super-simple-software-factory` | `~/github/super-simple-software-factory` in the VM |
+| The agentsh fork | `~/github/agentsh` | `~/github/agentsh` in the VM |
+| `sssf-private` | `~/github/sssf-private` | `~/github/sssf-private` in the VM |
+| Settings file | `~/.config/sssf/bundle.json` | `~/.config/sssf/bundle.json` in the VM |
+
+### Mac 1. Check the Mac
+
+On macOS, in Terminal.
+
+1. Get the macOS version, the chip, the memory in GiB and the number of cores:
+
+   ```bash
+   sw_vers -productVersion
+   sysctl -n machdep.cpu.brand_string
+   echo $(( $(sysctl -n hw.memsize) / 1073741824 ))
+   sysctl -n hw.ncpu
+   ```
+
+   Check: macOS `15` or later, and `Apple M3` or later. The MacBook Air shows `Apple M5`. Lima needs both for nested virtualization, which OpenShell runs need inside the VM. Write down the memory and the cores for step Mac 4.
+
+### Mac 2. Install Homebrew and Lima
+
+On macOS, in Terminal.
+
+1. **Homebrew.**
+   - Check: `brew --version`. Expect `Homebrew 4` or later.
+   - If missing:
+     1. Run the installer. It asks for your password:
+
+        ```bash
+        /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+        ```
+
+     2. Put `brew` on PATH, now and in new windows:
+
+        ```bash
+        echo 'eval "$(/opt/homebrew/bin/brew shellenv)"' >> ~/.zprofile
+        eval "$(/opt/homebrew/bin/brew shellenv)"
+        ```
+
+2. **Lima.**
+   - Check: `limactl --version`.
+   - If missing: `brew install lima`.
+
+### Mac 3. Make the root folder
+
+On macOS, in Terminal.
+
+1. Make the folder:
+
+   ```bash
+   mkdir -p ~/projects/sssf
+   ```
+
+2. Copy the contents of the root of the PC into it: the folders `hub`, `agentsh` and `private`, and `moving-machines.md` and `moving-machines.html`. Use Google Drive or a USB drive. Keep each file name.
+
+   Check:
+
+   ```bash
+   ls ~/projects/sssf ~/projects/sssf/hub ~/projects/sssf/agentsh ~/projects/sssf/private
+   ```
+
+   Expect the three folders and the two guide files, and at least one `.bundle` file in each folder.
+
+### Mac 4. Make the VM
+
+On macOS, in Terminal.
+
+1. See whether the VM exists:
+
+   ```bash
+   limactl list
+   ```
+
+   - A row named `sssf`: the VM exists. Go to step Mac 5.
+   - No row named `sssf`: go to item 2.
+2. Check that Lima has the Ubuntu 24.04 template:
+
+   ```bash
+   limactl create --list-templates | grep ubuntu-24.04
+   ```
+
+   Check: the output shows `ubuntu-24.04`.
+3. Make the VM. Each option does this:
+   - `--nested-virt` turns on nested virtualization, so OpenShell can start its own small VMs inside this one.
+   - `--mount-only` gives the VM only the root, writable. The VM does not see the rest of your Mac home.
+   - `--cpus` and `--memory` (GiB): use about half of what step Mac 1 showed. The example is for a Mac with 10 cores and 16 GiB. `--disk` is in GiB.
+
+   ```bash
+   limactl create --name=sssf --vm-type=vz --nested-virt --cpus=5 --memory=8 --disk=100 \
+     --mount-only "$HOME/projects/sssf:w" template:ubuntu-24.04
+   limactl start sssf
+   ```
+
+   Check: `limactl list` shows `sssf` with the status `Running`.
+
+### Mac 5. Open a shell in the VM
+
+On macOS, in Terminal or in a cmux-tui pane.
+
+1. Open the shell:
+
+   ```bash
+   limactl shell sssf
+   ```
+
+   The prompt changes. From here on you are in Linux. To go back to macOS, type `exit`.
+2. Check that nested virtualization works. In Linux:
+
+   ```bash
+   ls -l /dev/kvm
+   ```
+
+   Check: one line that starts with `crw`. If it says `No such file or directory`, stop and ask Claude: OpenShell runs cannot work in this VM.
+
+Go on with step 1, in this shell.
 
 ### 1. Check the machine
+
+In Linux.
 
 1. Get the CPU and the system:
 
@@ -232,8 +351,8 @@ How to use this section:
    . /etc/os-release && echo "$PRETTY_NAME"
    ```
 
-   Check: on the Mac, `aarch64` and `Ubuntu 24.04` with a point release.
-2. Check that the VM sees the root and can write to it:
+   Check: `Ubuntu 24.04` with a point release, and `aarch64` in the VM on the Mac or `x86_64` on the PC.
+2. Check that you see the root and can write to it. The commands show the path in the VM on the Mac. On the PC, use `/mnt/c/Users/gpaul/projects/sssf`:
 
    ```bash
    ls /Users/gpaul/projects/sssf
@@ -241,8 +360,8 @@ How to use this section:
    ```
 
    Check: `ls` shows `agentsh`, `hub`, `moving-machines.html`, `moving-machines.md` and `private`, then the second line prints `writable`.
-   - `No such file or directory`: the VM has no mount of the root. Go back to step 3 of [hub-on-mac.md](designs/hub-on-mac.md).
-   - `Read-only file system`: the mount is not writable. Go back to step 3 of [hub-on-mac.md](designs/hub-on-mac.md).
+   - `No such file or directory`: the VM has no mount of the root. On macOS, run `limactl stop sssf`, then `limactl delete sssf`, then do step Mac 4 again.
+   - `Read-only file system`: the mount is not writable. Do the same as for `No such file or directory`.
 3. Check that the repos are not here yet:
 
    ```bash
@@ -252,6 +371,8 @@ How to use this section:
    Check: `No such file or directory`, or a list without `super-simple-software-factory`, `agentsh` and `sssf-private`. If one of them is there, do not clone it again. Follow "When you arrive at a machine" for it.
 
 ### 2. Install the tools
+
+In Linux.
 
 1. **git, python3, curl, Node.js and npm.**
    - Check: `git --version && python3 --version && curl --version | head -1 && node --version && npm --version`. Expect five versions.
@@ -305,6 +426,8 @@ How to use this section:
      1. Run `curl -fsSL https://claude.ai/install.sh | bash`.
      2. Open a new shell, and run `claude --version` again.
      3. Run `claude` once and log in. Then type `/exit`.
+
+   This is a second Claude Code, in Linux. The one that cmux-tui runs on macOS stays as it is.
 8. **The deny rules of Claude Code.** On the PC, `~/.claude/settings.json` stops every session from pushing and from some `gh` commands. The engineer runs each push. [secret-scan.md](secret-scan.md) says why.
    - Check:
 
@@ -331,6 +454,8 @@ How to use this section:
      ```
 
 ### 3. Write the settings file
+
+In Linux.
 
 The settings file tells the script two things. `machine` is the name of this machine: `pc` or `mac`. `root` is the folder on this machine that holds the bundles and the copy of this guide. It is the folder that Google Drive syncs.
 
@@ -359,7 +484,9 @@ Check: `cat ~/.config/sssf/bundle.json` prints the line for this machine.
 
 ### 4. Clone the three repos
 
-1. Set the root, and the machine that the bundles come from:
+In Linux.
+
+1. Set the root, and the machine that the bundles come from. These values are for the VM on the Mac. On the PC, use `ROOT=/mnt/c/Users/gpaul/projects/sssf` and `FROM=mac`:
 
    ```bash
    ROOT=/Users/gpaul/projects/sssf
@@ -398,6 +525,8 @@ For example, the bundle `sssf-hub-20261215T042320Z-pc-b20083b.bundle` gives a fi
 
 ### 5. Make every branch
 
+In Linux.
+
 The bundle carries each branch of the PC as `origin/<branch>`. After the clone, only `main` is a local branch. This step makes every other branch local too, as on the PC. Do it before step 6.
 
 1. Run this:
@@ -428,6 +557,8 @@ The tags come with the clone. Check: `git -C ~/github/agentsh tag | wc -l` print
 
 ### 6. Set the remotes and the git settings
 
+In Linux.
+
 1. Set the remotes as on the PC. The clone set `origin` to the bundle file, which never gets newer. `upstream` is for reading only. Nothing is pushed there.
 
    ```bash
@@ -451,6 +582,8 @@ The tags come with the clone. Check: `git -C ~/github/agentsh tag | wc -l` print
    Check: `for r in super-simple-software-factory agentsh sssf-private; do git -C ~/github/$r config --local --get core.hooksPath; done` prints `.githooks` three times.
 
 ### 7. Copy the local files
+
+In Linux.
 
 Git does not carry these files. Step 1 of "When you leave a machine" saved them in `sssf-private`, in `machine-local/`.
 
@@ -483,6 +616,8 @@ Git does not carry these files. Step 1 of "When you leave a machine" saved them 
    Check: `git -C ~/github/sssf-install log --oneline -1` shows the same commit as the hub.
 
 ### 8. Check the script and the tests
+
+In Linux.
 
 1. List the bundles:
 

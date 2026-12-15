@@ -1,6 +1,6 @@
 # Design: the hub on the Mac, moved by git bundles
 
-Status: plan, agreed with the engineer on 2026-12-14. Step 1 is built: `./sssf-bundle.sh` (which runs `tools/hub_bundle.py`), with its how-to in [moving-machines.md](../moving-machines.md). It follows the engineer's cmux routine (one folder per repo under a root, guide copies, stricter `receive`). One call covers the hub, the agentsh fork and `sssf-private`, and `receive` refuses a tree with uncommitted changes. Step 3 is done (2026-12-15): the VM, the moves and the arm64 agentsh build. Step 2b is under way: OpenShell's microVM runs in the VM, and step 4 is done (guard run `da35f082`: the pins and the image's node are chosen by `uname -m`), and the SSSF run in the VM waits on step 5 ([OpenShell in the VM](#openshell-in-the-vm)). The Google roster is paused until step 5 passes ([agy-driver.md](agy-driver.md)). The steps under [The plan](#the-plan) are in order, and the open questions at the end are still open.
+Status: plan, agreed with the engineer on 2026-12-14. Step 1 is built: `./sssf-bundle.sh` (which runs `tools/hub_bundle.py`), with its how-to in [moving-machines.md](../moving-machines.md). It follows the engineer's cmux routine (one folder per repo under a root, guide copies, stricter `receive`). One call covers the hub, the agentsh fork and `sssf-private`, and `receive` refuses a tree with uncommitted changes. Step 3 is done (2026-12-15): the VM, the moves and the arm64 agentsh build. Step 2b is under way: OpenShell's microVM runs in the VM, and step 4 is done (guard runs `da35f082` and `50d41528`: agy's pin and the image's node are chosen by `uname -m`, and the arm64 agentsh pin is held back because build `f04de696` can't read arm64 registers), and the SSSF run in the VM waits on step 5 ([OpenShell in the VM](#openshell-in-the-vm)). The Google roster is paused until step 5 passes ([agy-driver.md](agy-driver.md)). The steps under [The plan](#the-plan) are in order, and the open questions at the end are still open.
 
 The engineer works on two machines: a Windows PC running WSL2 Ubuntu on x86-64, and an Apple Silicon Mac with an M5 chip. The hub runs only on the PC today. This plan lets the engineer move the hub's work between the two with git bundles and run SSSF on the Mac.
 
@@ -14,7 +14,7 @@ The hub's local branches (`keep/*`, `guard/*`, unmerged work) aren't meant for t
 |---|---|---|
 | Where the hub lives | WSL2 Ubuntu, x86-64 | A Lima VM, Ubuntu 24.04 arm64 |
 | agentsh | systemd service, `/usr/bin/agentsh` | The same, inside the VM |
-| Guard runs (host, under agentsh) | Yes | Yes, inside the VM, after steps 3 to 5 |
+| Guard runs (host, under agentsh) | Yes | Yes, inside the VM, after step 5 pins a working arm64 agentsh build. Until then they stay on the PC |
 | Project runs (`sandbox: openshell`) | OpenShell on WSL2 | OpenShell on macOS, if the step 2 spike passes |
 | Hub SDLC runs (`--sandbox openshell`) | OpenShell on WSL2 | OpenShell inside the VM, through nested virtualization |
 
@@ -63,8 +63,8 @@ The hub's local branches (`keep/*`, `guard/*`, unmerged work) aren't meant for t
 | 2 | OpenShell spike: one small simple-sdlc run in OpenShell on macOS, to check its image builds for arm64 | Mac | A Claude session on the Mac, from a brief written here |
 | 2b | The same spike inside the Lima VM, made with nested virtualization on, to check `/dev/kvm` and OpenShell's microVM there. **Under way:** see [OpenShell in the VM](#openshell-in-the-vm) | Mac | The same session, once the VM from step 3 exists |
 | 3 | Make the Lima VM with a writable mount of `~/projects/sssf` (the commands are steps Mac 1 to Mac 5 of [moving-machines.md](../moving-machines.md)) (checked by making a bundle from inside the VM), receive the hub from a bundle, check that Claude Code runs in the VM from a cmux-tui pane and whether it can message a session on macOS, and build agentsh for arm64 three times, recording its SHA-256. **Done on 2026-12-15.** The VM, the mount and the three repos came by steps Mac 1 to 8 of the guide. A bundle written in the VM showed on macOS with the same size and sha256. The hub session messages a macOS session over Remote Control. The arm64 build is under [The arm64 agentsh build](#the-arm64-agentsh-build) | Mac | The engineer and a session in the VM |
-| 4 | arm64 pins: SSSF picks the agentsh and agy pins by `uname -m` (and the image's node). **Done** by guard run `da35f082` | PC | A guard run |
-| 5 | Install agentsh in the VM, then run the hub's checks and one guard run | Mac | The engineer runs the `sudo` lines; a session in the VM runs the rest |
+| 4 | arm64 pins: SSSF picks the agy pin and the image's node by `uname -m`. **Done** by guard runs `da35f082` and `50d41528`. The agentsh arm64 pin is held back, so `aarch64` refuses `local_guard: agentsh` | PC | Two guard runs |
+| 5 | Fix the fork's arm64 ptrace engine and build it in the VM, until [deny-test.sh](agentsh/deny-test.sh) and [corpus.sh](agentsh/corpus.sh) pass there. Pin it with a guard run on the PC, install it in the VM, then run the hub's checks and one guard run. Until then the VM runs `--sandbox openshell` runs only | Mac, then PC for the pin | The agentsh session fixes the fork; the engineer runs the `sudo` lines; a session in the VM runs the rest |
 
 Steps 1 and 2 don't depend on each other. Step 2b needs the VM from step 3. Step 4 needs step 3's SHA-256. The agentsh build links libseccomp through cgo, so it's built inside the arm64 VM rather than cross-compiled.
 
@@ -72,7 +72,7 @@ Steps 1 and 2 don't depend on each other. Step 2b needs the VM from step 3. Step
 
 ### The arm64 agentsh build
 
-Built in the VM on 2026-12-15, for step 3. Step 4 pins it, and step 5 installs it.
+Built in the VM on 2026-12-15, for step 3. Held back, not pinned: its ptrace engine reads registers with `PTRACE_GETREGS`, which arm64 Linux lacks, so a denied syscall hangs the agent and the exit-time checks are skipped ([open.md](../open.md), the arm64 ptrace row). Step 5 builds a fixed one.
 
 | Item | Value |
 |---|---|
@@ -142,9 +142,9 @@ In tools/tests/test_md_html.py, test_guide_prompts and test_guide_style fail on 
 **The new order:**
 
 1. On the Mac: make the bundles, as "When you leave a machine" says.
-2. On the PC: receive them. Then step 4's guard run takes the arm64 agentsh pin (`e678f0fa…68dd`, above), the agy arm64 pin, and the image's node by architecture (`linux-arm64` on `aarch64`). It has the bypass-reviewer and the engineer's merge, as every guard change does. The setup's gateway registration and the sample's comment are not guard code: a simple-sdlc run, or the same session by hand for the comment.
+2. On the PC: receive them. Then step 4's guard runs: `da35f082` took the agy arm64 pin and the image's node by architecture (`linux-arm64` on `aarch64`), and `50d41528` held back the arm64 agentsh pin after the bypass-reviewer found that build can't read arm64 registers. Each had the bypass-reviewer and the engineer's merge, as every guard change does. The setup's gateway registration and the sample's comment are not guard code: a simple-sdlc run, or the same session by hand for the comment.
 3. Make the bundles on the PC, and receive them on the Mac.
-4. On the Mac: `just openshell-setup`, then the run in step 4 of the list above. That finishes 2b. Then step 5.
+4. On the Mac: `just openshell-setup`, then the run in step 4 of the list above. That finishes 2b. Then step 5, which starts with the agentsh fix.
 
 **Before the PC.** The Mac's `main` has commits the PC lacks, this note among them. Make the bundles here before working on the PC, as "When you leave a machine" in [moving-machines.md](../moving-machines.md) says.
 

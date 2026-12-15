@@ -1247,7 +1247,7 @@ Not installed. The bind fix comes with it, and SSSF's policies have no bind rule
 
 Guard run 50b3b9fa pinned the build, added no bind rule (the engineer chose to let the smoke run show whether a harness or a check needs one), and rendered the `agy` socket glob in clean form. The install and the smoke run are still to do.
 
-**The arm64 build, 2026-12-15.** For the hub in the Mac's Lima VM ([hub-on-mac.md](hub-on-mac.md#the-arm64-agentsh-build)), built in the VM, since the cgo link to libseccomp isn't cross-compiled. Not pinned and not installed: step 4 of that plan pins it, and step 5 installs it.
+**The arm64 build, 2026-12-15.** For the hub in the Mac's Lima VM ([hub-on-mac.md](hub-on-mac.md#the-arm64-agentsh-build)), built in the VM, since the cgo link to libseccomp isn't cross-compiled. Held back, not pinned and not installed (guard run `50d41528`): its ptrace engine reads registers with `PTRACE_GETREGS`, which arm64 Linux lacks, so `denySyscall` never resumes the stopped thread and the exit-time handlers, the symlink check among them, are skipped. Step 5 of that plan fixes the fork and pins a new build.
 
 | Build | Version | sha256 | Folder |
 |---|---|---|---|

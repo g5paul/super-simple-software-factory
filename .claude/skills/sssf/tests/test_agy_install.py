@@ -13,6 +13,7 @@ import hashlib
 import importlib.util
 import io
 import os
+import platform
 import sys
 import tarfile
 import tempfile
@@ -189,3 +190,66 @@ def test_no_member_with_the_name_refuses_and_lists_the_names(setup, capsys):
     assert "pkg/other-name" in err and "pkg/readme" in err
     assert not os.path.lexists(setup.target)
     setup.gone()
+
+
+# ── the pin by machine (run da35f082) ────────────────────────────────────────
+
+X86_URL = "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.28-5974023193100288/linux-x64/cli_linux_x64.tar.gz"
+ARM_URL = "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.28-5974023193100288/linux-arm/cli_linux_arm64.tar.gz"
+X86_SHA = "ac7c7ffdd49aad6a38cf7c71177782c29d2e8d6d7c7508951ba8674cca3dfb16"
+ARM_SHA = "3939d744421f1dc2a201064330fc7b861d1647ea0ba6b76a8cb5641171b70932"
+
+
+def fake_download(setup, monkeypatch) -> list[str]:
+    """Replace download: record the URL and copy the test's tarball to dest."""
+    setup.tarball()
+    tarball = setup.tmp / "agy.tar.gz"
+    urls: list[str] = []
+
+    def download(url, dest):
+        urls.append(url)
+        Path(dest).write_bytes(tarball.read_bytes())
+
+    monkeypatch.setattr(agy_install, "download", download)
+    return urls
+
+
+def test_on_aarch64_the_arm64_url_and_sha256_are_used(setup, monkeypatch, capsys):
+    monkeypatch.setattr(platform, "machine", lambda: "aarch64")
+    urls = fake_download(setup, monkeypatch)
+    monkeypatch.setattr(agy_guard, "AGY_URL", X86_URL)     # the x86_64 names are not read here
+    monkeypatch.setattr(agy_guard, "AGY_URL_ARM64", ARM_URL)
+    monkeypatch.setattr(agy_guard, "AGY_SHA256_ARM64", ARM_SHA)
+    assert agy_install.main([]) == 1
+    assert urls == [ARM_URL]
+    assert ARM_SHA in capsys.readouterr().err
+    assert not os.path.lexists(setup.target)
+    setup.gone()
+
+
+def test_on_aarch64_a_matching_binary_is_installed_0555(setup, monkeypatch):
+    monkeypatch.setattr(platform, "machine", lambda: "aarch64")
+    fake_download(setup, monkeypatch)
+    monkeypatch.setattr(agy_guard, "AGY_SHA256_ARM64", digest(BINARY))
+    monkeypatch.setattr(agy_guard, "AGY_SHA256", "0" * 64)
+    assert agy_install.main([]) == 0
+    assert os.lstat(setup.target).st_mode & 0o7777 == 0o555
+
+
+def test_on_x86_64_the_x86_64_url_and_sha256_are_used(setup, monkeypatch, capsys):
+    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
+    urls = fake_download(setup, monkeypatch)
+    monkeypatch.setattr(agy_guard, "AGY_URL", X86_URL)
+    monkeypatch.setattr(agy_guard, "AGY_SHA256", X86_SHA)
+    assert agy_install.main([]) == 1
+    assert urls == [X86_URL]
+    assert X86_SHA in capsys.readouterr().err
+
+
+def test_on_riscv64_it_refuses_before_creating_or_downloading_anything(setup, monkeypatch, capsys):
+    monkeypatch.setattr(platform, "machine", lambda: "riscv64")
+    monkeypatch.setattr(agy_install, "download", lambda *a, **k: pytest.fail("downloaded"))
+    assert agy_install.main([]) == 1
+    err = capsys.readouterr().err
+    assert all(word in err for word in ("riscv64", "x86_64", "aarch64"))
+    assert not (setup.home / ".sssf").exists() and setup.workdirs == []

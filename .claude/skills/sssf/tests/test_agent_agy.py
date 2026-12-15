@@ -34,6 +34,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import platform
 import shutil
 import sys
 import tempfile
@@ -1664,3 +1665,21 @@ def test_queued_busy_rejects_paired_with_uncounted_hook_denies_still_stop_the_ru
         for end_flood in ends:
             end_flood()
     assert ran(world) == ""
+
+
+# ── the pin by machine (run da35f082) ────────────────────────────────────────
+
+def test_on_aarch64_the_install_check_uses_the_arm64_sha256(world, monkeypatch):
+    monkeypatch.setattr(platform, "machine", lambda: "aarch64")
+    # the world's binary matches AGY_SHA256 only
+    with pytest.raises(agent_agy.AgyNotInstalled, match="just agy-install"):
+        agent_agy.check_install()
+    monkeypatch.setattr(agy_guard, "AGY_SHA256_ARM64", hashlib.sha256(FAKE.read_bytes()).hexdigest())
+    monkeypatch.setattr(agy_guard, "AGY_SHA256", "0" * 64)
+    agent_agy.check_install()
+
+
+def test_on_riscv64_the_install_check_refuses(world, monkeypatch):
+    monkeypatch.setattr(platform, "machine", lambda: "riscv64")
+    with pytest.raises(agent_agy.AgyNotInstalled, match="riscv64"):
+        agent_agy.check_install()

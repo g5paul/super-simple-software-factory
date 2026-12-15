@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import re
 import secrets
 import shlex
@@ -58,12 +59,16 @@ class AgyGuardError(RuntimeError):
 
 
 AGY_VERSION = "1.5.28"
+# x86_64
 AGY_SHA256 = "ac7c7ffdd49aad6a38cf7c71177782c29d2e8d6d7c7508951ba8674cca3dfb16"
 AGY_URL = "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.28-5974023193100288/linux-x64/cli_linux_x64.tar.gz"
+# aarch64
+AGY_SHA256_ARM64 = "3939d744421f1dc2a201064330fc7b861d1647ea0ba6b76a8cb5641171b70932"
+AGY_URL_ARM64 = "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.28-5974023193100288/linux-arm/cli_linux_arm64.tar.gz"
 # The tarball member that is the binary, matched on its base name. UNCONFIRMED: `just agy-install` refuses
 # and lists the archive's plain files when no member, or more than one, has this base name.
 AGY_MEMBER = "antigravity"
-# A version change moves AGY_VERSION, AGY_SHA256, AGY_URL and AGY_MEMBER together, in one guard run.
+# A version change moves AGY_VERSION, AGY_SHA256, AGY_URL, AGY_SHA256_ARM64, AGY_URL_ARM64 and AGY_MEMBER together, in one guard run.
 BINARY_NAME = "antigravity"
 SIGN_IN = ".gemini/antigravity-cli/antigravity-oauth-token"
 
@@ -133,6 +138,16 @@ def calls_root(home: Optional[str] = None) -> str:
 
 def profile(home: Optional[str] = None) -> str:
     return os.path.join(home or str(Path.home()), agentsh_guard.AGY_PROFILE)
+
+
+def pin() -> tuple[str, str]:
+    """(URL, sha256) of the pinned build for this machine, read at call time. Never a fallback."""
+    machine = platform.machine()
+    if machine == "x86_64":
+        return AGY_URL, AGY_SHA256
+    if machine == "aarch64":
+        return AGY_URL_ARM64, AGY_SHA256_ARM64
+    raise AgyGuardError(f"SSSF pins no agy build for this machine ({machine!r}); it supports x86_64 and aarch64")
 
 
 def binary_path(home: Optional[str] = None) -> str:

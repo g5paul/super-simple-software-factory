@@ -9,8 +9,8 @@ If a tool is missing, go to "The first time on a machine" at the end of this gui
 | Item | Value |
 |---|---|
 | Root | The folder on each machine that holds the bundles and this guide. Google Drive syncs it |
-| Root on the PC | `/mnt/c/Users/gpaul/projects/sssf` in WSL, which Windows shows as `C:\Users\gpaul\projects\sssf`. The root is under the Windows home because Google Drive for Windows syncs it |
-| Root on the Mac | `/Users/gpaul/projects/sssf` in the Lima VM, which macOS shows as `~/projects/sssf`. The VM sees it through a writable mount |
+| Root on the PC | `/mnt/c/Users/georgepaul/projects/sssf` in WSL, which Windows shows as `C:\Users\gpaul\projects\sssf`. The root is under the Windows home because Google Drive for Windows syncs it |
+| Root on the Mac | `/Users/georgepaul/projects/sssf` in the Lima VM, which macOS shows as `~/projects/sssf`. The VM sees it through a writable mount |
 | Folders under the root | `hub`, `agentsh` and `private` |
 | Bundle name | `<name>-<UTC time>-<pc|mac>-<commit>.bundle`. The name is `sssf-hub`, `agentsh` or `sssf-private` |
 | Example name | `sssf-hub-20261214T200415Z-pc-1bed155.bundle` is the hub, made on 14 December 2026 at 20:04:15 UTC, on the PC, with `main` at commit `1bed155` |
@@ -60,7 +60,7 @@ If a tool is missing, go to "The first time on a machine" at the end of this gui
 
       ```text
       === hub: /home/gpaul/github/super-simple-software-factory
-      made /mnt/c/Users/gpaul/projects/sssf/hub/sssf-hub-20261215T042320Z-pc-b20083b.bundle
+      made /mnt/c/Users/georgepaul/projects/sssf/hub/sssf-hub-20261215T042320Z-pc-b20083b.bundle
       commit b20083b7c73d783cc205c0e93c2a6ee9a266f534
       ```
 
@@ -70,7 +70,7 @@ If a tool is missing, go to "The first time on a machine" at the end of this gui
 
    Check: each repo shows a `made` line and a `commit` line, or `no new commits`, or `nothing to send`.
 4. Copy the new files.
-   1. The new files are in the folders `hub`, `agentsh` and `private` under the root. The root is `/mnt/c/Users/gpaul/projects/sssf` on the PC, and `~/projects/sssf` in macOS on the Mac.
+   1. The new files are in the folders `hub`, `agentsh` and `private` under the root. The root is `/mnt/c/Users/georgepaul/projects/sssf` on the PC, and `~/projects/sssf` in macOS on the Mac.
    2. Google Drive syncs the whole root, the guide and `private/` too. With a USB drive, copy each new `.bundle` file to the same folder under the root of the other machine.
    3. Keep each file name.
 
@@ -215,14 +215,15 @@ How to use this section:
 - Do the steps in order. A later step uses what an earlier step made.
 - The first line of each step says where to run it: **On macOS, in Terminal** or **In Linux**.
 - Each tool has a **Check** command. If the check passes, go to the next item. If it fails, do the **If missing** commands, then run the check again.
-- In the VM, `~` is the home folder of the VM, `/home/gpaul.guest` or `/home/gpaul.linux`, not the home folder of the Mac.
+- In the VM, `~` is the home folder of the VM, `/home/georgepaul.guest` or `/home/georgepaul.linux`, not the home folder of the Mac.
 - If a check fails and this guide does not say what to do, stop and ask Claude.
 
 | Item | On the PC, as it is | On the Mac |
 |---|---|---|
 | Where steps 1 to 8 run | A WSL2 Ubuntu terminal | The Lima VM `sssf`: run `limactl shell sssf` in Terminal or in a cmux-tui pane |
+| User name | `gpaul` in WSL. The Windows user is `gpaul` too | `georgepaul` on macOS. Lima gives the VM user the same name |
 | Linux system | Ubuntu 24.04, `x86_64` | Ubuntu 24.04, `aarch64` |
-| Root: the folder with the bundles and this guide | `/mnt/c/Users/gpaul/projects/sssf` in WSL. Windows shows it as `C:\Users\gpaul\projects\sssf` | `~/projects/sssf` on macOS. The VM sees the same folder at `/Users/gpaul/projects/sssf`, through a writable mount |
+| Root: the folder with the bundles and this guide | `/mnt/c/Users/georgepaul/projects/sssf` in WSL. Windows shows it as `C:\Users\gpaul\projects\sssf` | `~/projects/sssf` on macOS. The VM sees the same folder at `/Users/georgepaul/projects/sssf`, through a writable mount |
 | The hub | `~/github/super-simple-software-factory` | `~/github/super-simple-software-factory` in the VM |
 | The agentsh fork | `~/github/agentsh` | `~/github/agentsh` in the VM |
 | `sssf-private` | `~/github/sssf-private` | `~/github/sssf-private` in the VM |
@@ -352,11 +353,11 @@ In Linux.
    ```
 
    Check: `Ubuntu 24.04` with a point release, and `aarch64` in the VM on the Mac or `x86_64` on the PC.
-2. Check that you see the root and can write to it. The commands show the path in the VM on the Mac. On the PC, use `/mnt/c/Users/gpaul/projects/sssf`:
+2. Check that you see the root and can write to it. The commands show the path in the VM on the Mac. On the PC, use `/mnt/c/Users/georgepaul/projects/sssf`:
 
    ```bash
-   ls /Users/gpaul/projects/sssf
-   touch /Users/gpaul/projects/sssf/.write-test && rm /Users/gpaul/projects/sssf/.write-test && echo writable
+   ls /Users/georgepaul/projects/sssf
+   touch /Users/georgepaul/projects/sssf/.write-test && rm /Users/georgepaul/projects/sssf/.write-test && echo writable
    ```
 
    Check: `ls` shows `agentsh`, `hub`, `moving-machines.html`, `moving-machines.md` and `private`, then the second line prints `writable`.
@@ -462,7 +463,7 @@ The settings file tells the script two things. `machine` is the name of this mac
 1. On the PC, the file is this. Nothing to do there:
 
    ```json
-   {"machine": "pc", "root": "/mnt/c/Users/gpaul/projects/sssf"}
+   {"machine": "pc", "root": "/mnt/c/Users/georgepaul/projects/sssf"}
    ```
 
 2. In the VM on the Mac, write it with this command:
@@ -470,14 +471,14 @@ The settings file tells the script two things. `machine` is the name of this mac
    ```bash
    mkdir -p ~/.config/sssf
    cat > ~/.config/sssf/bundle.json <<'EOF'
-   {"machine": "mac", "root": "/Users/gpaul/projects/sssf"}
+   {"machine": "mac", "root": "/Users/georgepaul/projects/sssf"}
    EOF
    ```
 
 3. The script finds the agentsh fork and `sssf-private` beside the hub, in `~/github`. Only if you put them in other folders, add `repos`, for example:
 
    ```json
-   {"machine": "mac", "root": "/Users/gpaul/projects/sssf", "repos": {"agentsh": "/home/you/src/agentsh", "private": "/home/you/src/sssf-private"}}
+   {"machine": "mac", "root": "/Users/georgepaul/projects/sssf", "repos": {"agentsh": "/home/you/src/agentsh", "private": "/home/you/src/sssf-private"}}
    ```
 
 Check: `cat ~/.config/sssf/bundle.json` prints the line for this machine.
@@ -486,10 +487,10 @@ Check: `cat ~/.config/sssf/bundle.json` prints the line for this machine.
 
 In Linux.
 
-1. Set the root, and the machine that the bundles come from. These values are for the VM on the Mac. On the PC, use `ROOT=/mnt/c/Users/gpaul/projects/sssf` and `FROM=mac`:
+1. Set the root, and the machine that the bundles come from. These values are for the VM on the Mac. On the PC, use `ROOT=/mnt/c/Users/georgepaul/projects/sssf` and `FROM=mac`:
 
    ```bash
-   ROOT=/Users/gpaul/projects/sssf
+   ROOT=/Users/georgepaul/projects/sssf
    FROM=pc
    mkdir -p ~/github
    ```

@@ -18,7 +18,14 @@ gateway's own `config preflight` must accept the new file before it replaces the
 start and `openshell sandbox list` shows no sandbox, since a restart stops them all.
 It keeps no state.
 
-Both refuse while SSSF_ADW_ID is set, as `just openshell-setup` does. Both refuse
+    sh adws/sssf_run.sh <skill>/scripts/openshell_gateway.py register
+
+`register` reads `openshell gateway list`. When no gateway there has the endpoint
+https://127.0.0.1:17670, under any name, it runs `openshell gateway add
+https://127.0.0.1:17670 --local --name openshell`; otherwise it changes nothing. A
+failed list or add stops it with the command's last lines. It takes no --config.
+
+All three refuse while SSSF_ADW_ID is set, as `just openshell-setup` does. Both refuse
 under a Python below this script's `requires-python`, naming the pin file that caused it.
 """
 
@@ -46,6 +53,7 @@ DEFAULTS = {"vcpus": 4, "mem_mib": 4096, "overlay_disk_mib": 16384}
 OVERRIDES = {"vcpus": "SSSF_OPENSHELL_VCPUS", "mem_mib": "SSSF_OPENSHELL_MEM_MIB",
              "overlay_disk_mib": "SSSF_OPENSHELL_OVERLAY_DISK_MIB"}
 UNIT = "openshell-gateway"
+ENDPOINT = "https://127.0.0.1:17670"
 
 HEADER = re.compile(r"^\s*\[\s*openshell\s*\.\s*drivers\s*\.\s*vm\s*\]\s*(#.*)?$")
 START = re.compile(r"^\w{3} (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})(?:\.\d+)? UTC$")
@@ -264,17 +272,42 @@ def restart(config: Path) -> int:
     return 0
 
 
+def cli(argv: list[str], what: str) -> subprocess.CompletedProcess:
+    try:
+        done = run(argv)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise Stop(f"{what} didn't run: {error}")
+    if done.returncode != 0:
+        raise Stop(f"{what} failed:\n{last(done.stderr or done.stdout)}")
+    return done
+
+
+def register() -> int:
+    done = cli(["openshell", "gateway", "list"], "openshell gateway list")
+    if any(ENDPOINT in line.split() for line in done.stdout.splitlines()):
+        print(f"openshell gateway: {ENDPOINT} is already registered")
+        return 0
+    cli(["openshell", "gateway", "add", ENDPOINT, "--local", "--name", "openshell"],
+        "openshell gateway add")
+    print(f"openshell gateway: registered {ENDPOINT} as openshell")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("command", choices=["size", "restart"])
-    parser.add_argument("--config", required=True)
+    parser.add_argument("command", choices=["size", "restart", "register"])
+    parser.add_argument("--config")
     args = parser.parse_args()
     if os.environ.get("SSSF_ADW_ID"):
         print("Refusing: changing the OpenShell gateway is the engineer's to run, "
               "outside an SSSF run (SSSF_ADW_ID is set).", file=sys.stderr)
         return 1
-    config = Path(args.config)
+    if args.command != "register" and not args.config:
+        parser.error(f"{args.command} needs --config")
+    config = Path(args.config) if args.config else None
     try:
+        if args.command == "register":
+            return register()
         return size(config) if args.command == "size" else restart(config)
     except Stop as error:
         print(f"openshell_gateway: {error}", file=sys.stderr)

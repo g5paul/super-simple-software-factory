@@ -37,6 +37,9 @@ name=$(basename "$0")
 echo "$name $*" >> "$STANDIN_LOG"
 case "$name $1 $2" in
   "openshell sandbox list") printf '%s\\n' "$FAKE_SANDBOXES"; exit "${FAKE_LIST_CODE:-0}";;
+  "openshell gateway list") printf '%s\\n' "$FAKE_GATEWAYS"; echo "list broke" >&2; [ "${FAKE_GATEWAY_LIST_CODE:-0}" = 0 ] && exit 0
+                            exit "$FAKE_GATEWAY_LIST_CODE";;
+  "openshell gateway add") echo "add broke" >&2; exit "${FAKE_GATEWAY_ADD_CODE:-0}";;
   "openshell-gateway config preflight") exit "${FAKE_PREFLIGHT_CODE:-0}";;
 esac
 if [ "$name" = systemctl ]; then
@@ -294,6 +297,77 @@ def test_both_refuse_inside_a_run(tmp_path, command):
     assert calls(tmp_path) == [] and conf.read_bytes() == before
 
 
+# --- register --------------------------------------------------------------------
+
+HEADER_ONLY = "  NAME       ENDPOINT                 TYPE   SOURCE  AUTH"
+LISTED = HEADER_ONLY + "\n* sssf-test  https://127.0.0.1:17670  local  user    mtls"
+OTHER = HEADER_ONLY + "\n* other      https://10.0.0.5:17670   remote user    mtls"
+ADD = "openshell gateway add https://127.0.0.1:17670 --local --name openshell"
+
+
+def register(tmp_path: Path, gateways: str, **extra: str):
+    return subprocess.run([sys.executable, "-I", str(SCRIPT), "register"],
+                          env=environment(tmp_path, FAKE_GATEWAYS=gateways, **extra),
+                          capture_output=True, text=True)
+
+
+def adds(tmp_path: Path) -> list[str]:
+    return [c for c in calls(tmp_path) if c.startswith("openshell gateway add")]
+
+
+@pytest.mark.parametrize("gateways", [HEADER_ONLY, ""])
+def test_register_adds_the_gateway_when_none_is_listed(tmp_path, gateways):
+    done = register(tmp_path, gateways)
+    assert done.returncode == 0, done.stderr
+    assert adds(tmp_path) == [ADD]
+
+
+def test_register_keeps_an_entry_under_any_name(tmp_path):
+    done = register(tmp_path, LISTED)
+    assert done.returncode == 0, done.stderr
+    assert adds(tmp_path) == []
+
+
+def test_register_adds_beside_a_gateway_at_another_endpoint(tmp_path):
+    done = register(tmp_path, OTHER)
+    assert done.returncode == 0, done.stderr
+    assert adds(tmp_path) == [ADD]
+    assert "gateway remove" not in "\n".join(calls(tmp_path))
+
+
+def test_register_stops_on_a_failed_list(tmp_path):
+    done = register(tmp_path, "", FAKE_GATEWAY_LIST_CODE="3")
+    assert done.returncode == 1
+    assert "list broke" in done.stderr and adds(tmp_path) == []
+
+
+def test_register_stops_on_a_failed_add(tmp_path):
+    done = register(tmp_path, HEADER_ONLY, FAKE_GATEWAY_ADD_CODE="4")
+    assert done.returncode == 1 and "add broke" in done.stderr
+
+
+def test_register_refuses_inside_a_run(tmp_path):
+    done = register(tmp_path, HEADER_ONLY, SSSF_ADW_ID="abc12345")
+    assert done.returncode != 0 and "engineer's to run" in done.stderr
+    assert calls(tmp_path) == []
+
+
+@pytest.mark.parametrize("command", ["size", "restart"])
+def test_size_and_restart_still_need_a_config(tmp_path, command):
+    done = subprocess.run([sys.executable, "-I", str(SCRIPT), command],
+                          env=environment(tmp_path), capture_output=True, text=True)
+    assert done.returncode == 2
+
+
+def test_the_template_recipe_registers_after_the_start_and_before_status():
+    text = (SKILL / "templates" / "justfile").read_text()
+    recipe = text[text.index("openshell-setup:"):]
+    start = recipe.index("systemctl --user enable --now openshell-gateway")
+    reg = recipe.index("openshell_gateway.py register")
+    status = recipe.index("openshell status")
+    assert start < reg < status
+
+
 def test_the_header_matches_the_imports():
     text = SCRIPT.read_text()
     assert "# dependencies = []" in text
@@ -348,6 +422,11 @@ def test_recipe_sizes_a_fresh_gateway_without_restarting(tmp_path):
     log = calls(tmp_path)
     assert "systemctl --user enable --now openshell-gateway" in log
     assert not restarts(tmp_path)
+    order = [c for c in log if c.startswith(("systemctl --user enable", "openshell gateway add",
+                                              "openshell status"))]
+    assert [c.split()[0:3] for c in order] == [["systemctl", "--user", "enable"],
+                                              ["openshell", "gateway", "add"],
+                                              ["openshell", "status"]]
 
 
 @needs_just

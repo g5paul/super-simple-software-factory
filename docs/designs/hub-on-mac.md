@@ -1,0 +1,72 @@
+# Design: the hub on the Mac, moved by git bundles
+
+Status: plan, agreed with the engineer on 2026-12-14. Nothing is built yet. The steps under [The plan](#the-plan) are in order, and the open questions at the end are still open.
+
+The engineer works on two machines: a Windows PC running WSL2 Ubuntu on x86-64, and an Apple Silicon Mac with an M5 chip. The hub runs only on the PC today. This plan lets the engineer move the hub's work between the two with git bundles and run SSSF on the Mac.
+
+## Why bundles
+
+The hub's local branches (`keep/*`, `guard/*`, unmerged work) aren't meant for the public `origin`, and the engineer's pushes are deliberate and manual. A bundle is one file that holds the history, so the branches move with no remote at all. The engineer's cmux setup already moves this way between the same two machines, and this plan copies its routine.
+
+## The machines
+
+| | PC | Mac |
+|---|---|---|
+| Where the hub lives | WSL2 Ubuntu, x86-64 | A Lima VM, Ubuntu 24.04 arm64 |
+| agentsh | systemd service, `/usr/bin/agentsh` | The same, inside the VM |
+| Guard runs (host, under agentsh) | Yes | Yes, inside the VM, after steps 3 to 5 |
+| Project runs (`sandbox: openshell`) | OpenShell on WSL2 | OpenShell on macOS, if the step 2 spike passes |
+| Hub SDLC runs (`--sandbox openshell`) | OpenShell on WSL2 | OpenShell inside the VM, through nested virtualization |
+
+**Why Lima.** The VM then has the PC's own setup: Ubuntu with apt, `/usr/bin/agentsh`, the `agentsh` user and service, `/etc/agentsh` and the prune timer. `agentsh_install.py` and the guard code work there unchanged. agentsh's platform table (`docs/platform-comparison.md` in its repo) rates agentsh inside a Lima VM at 100%, the same as Linux.
+
+**Why not podman.** Podman is on the Mac, but its VM runs Fedora CoreOS. There `/usr` is read-only, so agentsh would have to move out of `/usr/bin`, which is a constant in `agentsh_guard.py` and a guard change. `podman machine reset` or `rm` deletes the VM and the hub with it. A podman container inside that VM is ruled out: in a rootless podman container every ptrace attach failed ([agentsh-local-sandbox.md](agentsh-local-sandbox.md)), and agentsh enforces through ptrace.
+
+**Why not agentsh on macOS itself.** agentsh's native macOS mode, through Endpoint Security and Network Extension, is in alpha. Its exec checks are exec-only, signals are audit-only, and it needs Apple's approval for the entitlements. SSSF's guard code and the fork's unpublished patches are written against the Linux ptrace server, so it would be a new port.
+
+**Nested virtualization.** Hub SDLC runs use `--sandbox openshell`, and OpenShell's microVM needs `/dev/kvm`. Inside Lima that takes nested virtualization, which Apple's Virtualization.framework offers on M3 and later with macOS 15 or later. The Mac has an M5, so the VM is made with Lima's `vmType: vz` and `nestedVirtualization: true`. Step 2b checks it works. If it fails, hub SDLC runs on the Mac go from a second hub clone on macOS instead, which breaks the one-copy rule.
+
+## What moves, and how
+
+| What | How it moves |
+|---|---|
+| The hub repo, every local branch | A bundle |
+| The agentsh fork (`~/github/agentsh`) | A bundle. Its patches are unpublished, so the bundle also gives them a second copy |
+| `sssf-private` | A bundle. It's a private repo, so its bundle never goes anywhere public |
+| `CLAUDE.local.md`, `.git/sssf-private-names` | Untracked in the hub. Kept as copies in `sssf-private`, so they travel in its bundle |
+| `.env` | The engineer's password manager, never a bundle |
+| `sssf-install` | A fresh clone on each machine |
+| `adws/adw_data` (runs, worktrees, caches; 14 GB on the PC) | Doesn't move. Each machine keeps its own run history |
+| `scratch/` | Doesn't move. Its agy binary is x86-64 anyway |
+| Claude's transcripts | Don't move. They're kept by folder path, so a session on the other machine starts fresh, and `CLAUDE.local.md` carries the rules |
+
+**The daily rule,** from cmux: receive and merge when you arrive at a machine, before you change anything. Make a bundle when you leave it. Then only one machine has new work at a time.
+
+**Names.** `sssf-hub-<UTC time>-<pc|mac>-<commit>.bundle`, and the same pattern for `agentsh-` and `sssf-private-`. The merge commit names its bundle and is the record of each move.
+
+**Where bundles go.** A folder on each side that the engineer syncs or copies between machines. Lima mounts the Mac's home folder read-only by default, so the VM needs one writable mount for the bundle folder.
+
+**Two rules the script enforces:**
+
+- **No move during a run.** `make` refuses while an `adw_*.py` process runs or a worktree under `adws/adw_data/worktrees/` has uncommitted work. A run's worktree and its `sssf/<id>` branch stay on the machine that started it.
+- **No surprise sandbox change.** `receive` stops if the bundle changes the `sandbox` or `local_guard` lines of the hub's `repo.yaml`. The hub's `sandbox: none` with `local_guard: agentsh` holds on both machines.
+
+## The plan
+
+| # | Step | Where | Who |
+|---|---|---|---|
+| 1 | `hub-bundle.sh` with `make`, `receive` and `list`, and its how-to | PC | A simple-sdlc run with `--worktree --sandbox openshell` |
+| 2 | OpenShell spike: one small simple-sdlc run in OpenShell on macOS, to check its image builds for arm64 | Mac | A Claude session on the Mac, from a brief written here |
+| 2b | The same spike inside the Lima VM, made with nested virtualization on, to check `/dev/kvm` and OpenShell's microVM there | Mac | The same session, once the VM from step 3 exists |
+| 3 | Make the Lima VM, receive the hub from a bundle, and build agentsh for arm64 three times, recording its SHA-256 | Mac | The engineer and a session in the VM |
+| 4 | arm64 pins: SSSF picks the agentsh and agy pins by `uname -m` | PC | A guard run |
+| 5 | Install agentsh in the VM, then run the hub's checks and one guard run | Mac | The engineer runs the `sudo` lines; a session in the VM runs the rest |
+
+Steps 1 and 2 don't depend on each other. Step 2b needs the VM from step 3. Step 4 needs step 3's SHA-256. The agentsh build links libseccomp through cgo, so it's built inside the arm64 VM rather than cross-compiled.
+
+**The pins today.** `agy_guard.py` pins agy 1.5.28 for linux-x64 (`AGY_VERSION`, `AGY_SHA256`, `AGY_URL`), and `agentsh_guard.py` pins one agentsh build (`PINNED_SHA256`). agy's installer manifest has a `linux_arm64` build: on 2026-12-14 it served 1.5.30 for `linux_arm64`, `linux_amd64` and `darwin_arm64`.
+
+## Open questions
+
+- **agy's version.** Step 4 could move agy to 1.5.30 for both CPU types at once, or keep 1.5.28 and add only its arm64 build if the manifest still serves it.
+- **The project repos.** They live on macOS, so they need their own bundles or `origin` pushes. This plan covers only the hub and its two private companions.

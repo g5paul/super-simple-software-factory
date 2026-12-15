@@ -109,11 +109,15 @@ The state on 2026-12-15, written before the Lima VM restarts to grow it. The ses
    limactl stop sssf && limactl edit sssf --memory 12 --cpus 8 && limactl start sssf
    ```
 
-2. The engineer, in a VM shell (`limactl shell sssf`): save the Claude token for agents in a VM, from the password manager or a new `claude setup-token`, without echoing it:
+2. The engineer, in a VM shell (`limactl shell sssf`): save the Claude token for agents in a VM. Every repo on a machine shares it, and it lasts about a year.
+   1. Get a token. Take the PC's from the password manager, or make a new one: run `claude setup-token` in the VM shell. The VM has no browser, so it prints a sign-in link. Open the link in a browser on macOS and sign in with the Claude account the hub uses. If the page shows a code, paste it back into the VM shell. The command then prints a token that starts `sk-ant-oat`. Keep the token in the password manager.
+   2. Save it without echoing it. Run this, paste the token at the prompt, and press Enter:
 
-   ```bash
-   mkdir -p ~/.config/sssf-sandbox && read -rs -p "Paste token, then Enter: " T && printf 'CLAUDE_CODE_OAUTH_TOKEN=%s\n' "$T" > ~/.config/sssf-sandbox/token.env && unset T && chmod 600 ~/.config/sssf-sandbox/token.env
-   ```
+      ```bash
+      mkdir -p ~/.config/sssf-sandbox && read -rs -p "Paste token, then Enter: " T && printf 'CLAUDE_CODE_OAUTH_TOKEN=%s\n' "$T" > ~/.config/sssf-sandbox/token.env && unset T && chmod 600 ~/.config/sssf-sandbox/token.env
+      ```
+
+   Check: `ls -l ~/.config/sssf-sandbox/token.env` shows `-rw-------`, and `grep -c '^CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat' ~/.config/sssf-sandbox/token.env` prints `1`. Neither prints the token.
 
 3. The session: check that `id` lists `kvm`, that `/dev/kvm` is readable and writable, that `free -g` shows about 12 GB and `nproc` 8, and that `~/.config/sssf-sandbox/token.env` exists, without printing it. Then run `just openshell-setup` and check `openshell status`.
 4. The session: one run, `just simple-sdlc "<request>" --worktree --sandbox openshell`, with the request below. Its verify rounds run the skill suite in a VM, about 25 minutes a round on the PC, so the run takes an hour or more. Watch the trace for `/dev/kvm` or microVM errors, which are what 2b checks.

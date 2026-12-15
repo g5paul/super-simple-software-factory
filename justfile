@@ -270,6 +270,7 @@ openshell-setup:
     systemctl --user daemon-reload
     systemctl --user enable --now openshell-gateway
     {{uv_run}} .claude/skills/sssf/scripts/openshell_gateway.py restart --config "$conf"
+    {{uv_run}} .claude/skills/sssf/scripts/openshell_gateway.py register
     {{uv_run}} .claude/skills/sssf/scripts/openshell_image.py --repo .
     openshell status
     echo "Next: adw_simple_sdlc --worktree --sandbox openshell"

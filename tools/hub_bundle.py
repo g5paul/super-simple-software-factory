@@ -4,17 +4,22 @@
 Run as `python3 -I tools/hub_bundle.py <command>`. Commands:
 
   make     Leave a machine: write a full bundle of every local branch except
-           sssf/*, and every tag, into the bundle folder.
+           sssf/*, and every tag, into the repo's bundle folder. For the hub
+           it also copies docs/moving-machines.md and an HTML version (made by
+           tools/md_html.py) to the root.
   receive  Arrive at a machine: fetch the other machine's newest bundle into
            refs/remotes/<other>/*, print what comes in and the merge command.
            It never merges and changes no local branch, file or index entry.
   list     List the bundles in the folder, newest first.
 
 Settings come from ~/.config/sssf/bundle.json, for example
-{"machine": "pc", "dir": "/path/to/bundle/folder"}. `--machine` and `--dir`
-override the file. `--repo` picks the repo (default: the git top level of the
-current folder) and `--name` the bundle's name (default `sssf-hub` for the hub,
-else the repo folder's name).
+{"machine": "pc", "root": "/path/to/sssf"}. The root has no default and must
+already exist. Each repo has a folder under it: `hub` for the hub, else the
+repo folder's name without a leading `sssf-` (agentsh, private). `--folder`
+overrides that subfolder name; `--dir` names the whole bundle folder and then
+the root is not used. `--machine` overrides the file. `--repo` picks the repo
+(default: the git top level of the current folder) and `--name` the bundle's
+name (default `sssf-hub` for the hub, else the repo folder's name).
 
 Exit codes: 0 done, 1 a refusal or an error, 2 a usage or settings problem,
 3 `receive` printed STOP.
@@ -30,7 +35,9 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import filecmp
 import fnmatch
+import importlib.util
 import json
 import os
 import re
@@ -40,9 +47,10 @@ from pathlib import Path
 
 KEEP = 10
 BUNDLE_RE = re.compile(
-    r"^(?P<name>.+)-(?P<time>\d{8}T\d{6}Z)-(?P<machine>pc|mac)-(?P<sha>[0-9a-f]{4,40})\.bundle$"
+    r"^(?P<name>.+)-(?P<time>\d{8}T\d{6}Z)-(?P<machine>pc|mac)-(?P<sha>[0-9a-f]{7,40})\.bundle$"
 )
-EXAMPLE = '{"machine": "pc", "dir": "/path/to/bundle/folder"}'
+EXAMPLE = '{"machine": "pc", "root": "/path/to/sssf"}'
+GUIDE = "moving-machines.md"
 SCRIPT = "python3 -I tools/hub_bundle.py"
 
 
@@ -72,9 +80,24 @@ def settings_path() -> Path:
     return Path.home() / ".config" / "sssf" / "bundle.json"
 
 
-def resolve_settings(args):
-    machine, folder = args.machine, args.dir
-    if machine is None or folder is None:
+def subfolder(repo: Path, override=None) -> str:
+    if override is not None:
+        return override
+    if is_hub(repo):
+        return "hub"
+    n = repo.name
+    return n[len("sssf-"):] if n.startswith("sssf-") and len(n) > len("sssf-") else n
+
+
+def resolve_settings(args, repo: Path):
+    """(machine, other, root or None, folder). Creates nothing."""
+    if args.folder is not None:
+        if args.dir:
+            raise Fail("--folder and --dir cannot be used together; --dir names the whole bundle folder", 2)
+        if args.folder in ("", ".", "..") or "/" in args.folder or "\\" in args.folder:
+            raise Fail("--folder must be one folder name, not a path", 2)
+    machine, root = args.machine, None
+    if machine is None or not args.dir:
         path = settings_path()
         data = {}
         try:
@@ -86,18 +109,28 @@ def resolve_settings(args):
         except (ValueError, OSError) as e:
             raise Fail(f"cannot read {path}: {e}\nWrite it like this: {EXAMPLE}", 2)
         machine = machine or data.get("machine")
-        folder = folder or data.get("dir")
-    if machine not in ("pc", "mac") or not folder:
+        if not args.dir:
+            root = data.get("root")
+    if machine not in ("pc", "mac") or not (args.dir or root):
         raise Fail(
             f"Missing or bad settings. Write {settings_path()} like this:\n{EXAMPLE}\n"
             "(machine is pc or mac), or pass --machine and --dir.",
             2,
         )
-    folder = Path(folder).expanduser()
-    if not folder.is_dir():
-        raise Fail(f"the bundle folder {folder} does not exist; create it or mount it first")
     other = "mac" if machine == "pc" else "pc"
-    return machine, other, folder.resolve()
+    if args.dir:
+        folder = Path(args.dir).expanduser()
+        if not folder.is_dir():
+            raise Fail(f"the bundle folder {folder} does not exist; create it or mount it first")
+        return machine, other, None, folder.resolve()
+    rootp = Path(str(root)).expanduser()
+    if not rootp.is_dir():
+        raise Fail(
+            f"the bundle root {rootp} does not exist; create it or mount it first. "
+            "On the Mac this usually means the Lima mount isn't there."
+        )
+    rootp = rootp.resolve()
+    return machine, other, rootp, rootp / subfolder(repo, args.folder)
 
 
 def resolve_repo(args) -> Path:
@@ -124,6 +157,8 @@ def is_hub(repo: Path) -> bool:
 def bundles(folder: Path, name: str, machine: str):
     """(time, file name, path) for this name and machine, newest first."""
     found = []
+    if not folder.is_dir():
+        return found
     for p in folder.iterdir():
         m = BUNDLE_RE.match(p.name)
         if m and m["name"] == name and m["machine"] == machine and p.is_file():
@@ -227,7 +262,41 @@ def now_stamp() -> str:
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
 
-def cmd_make(repo, name, machine, other, folder) -> int:
+def nothing_to_send(repo, other, refs) -> bool:
+    rm = f"refs/remotes/{other}/main"
+    theirs = out(repo, "rev-parse", "--verify", "-q", f"{rm}^{{tree}}").strip()
+    mine = out(repo, "rev-parse", "--verify", "-q", "refs/heads/main^{tree}").strip()
+    if not theirs or theirs != mine:
+        return False
+    for sha, ref in refs:
+        if not ref.startswith("refs/heads/") or ref == "refs/heads/main":
+            continue
+        b = ref[len("refs/heads/"):]
+        if out(repo, "rev-parse", "--verify", "-q", f"refs/remotes/{other}/{b}").strip() != sha:
+            return False
+    return True
+
+
+def write_guide(repo, root) -> None:
+    src = repo / "docs" / GUIDE
+    data = src.read_bytes()
+    spec = importlib.util.spec_from_file_location("md_html", Path(__file__).resolve().parent / "md_html.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    page = mod.convert(data.decode("utf-8")).encode("utf-8")
+    for fname, content in ((GUIDE, data), ("moving-machines.html", page)):
+        tmp = root / f".{fname}.tmp-{os.getpid()}"
+        try:
+            tmp.write_bytes(content)
+            os.replace(tmp, root / fname)
+        finally:
+            try:
+                tmp.unlink()
+            except FileNotFoundError:
+                pass
+
+
+def cmd_make(repo, name, machine, other, root, folder, args) -> int:
     require_main(repo)
     if (repo / "adws").is_dir():
         procs = running_adws(repo)
@@ -251,22 +320,28 @@ def cmd_make(repo, name, machine, other, folder) -> int:
         print("Commit or stash them, then try again.", file=sys.stderr)
         return 1
 
+    if root is not None:
+        folder.mkdir(exist_ok=True)
+
     refs = []
     for line in out(repo, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/tags").splitlines():
         sha, ref = line.split(" ", 1)
         if not ref.startswith("refs/heads/sssf/"):
             refs.append((sha, ref))
 
-    warning = None
-    theirs = bundles(folder, name, other)
-    if theirs:
-        th = heads(repo, theirs[0][2])
-        tm = main_of(th)
-        if tm is None or not contains(repo, tm):
-            warning = (
-                f"WARNING: {theirs[0][1]} holds a main that local main doesn't contain. "
-                f"Receive and merge it first: {SCRIPT} receive"
-            )
+    warnings = []
+    for _, fname, path in bundles(folder, name, other):
+        tm = main_of(heads(repo, path))
+        if tm is None:
+            warnings.append(f"WARNING: {fname} can't be read. Copy it again.")
+        elif not contains(repo, tm):
+            warnings.append(f"WARNING: {fname} holds a main that local main doesn't contain.")
+    if warnings:
+        warnings.append(f"Receive and merge them first: {SCRIPT} receive")
+
+    def show_warnings():
+        for w in warnings:
+            print(w)
 
     mine = bundles(folder, name, machine)
     if mine:
@@ -274,9 +349,13 @@ def cmd_make(repo, name, machine, other, folder) -> int:
         if mh is not None and sorted(mh) == sorted(refs):
             print("no new commits")
             print(f"newest bundle: {mine[0][2]}")
-            if warning:
-                print(warning)
+            show_warnings()
             return 0
+
+    if nothing_to_send(repo, other, refs):
+        print(f"nothing to send: the last bundle from the {other} has the same files")
+        show_warnings()
+        return 0
 
     main_sha = out(repo, "rev-parse", "refs/heads/main").strip()
     short = out(repo, "rev-parse", "--short", "refs/heads/main").strip()
@@ -304,8 +383,27 @@ def cmd_make(repo, name, machine, other, folder) -> int:
             pass
     print(f"made {final}")
     print(f"commit {main_sha}")
+    if root is not None:
+        print(f"Copy it to the {other}'s folder for this repo: <the {other}'s root>/{folder.name}/")
+    else:
+        print(f"Copy it to the {other}'s bundle folder for this repo.")
+    cmd = f"{SCRIPT} receive"
+    if not is_hub(repo):
+        cmd += f" --repo <the {other}'s copy of {repo.name}>"
+    if args.folder is not None:
+        cmd += f" --folder {args.folder}"
+    if args.name:
+        cmd += f" --name {args.name}"
+    print(f"Then on the {other} run: {cmd}")
 
-    for _, fname, path in mine_after(folder, name, machine)[KEEP:]:
+    if root is not None and is_hub(repo) and (repo / "docs" / GUIDE).is_file():
+        try:
+            write_guide(repo, root)
+            print(f"wrote {root / GUIDE} and {root / 'moving-machines.html'}")
+        except Exception as e:  # the bundle exists; a guide copy is a courtesy
+            print(f"could not write the guide copies: {e}", file=sys.stderr)
+
+    for _, fname, path in bundles(folder, name, machine)[KEEP:]:
         mm = main_of(heads(repo, path))
         if mm is not None and contains(repo, mm):
             try:
@@ -313,13 +411,8 @@ def cmd_make(repo, name, machine, other, folder) -> int:
                 print(f"pruned {fname}")
             except OSError as e:
                 print(f"could not prune {fname}: {e}", file=sys.stderr)
-    if warning:
-        print(warning)
+    show_warnings()
     return 0
-
-
-def mine_after(folder, name, machine):
-    return bundles(folder, name, machine)
 
 
 # ---------------------------------------------------------------- receive
@@ -336,7 +429,7 @@ def damaged(path, stderr="") -> int:
     return 1
 
 
-def cmd_receive(repo, name, machine, other, folder, bundle_arg) -> int:
+def cmd_receive(repo, name, machine, other, root, folder, bundle_arg) -> int:
     require_main(repo)
     if bundle_arg:
         path = Path(bundle_arg).expanduser().resolve()
@@ -348,12 +441,53 @@ def cmd_receive(repo, name, machine, other, folder, bundle_arg) -> int:
             raise Fail(f"no bundle from {other} named {name}-* is in {folder}")
         path = theirs[0][2]
 
+    m = BUNDLE_RE.match(path.name)
+    if not m or m["name"] != name:
+        raise Fail(
+            f"{path.name} is not a name this script writes. Refusing it. "
+            f"Bundles for this repo are named {name}-<UTC time>-<pc|mac>-<commit>.bundle"
+        )
+    if m["machine"] == machine:
+        raise Fail(f"{path.name} was made here, on the {machine}; receive takes the {other}'s bundle")
+
     v = git(repo, "bundle", "verify", str(path))
     if v.returncode != 0:
         return damaged(path, v.stderr)
     hs = heads(repo, path)
-    if main_of(hs) is None:
+    bmain = main_of(hs)
+    if bmain is None:
         return damaged(path)
+    if not bmain.startswith(m["sha"]):
+        raise Fail(
+            f"{path.name} names commit {m['sha']}, but the bundle's main is {bmain[:12]}. "
+            "The name and the content differ; refusing it."
+        )
+
+    copied = None
+    in_folder = folder.is_dir() and path.parent == folder.resolve()
+    if not in_folder:
+        dest = folder / path.name
+        if dest.exists():
+            if not filecmp.cmp(path, dest, shallow=False):
+                raise Fail(f"{dest} already exists with different content; not overwriting it")
+        else:
+            if root is not None:
+                folder.mkdir(exist_ok=True)
+            elif not folder.is_dir():
+                raise Fail(f"the bundle folder {folder} does not exist")
+            tmp = folder / f".{path.name}.tmp-{os.getpid()}"
+            try:
+                tmp.write_bytes(path.read_bytes())
+                os.replace(tmp, dest)
+            finally:
+                try:
+                    tmp.unlink()
+                except FileNotFoundError:
+                    pass
+            copied = dest
+            print(f"copied {path.name} into {folder}")
+        path = dest
+
     hs = [(s, r) for s, r in hs if not r.endswith("^{}")]
     branches = {r[len("refs/heads/"):]: s for s, r in hs if r.startswith("refs/heads/")}
     tags = {r: s for s, r in hs if r.startswith("refs/tags/")}
@@ -366,6 +500,11 @@ def cmd_receive(repo, name, machine, other, folder, bundle_arg) -> int:
     refspecs += [f"{t}:{t}" for t in tags if t not in local_tags]
     f = git(repo, "fetch", "--atomic", "--no-tags", "--no-write-fetch-head", str(path), *refspecs)
     if f.returncode != 0:
+        if copied is not None:
+            try:
+                copied.unlink()
+            except OSError:
+                pass
         return damaged(path, f.stderr)
 
     rm = f"refs/remotes/{other}/main"
@@ -373,15 +512,24 @@ def cmd_receive(repo, name, machine, other, folder, bundle_arg) -> int:
     print()
     print(f"== main ({other}/main)")
     log = out(repo, "log", "--oneline", f"refs/heads/main..{rm}").strip()
-    if log:
+    have = contains(repo, bmain)
+    same_files = (
+        not have
+        and out(repo, "rev-parse", "refs/heads/main^{tree}").strip() == out(repo, "rev-parse", f"{rm}^{{tree}}").strip()
+    )
+    to_merge = not have and not same_files
+    if have:
+        print("main has it already")
+    elif same_files:
+        print(log)
+        print("the files are the same as in main")
+    else:
         print(log)
         d = git(repo, "diff", "--stat", f"refs/heads/main...{rm}")
         if d.returncode == 0:
             print(d.stdout.rstrip())
         else:
             print("(no common commit with main, so no diff to show)")
-    else:
-        print(f"main: nothing new from {other}")
 
     current = out(repo, "symbolic-ref", "-q", "--short", "HEAD").strip()
     lines = []
@@ -416,14 +564,22 @@ def cmd_receive(repo, name, machine, other, folder, bundle_arg) -> int:
         print("== uncommitted changes here: commit them before merging")
         print(dirty)
 
-    if log:
+    if to_merge:
         print()
         print("== merge")
         if current != "main":
             print(f"{current or 'a detached HEAD'} is checked out here. First: git checkout main")
+        mt = git(repo, "merge-tree", "--write-tree", "--name-only", "--no-messages", "refs/heads/main", rm)
+        if mt.returncode == 1:
+            print("the merge will have conflicts in:")
+            for ln in mt.stdout.splitlines()[1:]:
+                if ln.strip():
+                    print(f"  {ln}")
+        elif mt.returncode != 0:
+            print("(the merge couldn't be previewed for conflicts)")
         print(f"git merge --no-ff -m 'Merge {path.name}' {other}/{'main'}")
 
-    if is_hub(repo):
+    if to_merge and is_hub(repo):
         d = git(repo, "diff", "-U0", f"refs/heads/main...{rm}", "--", "adws/adw_sssf_config/repo.yaml")
         changed = []
         for line in d.stdout.splitlines():
@@ -475,7 +631,8 @@ def build_parser():
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--repo", help="the repo (default: git top level of the current folder)")
     common.add_argument("--machine", choices=["pc", "mac"], help="this machine (overrides bundle.json)")
-    common.add_argument("--dir", help="the bundle folder (overrides bundle.json)")
+    common.add_argument("--folder", help="the repo's subfolder name under the root (default: hub, or the repo folder's name without a leading sssf-)")
+    common.add_argument("--dir", help="the whole bundle folder; the root is then not used and no guide copies are written")
     common.add_argument("--name", help="the bundle name (default: sssf-hub for the hub, else the repo folder's name)")
     p = argparse.ArgumentParser(
         prog="hub_bundle.py",
@@ -494,12 +651,12 @@ def run(argv) -> int:
     if not sys.platform.startswith("linux"):
         raise Fail("the hub lives in Linux on both machines (WSL2 on the PC, the Lima VM on the Mac); run this there")
     repo = resolve_repo(args)
-    machine, other, folder = resolve_settings(args)
+    machine, other, root, folder = resolve_settings(args, repo)
     name = args.name or ("sssf-hub" if is_hub(repo) else repo.name)
     if args.command == "make":
-        return cmd_make(repo, name, machine, other, folder)
+        return cmd_make(repo, name, machine, other, root, folder, args)
     if args.command == "receive":
-        return cmd_receive(repo, name, machine, other, folder, args.bundle)
+        return cmd_receive(repo, name, machine, other, root, folder, args.bundle)
     return cmd_list(repo, name, folder)
 
 
